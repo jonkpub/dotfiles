@@ -14,6 +14,14 @@ fail() {
   exit 1
 }
 
+file_mode() {
+  if stat -f '%Lp' "$1" >/dev/null 2>&1; then
+    stat -f '%Lp' "$1"
+  else
+    stat -c '%a' "$1"
+  fi
+}
+
 test_home="$TEMP_ROOT/home"
 test_bin="$TEMP_ROOT/bin"
 mkdir -p -- "$test_home" "$test_bin" "$test_home/.gemini"
@@ -38,5 +46,38 @@ HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HE
 rg -Fq 'MERGED  [gemini adapter]' "$TEMP_ROOT/merge.out" || fail 'Gemini merge missing'
 rg -Fq '<!-- managed-by: workstation-agent-adapter-v1; adapter: gemini -->' "$test_home/.gemini/GEMINI.md" || fail 'Gemini marker missing'
 [[ -n "$(print -r -- "$test_home/.local/state/workstation/agent-adapters/backups"/gemini-*.md(N))" ]] || fail 'Gemini backup missing'
+
+symlink_target="$TEMP_ROOT/unrelated-user-file"
+print -- '# unrelated user content' >"$symlink_target"
+chmod 640 "$symlink_target"
+symlink_contents_before="$(<"$symlink_target")"
+symlink_mode_before="$(file_mode "$symlink_target")"
+rm -- "$test_home/.hermes/SOUL.md"
+ln -s "$symlink_target" "$test_home/.hermes/SOUL.md"
+
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --json >"$TEMP_ROOT/symlink.json"
+rg -Fq '"adapterState":"unsafe","readiness":"adapter-unsafe"' "$TEMP_ROOT/symlink.json" || fail 'Symlink adapter was not classified as unsafe'
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/symlink.out"
+rg -Fq 'HOLD    [hermes adapter] unsafe adapter entry' "$TEMP_ROOT/symlink.out" || fail 'Symlink adapter was not refused'
+[[ "$(<"$symlink_target")" == "$symlink_contents_before" ]] || fail 'Symlink target content changed'
+[[ "$(file_mode "$symlink_target")" == "$symlink_mode_before" ]] || fail 'Symlink target mode changed'
+[[ -z "$(print -r -- "$test_home/.local/state/workstation/agent-adapters/backups"/hermes-*.md(N))" ]] || fail 'Symlink adapter was backed up'
+
+hardlink_target="$TEMP_ROOT/hardlinked-user-file"
+print -- '# hardlinked user content' >"$hardlink_target"
+chmod 640 "$hardlink_target"
+hardlink_contents_before="$(<"$hardlink_target")"
+hardlink_mode_before="$(file_mode "$hardlink_target")"
+rm -- "$test_home/.hermes/SOUL.md"
+ln "$hardlink_target" "$test_home/.hermes/SOUL.md"
+
+if HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/hardlink.out" 2>&1; then
+  fail 'Hard-linked adapter merge unexpectedly succeeded'
+fi
+rg -Fq 'refusing to merge unsafe adapter' "$TEMP_ROOT/hardlink.out" || fail 'Hard-linked adapter was not refused'
+rg -Fq 'file has multiple hard links' "$TEMP_ROOT/hardlink.out" || fail 'Hard-link refusal reason missing'
+[[ "$(<"$hardlink_target")" == "$hardlink_contents_before" ]] || fail 'Hard-link target content changed'
+[[ "$(file_mode "$hardlink_target")" == "$hardlink_mode_before" ]] || fail 'Hard-link target mode changed'
+[[ -z "$(print -r -- "$test_home/.local/state/workstation/agent-adapters/backups"/hermes-*.md(N))" ]] || fail 'Hard-linked adapter was backed up'
 
 print -- 'agent-context tests: PASS'

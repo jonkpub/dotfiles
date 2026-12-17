@@ -118,7 +118,9 @@ adapter_state() {
   marker="$(adapter_marker "$id")"
   if [[ ! -e "$adapter_file" && ! -L "$adapter_file" ]]; then
     print -r -- missing
-  elif [[ -f "$adapter_file" ]] && grep -Fqx -- "$marker" "$adapter_file"; then
+  elif [[ -L "$adapter_file" || ! -f "$adapter_file" || ! -O "$adapter_file" ]]; then
+    print -r -- unsafe
+  elif grep -Fqx -- "$marker" "$adapter_file"; then
     print -r -- managed
   else
     print -r -- user-owned
@@ -136,7 +138,8 @@ readiness() {
       case "$state" in
         managed) print -r -- ready ;;
         missing) print -r -- adapter-needed ;;
-        *) print -r -- adapter-merge-needed ;;
+        user-owned) print -r -- adapter-merge-needed ;;
+        unsafe) print -r -- adapter-unsafe ;;
       esac
       ;;
     hermes) print -r -- project-local-only ;;
@@ -188,10 +191,63 @@ backup_and_append() {
   mkdir -p -- "$backup_dir"
   chmod 700 "$STATE_ROOT:h:h" "$STATE_ROOT:h" "$STATE_ROOT" "$backup_dir" 2>/dev/null || true
   backup="$backup_dir/$id-$(date -u '+%Y%m%dT%H%M%SZ').md"
-  cp -p -- "$adapter_file" "$backup"
-  print >>"$adapter_file"
-  adapter_contents "$id" >>"$adapter_file"
-  chmod 600 "$adapter_file" "$backup"
+  adapter_contents "$id" | /usr/bin/perl -e '
+    use strict;
+    use warnings;
+    use Fcntl qw(:DEFAULT :mode);
+
+    my ($program, $path, $backup) = @ARGV;
+    my $bridge = do { local $/; <STDIN> };
+    defined $bridge or die "$program: failed to read adapter contents\n";
+
+    sub refuse {
+      die "$program: refusing to merge unsafe adapter $path: $_[0]\n";
+    }
+
+    sub write_all {
+      my ($handle, $data, $description) = @_;
+      while (length $data) {
+        my $written = syswrite($handle, $data);
+        defined $written or die "$program: failed to write $description: $!\n";
+        $written > 0 or die "$program: failed to write $description: no progress\n";
+        substr($data, 0, $written, q{});
+      }
+    }
+
+    my @before = lstat($path);
+    @before or refuse("cannot inspect path: $!");
+    S_ISREG($before[2]) or refuse("path is not a regular file");
+    $before[4] == $> or refuse("file is not owned by the invoking user");
+    $before[3] == 1 or refuse("file has multiple hard links");
+
+    sysopen(my $adapter, $path, O_RDWR | O_APPEND | O_NOFOLLOW)
+      or refuse("cannot open without following links: $!");
+    my @opened = stat($adapter);
+    @opened or refuse("cannot inspect opened file: $!");
+    S_ISREG($opened[2]) or refuse("opened file is not regular");
+    $opened[4] == $> or refuse("opened file is not owned by the invoking user");
+    $opened[3] == 1 or refuse("opened file has multiple hard links");
+    ($before[0] == $opened[0] && $before[1] == $opened[1])
+      or refuse("path changed before it could be opened");
+
+    umask 077;
+    sysopen(my $saved, $backup, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+      or die "$program: cannot create adapter backup $backup: $!\n";
+    defined sysseek($adapter, 0, 0)
+      or die "$program: cannot rewind adapter for backup: $!\n";
+    while (1) {
+      my $read = sysread($adapter, my $chunk, 65536);
+      defined $read or die "$program: cannot read adapter for backup: $!\n";
+      last if $read == 0;
+      write_all($saved, $chunk, "adapter backup");
+    }
+    close($saved) or die "$program: cannot finish adapter backup: $!\n";
+
+    write_all($adapter, "\n" . $bridge, "adapter");
+    chmod(0600, $adapter) == 1
+      or die "$program: cannot set adapter permissions: $!\n";
+    close($adapter) or die "$program: cannot finish adapter merge: $!\n";
+  ' "$PROGRAM" "$adapter_file" "$backup"
   print -- "MERGED  [$id adapter] $adapter_file (backup: $backup)"
 }
 
@@ -203,8 +259,13 @@ apply_adapter() {
     managed) print -- "KEEP    [$id adapter] $(adapter_path "$id")" ;;
     missing) create_adapter "$id" ;;
     user-owned)
-      (( MERGE_EXISTING )) && backup_and_append "$id" || print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      if (( MERGE_EXISTING )); then
+        backup_and_append "$id"
+      else
+        print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      fi
       ;;
+    unsafe) print -- "HOLD    [$id adapter] unsafe adapter entry: $(adapter_path "$id")" ;;
   esac
 }
 
