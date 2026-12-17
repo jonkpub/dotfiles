@@ -56,10 +56,44 @@ done
 
 if [[ "$KIND" == scratch ]]; then
   TARGET="$HOME/Projects/_scratch/$(date -u '+%Y-%m')-$NAME"
+  PARENT_COMPONENTS=(Projects _scratch)
   PROJECT_NOTE='Disposable exploration. Promote deliberately when this work gains durable value.'
 else
   TARGET="$HOME/Projects/$AREA/$NAME"
+  PARENT_COMPONENTS=(Projects "$AREA")
   PROJECT_NOTE='Durable project root. Record project-specific guidance as the work gains conventions.'
+fi
+
+parent_chain_is_usable() {
+  local component path="$HOME"
+  [[ "$HOME" == "${HOME:A}" && ! -L "$HOME" ]] || return 1
+  directory_is_private "$HOME" || return 1
+  for component in "${PARENT_COMPONENTS[@]}"; do
+    path="$path/$component"
+    if [[ -e "$path" || -L "$path" ]]; then
+      [[ -d "$path" && ! -L "$path" && "$path" == "${path:A}" ]] || return 1
+      directory_is_private "$path" || return 1
+    fi
+  done
+}
+
+directory_is_private() {
+  local directory="$1" mode
+  [[ -d "$directory" && ! -L "$directory" && -O "$directory" ]] || return 1
+  if mode="$(stat -f '%Lp' "$directory" 2>/dev/null)"; then
+    :
+  elif mode="$(stat -c '%a' "$directory" 2>/dev/null)"; then
+    :
+  else
+    return 1
+  fi
+  [[ "$mode" =~ '^[0-7]{3,4}$' ]] || return 1
+  [[ "${mode[-2]}" != [2367] && "${mode[-1]}" != [2367] ]]
+}
+
+if ! parent_chain_is_usable; then
+  print -u2 -- "$PROGRAM: unsafe linked, shared, or non-directory ancestor for target: $TARGET"
+  exit 1
 fi
 
 if [[ -e "$TARGET" || -L "$TARGET" ]]; then
@@ -80,22 +114,82 @@ if [[ "$MODE" == dry-run ]]; then
   exit 0
 fi
 
-mkdir -p -- "$TARGET"
-{
-  print -- "# $NAME"
-  print
-  print -- "$PROJECT_NOTE"
-  print
-  print '## Status'
-  print
-  print -- '- Created as agent-owned work.'
-  print -- '- Add project-specific goals, decisions, and verification notes here.'
-} >"$README"
+create_project() (
+  local component expected="$HOME" readme_temporary=""
 
-if [[ "$KIND" == project ]]; then
-  GIT_BIN="$(command -v git || true)"
-  [[ -n "$GIT_BIN" ]] || { print -u2 -- "$PROGRAM: Git is required for durable projects"; exit 1; }
-  "$GIT_BIN" -C "$TARGET" init -q -b main
-fi
+  cd -P -- "$HOME"
+  if [[ "$PWD" != "$HOME" || -L "$HOME" ]] || ! [[ "." -ef "$HOME" ]] || ! directory_is_private "."; then
+    print -u2 -- "$PROGRAM: HOME changed during apply: $HOME"
+    return 1
+  fi
+
+  umask 077
+  for component in "${PARENT_COMPONENTS[@]}"; do
+    expected="$expected/$component"
+    if [[ -e "$component" || -L "$component" ]]; then
+      if [[ ! -d "$component" || -L "$component" ]]; then
+        print -u2 -- "$PROGRAM: unsafe directory ancestor during apply: $expected"
+        return 1
+      fi
+    elif ! mkdir -- "$component"; then
+      print -u2 -- "$PROGRAM: directory ancestor appeared during apply: $expected"
+      return 1
+    fi
+
+    if ! cd -P -- "$component"; then
+      print -u2 -- "$PROGRAM: cannot enter directory ancestor during apply: $expected"
+      return 1
+    fi
+    if [[ "$PWD" != "$expected" || -L "$expected" ]] || ! [[ "." -ef "$expected" ]] || ! directory_is_private "."; then
+      print -u2 -- "$PROGRAM: directory ancestor changed during apply: $expected"
+      return 1
+    fi
+  done
+
+  if ! mkdir -m 700 -- "${TARGET:t}"; then
+    print -u2 -- "$PROGRAM: target appeared during apply; refusing to reuse it: $TARGET"
+    return 1
+  fi
+  if ! cd -P -- "${TARGET:t}"; then
+    print -u2 -- "$PROGRAM: cannot enter newly created target: $TARGET"
+    return 1
+  fi
+  if [[ "$PWD" != "$TARGET" || -L "$TARGET" ]] || ! [[ "." -ef "$TARGET" ]] || ! directory_is_private "."; then
+    print -u2 -- "$PROGRAM: target changed during apply: $TARGET"
+    return 1
+  fi
+
+  readme_temporary="$(mktemp .README.md.XXXXXXXX)"
+  trap '[[ -z "$readme_temporary" ]] || rm -f -- "$readme_temporary"' EXIT INT TERM
+  {
+    print -- "# $NAME"
+    print
+    print -- "$PROJECT_NOTE"
+    print
+    print '## Status'
+    print
+    print -- '- Created as agent-owned work.'
+    print -- '- Add project-specific goals, decisions, and verification notes here.'
+  } >"$readme_temporary"
+  if ! ln -- "$readme_temporary" README.md; then
+    print -u2 -- "$PROGRAM: README appeared during apply; refusing to replace it: $README"
+    return 1
+  fi
+  rm -f -- "$readme_temporary"
+  readme_temporary=""
+
+  if [[ "$KIND" == project ]]; then
+    GIT_BIN="$(command -v git || true)"
+    [[ -n "$GIT_BIN" ]] || { print -u2 -- "$PROGRAM: Git is required for durable projects"; return 1; }
+    "$GIT_BIN" -C . init -q -b main
+  fi
+
+  if [[ -L "$TARGET" ]] || ! [[ "." -ef "$TARGET" ]]; then
+    print -u2 -- "$PROGRAM: target identity changed before completion: $TARGET"
+    return 1
+  fi
+)
+
+create_project
 
 print -- "Created $KIND project: $TARGET"
