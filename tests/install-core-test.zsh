@@ -28,7 +28,7 @@ assert_owned_link() {
 make_minimal_source() {
   local destination="$1" source_file relative_path
   mkdir -p -- "$destination"
-  for relative_path in AGENTS.md bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
+  for relative_path in AGENTS.md bin/private-file-helpers.zsh bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
     source_file="$ROOT/$relative_path"
     mkdir -p -- "$destination/${relative_path:h}"
     cp "$source_file" "$destination/$relative_path"
@@ -178,6 +178,15 @@ if [[ "$map_mode" != '755' ]]; then
   fail "refresh changed permissions on an existing map directory"
 fi
 
+unsafe_map_home="$TEMP_ROOT/unsafe-map-home"
+mkdir -p -- "$unsafe_map_home/.local/share/workstation"
+chmod 0770 "$unsafe_map_home/.local/share/workstation"
+if HOME="$unsafe_map_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --check >"$TEMP_ROOT/unsafe-map.out" 2>&1; then
+  fail "group-writable map directory was accepted"
+fi
+grep -Fq 'not group- or world-writable' "$TEMP_ROOT/unsafe-map.out" || fail "unsafe map directory rejection missing"
+assert_missing "$unsafe_map_home/.local/share/workstation/SYSTEM_MAP.md"
+
 HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >"$TEMP_ROOT/reapply.out"
 grep -Fq 'KEEP    [provider-neutral agent context]' "$TEMP_ROOT/reapply.out" || fail "missing idempotence output"
 
@@ -190,6 +199,16 @@ HOME="$existing_git_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >
 cmp -s "$TEMP_ROOT/original-existing-gitconfig" "$existing_git_home/.gitconfig" || fail "existing global Git config was changed"
 assert_owned_link "$existing_git_home/.config/dotfiles/git/portable.gitconfig" "$ROOT/profiles/common/git/.gitconfig"
 grep -Fq 'PRESERVE [Git global wrapper]' "$TEMP_ROOT/existing-git.out" || fail "existing Git config was not explicitly preserved"
+
+unsafe_git_home="$TEMP_ROOT/unsafe-git-home"
+mkdir -p -- "$unsafe_git_home"
+chmod 0770 "$unsafe_git_home"
+if HOME="$unsafe_git_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" >"$TEMP_ROOT/unsafe-git.out" 2>&1; then
+  fail "group-writable Git wrapper directory was accepted"
+fi
+grep -Fq 'CONFLICT [Git global wrapper]' "$TEMP_ROOT/unsafe-git.out" || fail "unsafe Git wrapper directory rejection missing"
+assert_missing "$unsafe_git_home/.gitconfig"
+assert_missing "$unsafe_git_home/AGENTS.md"
 
 conflict_home="$TEMP_ROOT/conflict-home"
 mkdir -p -- "$conflict_home"
