@@ -9,6 +9,12 @@ setopt errexit nounset pipefail
 PROGRAM="${0:t}"
 MODE="apply"
 MANAGED_MARKER='<!-- managed-by: dotfiles-system-map-v1 -->'
+PRIVATE_FILE_HELPERS="${0:A:h}/private-file-helpers.zsh"
+if [[ ! -f "$PRIVATE_FILE_HELPERS" || -L "$PRIVATE_FILE_HELPERS" ]]; then
+  print -u2 -- "${PROGRAM}: missing private-file helper: $PRIVATE_FILE_HELPERS"
+  exit 1
+fi
+source "$PRIVATE_FILE_HELPERS"
 
 usage() {
   cat <<EOF
@@ -117,6 +123,10 @@ directory_chain_is_safe() {
 if ! directory_chain_is_safe; then
   print -u2 -- "${PROGRAM}: refusing unsafe output directory ancestor: $OUTPUT_DIR"; exit 1
 fi
+if [[ -e "$OUTPUT_DIR" || -L "$OUTPUT_DIR" ]] && ! private_directory_is_safe "$OUTPUT_DIR"; then
+  print -u2 -- "${PROGRAM}: output directory must be owned by the current user and not group- or world-writable: $OUTPUT_DIR"
+  exit 1
+fi
 if [[ -e "$OUTPUT_FILE" || -L "$OUTPUT_FILE" ]] && ! map_is_owned "$OUTPUT_FILE"; then
   if [[ "$MODE" != "adopt-legacy" ]] || ! legacy_map_is_recognized "$OUTPUT_FILE"; then
     print -u2 -- "${PROGRAM}: refusing to replace non-owned system map: $OUTPUT_FILE"; exit 1
@@ -131,15 +141,23 @@ if [[ "$MODE" == "adopt-legacy" ]]; then
     print -u2 -- "${PROGRAM}: refusing to adopt an unrecognized map: $OUTPUT_FILE"; exit 1
   fi
   print -- "ADOPT $OUTPUT_FILE"
-  TEMP_FILE="$(mktemp "$OUTPUT_DIR/.SYSTEM_MAP.md.XXXXXXXX")"
-  trap '[[ -n "${TEMP_FILE:-}" ]] && rm -f -- "$TEMP_FILE"' EXIT INT TERM
-  { print -- "$MANAGED_MARKER"; cat -- "$OUTPUT_FILE"; } >"$TEMP_FILE"
-  chmod 600 "$TEMP_FILE"
-  if ! directory_chain_is_safe || ! legacy_map_is_recognized "$OUTPUT_FILE"; then
+  if ! open_private_temp_file "$OUTPUT_DIR" 'SYSTEM_MAP.md'; then
+    print -u2 -- "${PROGRAM}: unable to create a private temporary map"
+    exit 1
+  fi
+  trap 'discard_private_temp_file' EXIT INT TERM
+  { print -- "$MANAGED_MARKER"; cat -- "$OUTPUT_FILE"; } >&$PRIVATE_TEMP_FD
+  if ! directory_chain_is_safe || ! private_directory_is_safe "$OUTPUT_DIR" ||
+      ! legacy_map_is_recognized "$OUTPUT_FILE" || ! private_temp_matches_descriptor; then
     print -u2 -- "${PROGRAM}: map changed during legacy adoption"; exit 1
   fi
-  mv -f -- "$TEMP_FILE" "$OUTPUT_FILE"
-  TEMP_FILE=""
+  mv -f -- "$PRIVATE_TEMP_PATH" "$OUTPUT_FILE"
+  if [[ ! -f "$OUTPUT_FILE" || -L "$OUTPUT_FILE" || ! "$OUTPUT_FILE" -ef "/dev/fd/$PRIVATE_TEMP_FD" ]]; then
+    print -u2 -- "${PROGRAM}: adopted map did not retain the private temporary inode"
+    exit 1
+  fi
+  PRIVATE_TEMP_PATH=""
+  close_private_temp_file
   print -- "adopted legacy local system map: $OUTPUT_FILE"
   exit 0
 fi
@@ -190,15 +208,22 @@ for directory in "$HOME/.local" "$HOME/.local/share" "$OUTPUT_DIR"; do
   fi
 done
 (( output_directory_created )) && chmod 700 "$OUTPUT_DIR"
+if ! private_directory_is_safe "$OUTPUT_DIR"; then
+  print -u2 -- "${PROGRAM}: output directory must be owned by the current user and not group- or world-writable: $OUTPUT_DIR"
+  rollback_directories
+  exit 1
+fi
 
-TEMP_FILE=""
 REFRESH_SUCCESS=0
 cleanup() {
-  [[ -n "${TEMP_FILE:-}" ]] && rm -f -- "$TEMP_FILE"
+  discard_private_temp_file
   (( REFRESH_SUCCESS )) || rollback_directories
 }
 trap cleanup EXIT INT TERM
-TEMP_FILE="$(mktemp "$OUTPUT_DIR/.SYSTEM_MAP.md.XXXXXXXX")"
+if ! open_private_temp_file "$OUTPUT_DIR" 'SYSTEM_MAP.md'; then
+  print -u2 -- "${PROGRAM}: unable to create a private temporary map"
+  exit 1
+fi
 
 branch=$("$GIT_BIN" -C "$DOTFILES_DIR" branch --show-current 2>/dev/null || print "unknown")
 changes=$("$GIT_BIN" -C "$DOTFILES_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
@@ -307,16 +332,23 @@ helpers=(install-core refresh-system-map new-agent-project agent-context agent-e
   print -r -- '- Refresh this map at the beginning of a machine-management or dotfiles task.'
   print -r -- '- Refresh after installing tools, changing dotfiles, changing machine role, or changing approved local preferences.'
   print -r -- '- This snapshot is not a source of truth for secrets, live Tailnet peers, cloud state, or external account state.'
-} >"$TEMP_FILE"
-chmod 600 "$TEMP_FILE"
+} >&$PRIVATE_TEMP_FD
 
-if ! directory_chain_is_safe; then
+if ! directory_chain_is_safe || ! private_directory_is_safe "$OUTPUT_DIR"; then
   print -u2 -- "${PROGRAM}: output directory changed during apply"; exit 1
 fi
 if [[ -e "$OUTPUT_FILE" || -L "$OUTPUT_FILE" ]] && ! map_is_owned "$OUTPUT_FILE"; then
   print -u2 -- "${PROGRAM}: system map changed to a non-owned path during apply"; exit 1
 fi
-mv -f -- "$TEMP_FILE" "$OUTPUT_FILE"
-TEMP_FILE=""
+if ! private_temp_matches_descriptor; then
+  print -u2 -- "${PROGRAM}: private temporary map changed during apply"; exit 1
+fi
+mv -f -- "$PRIVATE_TEMP_PATH" "$OUTPUT_FILE"
+if [[ ! -f "$OUTPUT_FILE" || -L "$OUTPUT_FILE" || ! "$OUTPUT_FILE" -ef "/dev/fd/$PRIVATE_TEMP_FD" ]]; then
+  print -u2 -- "${PROGRAM}: refreshed map did not retain the private temporary inode"
+  exit 1
+fi
+PRIVATE_TEMP_PATH=""
+close_private_temp_file
 REFRESH_SUCCESS=1
 print -- "refreshed local system map: $OUTPUT_FILE"

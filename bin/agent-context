@@ -6,6 +6,14 @@
 emulate -LR zsh
 setopt errexit nounset pipefail
 
+PROGRAM="$0:t"
+PRIVATE_FILE_HELPERS="${0:A:h}/private-file-helpers.zsh"
+if [[ ! -f "$PRIVATE_FILE_HELPERS" || -L "$PRIVATE_FILE_HELPERS" ]]; then
+  print -u2 -- "$PROGRAM: missing private-file helper: $PRIVATE_FILE_HELPERS"
+  exit 1
+fi
+source "$PRIVATE_FILE_HELPERS"
+
 # Launchd and other non-interactive callers do not inherit the user's shell
 # path. Keep discovery portable while recognizing the conventional local paths.
 typeset -U path PATH
@@ -14,7 +22,6 @@ for command_directory in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
 done
 export PATH
 
-PROGRAM="$0:t"
 MODE="check"
 MERGE_EXISTING=0
 MARKER_PREFIX='<!-- managed-by: workstation-agent-adapter-v1; adapter: '
@@ -170,14 +177,45 @@ emit_json() {
 }
 
 create_adapter() {
-  local id="$1" adapter_file directory temporary
+  local id="$1" adapter_file directory
   adapter_file="$(adapter_path "$id")"
   directory="$adapter_file:h"
   mkdir -p -- "$directory"
-  temporary="$(mktemp "$directory/.$id-adapter.XXXXXX")"
-  adapter_contents "$id" >"$temporary"
-  chmod 600 "$temporary"
-  mv -- "$temporary" "$adapter_file"
+  if ! private_directory_is_safe "$directory"; then
+    print -u2 -- "$PROGRAM: adapter directory must be owned by the current user and not group- or world-writable: $directory"
+    return 1
+  fi
+  if [[ -e "$adapter_file" || -L "$adapter_file" ]]; then
+    print -u2 -- "$PROGRAM: adapter changed before creation: $adapter_file"
+    return 1
+  fi
+  if ! open_private_temp_file "$directory" "$id-adapter"; then
+    print -u2 -- "$PROGRAM: unable to create a private temporary adapter in: $directory"
+    return 1
+  fi
+  if ! adapter_contents "$id" >&$PRIVATE_TEMP_FD; then
+    discard_private_temp_file
+    return 1
+  fi
+  if ! private_directory_is_safe "$directory" || ! private_temp_matches_descriptor ||
+      [[ -e "$adapter_file" || -L "$adapter_file" ]]; then
+    print -u2 -- "$PROGRAM: adapter directory or destination changed during creation: $adapter_file"
+    discard_private_temp_file
+    return 1
+  fi
+  if ! ln -- "$PRIVATE_TEMP_PATH" "$adapter_file"; then
+    print -u2 -- "$PROGRAM: adapter destination appeared during creation: $adapter_file"
+    discard_private_temp_file
+    return 1
+  fi
+  if [[ ! -f "$adapter_file" || -L "$adapter_file" || ! "$adapter_file" -ef "/dev/fd/$PRIVATE_TEMP_FD" ]]; then
+    print -u2 -- "$PROGRAM: adapter did not retain the private temporary inode: $adapter_file"
+    discard_private_temp_file
+    return 1
+  fi
+  rm -- "$PRIVATE_TEMP_PATH"
+  PRIVATE_TEMP_PATH=""
+  close_private_temp_file
   print -- "CREATE  [$id adapter] $adapter_file"
 }
 

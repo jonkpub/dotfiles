@@ -15,6 +15,12 @@ PROGRAM="${0:t}"
 MODE="dry-run"
 PROFILE_REQUEST="auto"
 typeset -i MODE_OPTION_COUNT=0 PROFILE_OPTION_COUNT=0
+PRIVATE_FILE_HELPERS="${0:A:h}/private-file-helpers.zsh"
+if [[ ! -f "$PRIVATE_FILE_HELPERS" || -L "$PRIVATE_FILE_HELPERS" ]]; then
+  print -u2 -- "${PROGRAM}: missing private-file helper: $PRIVATE_FILE_HELPERS"
+  exit 1
+fi
+source "$PRIVATE_FILE_HELPERS"
 
 usage() {
   cat <<EOF
@@ -296,6 +302,10 @@ if [[ -e "$GIT_WRAPPER" || -L "$GIT_WRAPPER" ]]; then
 else
   GIT_WRAPPER_STATE="create"
   print -- "CREATE  [Git global wrapper] $GIT_WRAPPER"
+  if ! private_directory_is_safe "$HOME"; then
+    print -u2 -- "CONFLICT [Git global wrapper]: HOME must be owned by the current user and not group- or world-writable: $HOME"
+    (( conflict_count += 1 ))
+  fi
 fi
 
 REFRESHER="$DOTFILES_DIR/bin/refresh-system-map"
@@ -347,7 +357,7 @@ rollback() {
     rmdir -- "$rollback_directory" 2>/dev/null || true
   done
 }
-trap 'exit_status=$?; rollback; exit $exit_status' EXIT INT TERM
+trap 'exit_status=$?; discard_private_temp_file; rollback; exit $exit_status' EXIT INT TERM
 
 create_directory_tree_safely() {
   local requested="$1" cursor="$1" parent candidate
@@ -397,8 +407,10 @@ if [[ "$GIT_WRAPPER_STATE" == "create" ]]; then
     print -u2 -- "${PROGRAM}: Git global wrapper changed during apply: $GIT_WRAPPER"
     exit 1
   fi
-  GIT_WRAPPER_TEMP="$(mktemp "$HOME/.gitconfig.XXXXXXXX")"
-  trap 'exit_status=$?; [[ -n "${GIT_WRAPPER_TEMP:-}" ]] && rm -f -- "$GIT_WRAPPER_TEMP"; rollback; exit $exit_status' EXIT INT TERM
+  if ! private_directory_is_safe "$HOME" || ! open_private_temp_file "$HOME" 'gitconfig'; then
+    print -u2 -- "${PROGRAM}: unable to create a private Git wrapper temporary file"
+    exit 1
+  fi
   {
     print -- "$GIT_WRAPPER_MARKER"
     print -- '# This writable local wrapper includes portable and local-only Git settings.'
@@ -406,15 +418,24 @@ if [[ "$GIT_WRAPPER_STATE" == "create" ]]; then
     print -- '    path = ~/.config/dotfiles/git/portable.gitconfig'
     print -- '[include]'
     print -- '    path = ~/.config/dotfiles/local/gitconfig'
-  } >"$GIT_WRAPPER_TEMP"
-  chmod 600 "$GIT_WRAPPER_TEMP"
-  if [[ -e "$GIT_WRAPPER" || -L "$GIT_WRAPPER" ]]; then
+  } >&$PRIVATE_TEMP_FD
+  if ! private_directory_is_safe "$HOME" || ! private_temp_matches_descriptor ||
+      [[ -e "$GIT_WRAPPER" || -L "$GIT_WRAPPER" ]]; then
     print -u2 -- "${PROGRAM}: Git global wrapper changed during apply: $GIT_WRAPPER"
     exit 1
   fi
+  if ! ln -- "$PRIVATE_TEMP_PATH" "$GIT_WRAPPER"; then
+    print -u2 -- "${PROGRAM}: Git global wrapper appeared during apply: $GIT_WRAPPER"
+    exit 1
+  fi
+  if [[ ! -f "$GIT_WRAPPER" || -L "$GIT_WRAPPER" || ! "$GIT_WRAPPER" -ef "/dev/fd/$PRIVATE_TEMP_FD" ]]; then
+    print -u2 -- "${PROGRAM}: Git global wrapper did not retain the private temporary inode: $GIT_WRAPPER"
+    exit 1
+  fi
   CREATED_GIT_WRAPPER=1
-  mv -- "$GIT_WRAPPER_TEMP" "$GIT_WRAPPER"
-  GIT_WRAPPER_TEMP=""
+  rm -- "$PRIVATE_TEMP_PATH"
+  PRIVATE_TEMP_PATH=""
+  close_private_temp_file
 fi
 
 if ! "$REFRESHER" --apply; then

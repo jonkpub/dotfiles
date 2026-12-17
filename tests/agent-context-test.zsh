@@ -39,4 +39,14 @@ rg -Fq 'MERGED  [gemini adapter]' "$TEMP_ROOT/merge.out" || fail 'Gemini merge m
 rg -Fq '<!-- managed-by: workstation-agent-adapter-v1; adapter: gemini -->' "$test_home/.gemini/GEMINI.md" || fail 'Gemini marker missing'
 [[ -n "$(print -r -- "$test_home/.local/state/workstation/agent-adapters/backups"/gemini-*.md(N))" ]] || fail 'Gemini backup missing'
 
+unsafe_home="$TEMP_ROOT/unsafe-home"
+mkdir -p -- "$unsafe_home/.claude"
+chmod 0770 "$unsafe_home/.claude"
+print -- '# canonical context' >"$unsafe_home/AGENTS.md"
+if HOME="$unsafe_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply >"$TEMP_ROOT/unsafe.out" 2>&1; then
+  fail 'group-writable adapter directory was accepted'
+fi
+[[ ! -e "$unsafe_home/.claude/CLAUDE.md" ]] || fail 'adapter was written in a group-writable directory'
+rg -Fq 'not group- or world-writable' "$TEMP_ROOT/unsafe.out" || fail 'unsafe adapter directory rejection missing'
+
 print -- 'agent-context tests: PASS'
