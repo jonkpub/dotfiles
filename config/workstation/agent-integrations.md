@@ -13,7 +13,17 @@ state, credentials, or a provider-specific workflow.
 | OpenCode v2 | Discovers `AGENTS.md` from the current location through home | None; direct | Verified when `~/AGENTS.md` exists. |
 | Claude Code | Reads `CLAUDE.md`; imports `AGENTS.md` with `@` syntax | Managed `~/.claude/CLAUDE.md` import only when required | Verified after the managed import exists. |
 | Gemini CLI | Reads global and project `GEMINI.md`; imports files with `@` syntax | Managed `~/.gemini/GEMINI.md` import only when required | Verified after the managed import exists. |
+| Antigravity | Reads global `~/.gemini/GEMINI.md`, workspace `AGENTS.md`, and discovers global skills under `~/.gemini/config/skills/` | Managed `~/.gemini/GEMINI.md` import when required; shared skills symlinked from `~/.agents/skills/` | Verified when global guidance and skill symlinks resolve. |
 | Hermes (default profile) | Loads global `SOUL.md`, plus project `AGENTS.md` from its working directory | Managed `~/.hermes/SOUL.md` bridge that directs every default-profile session to `~/AGENTS.md` | Verified after the bridge and runtime check pass. |
+
+## Shared skills
+
+Canonical local agent skills live under `~/.agents/skills/<skill-name>/SKILL.md`
+and are symlinked into each installed harness's skill directory (for example
+`~/.gemini/config/skills/`, `~/.claude/skills/`, `~/.config/opencode/skills/`,
+`~/.codex/skills/`, and `~/.hermes/skills/`). Skills that maintain an ecosystem
+map (such as `anomaly-stack/SYSTEM_MAP.md`) are surfaced automatically in the
+generated private System Map by `bin/refresh-system-map`.
 
 The registry is deliberately conservative. A tool that is not detected, whose
 context behavior has not been verified, or whose existing user-owned file

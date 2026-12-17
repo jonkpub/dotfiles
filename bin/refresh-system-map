@@ -301,6 +301,28 @@ helpers=(install-core refresh-system-map new-agent-project agent-context agent-e
   for helper in "${helpers[@]}"; do
     [[ -x "$DOTFILES_DIR/bin/$helper" ]] && print -r -- "- $helper"
   done
+  if [[ -d "$HOME/.agents/skills" ]]; then
+    typeset -a installed_skills
+    installed_skills=()
+    for skill_dir in "$HOME/.agents/skills"/*(N-/); do
+      if [[ -f "$skill_dir/SKILL.md" ]]; then
+        skill_name="${skill_dir:t}"
+        if [[ -f "$skill_dir/SYSTEM_MAP.md" ]]; then
+          installed_skills+=("$skill_name (ecosystem map: ~/.agents/skills/$skill_name/SYSTEM_MAP.md)")
+        else
+          installed_skills+=("$skill_name")
+        fi
+      fi
+    done
+    if (( ${#installed_skills[@]} > 0 )); then
+      print
+      print '## Shared skills (~/.agents/skills)'
+      print
+      for skill_entry in "${installed_skills[@]}"; do
+        print -r -- "- $skill_entry"
+      done
+    fi
+  fi
   print
   print '## Refresh policy'
   print
