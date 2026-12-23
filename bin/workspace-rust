@@ -1,0 +1,31 @@
+#!/bin/zsh
+# Use the existing toolchain or provision a private one only on request.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+[[ $# == 1 && "$1" == (netwatch|graft) ]] || exit 2
+if ! command -v cargo >/dev/null; then
+  case "$(uname -sm)" in
+    'Linux x86_64') triple=x86_64-unknown-linux-gnu; sha=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;;
+    'Darwin arm64') triple=aarch64-apple-darwin; sha=20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5 ;;
+    *) print -u2 'Install Rust for this platform first.'; exit 1 ;;
+  esac
+  export CARGO_HOME="$root/.build/runtime/cargo" RUSTUP_HOME="$root/.build/runtime/rustup"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  if [[ ! -x "$CARGO_HOME/bin/cargo" ]]; then
+    work="$(mktemp -d "$root/.build/rust.XXXXXXXX")"
+    trap 'rm -rf -- "$work"' EXIT
+    curl --proto '=https' --proto-redir '=https' -fsSL \
+      "https://static.rust-lang.org/rustup/archive/1.28.2/$triple/rustup-init" -o "$work/rustup-init"
+    (cd "$work" && print "$sha  rustup-init" | shasum -a 256 -c -)
+    chmod 700 "$work/rustup-init"
+    "$work/rustup-init" --no-modify-path --profile minimal -y
+  fi
+fi
+work_bin="$HOME/.local"
+[[ "${work_bin:A}" == "$work_bin" && ! -L "$work_bin/bin" ]] || exit 1
+if [[ "$1" == graft ]]; then
+  cargo install --root "$work_bin" --git https://github.com/anomalyco/graft --rev b4514343d61c1306d5278b4e62f929b6dcb92668 graft
+else
+  cargo install --root "$work_bin" --locked --path "$root/integrations/netwatch"
+fi

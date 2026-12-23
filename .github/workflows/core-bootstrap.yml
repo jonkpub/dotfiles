@@ -8,28 +8,48 @@ on:
   push:
     paths:
       - 'AGENTS.md'
-      - 'bin/install-core'
-      - 'bin/refresh-system-map'
+      - 'bin/**'
+      - 'core/**'
+      - 'build/**'
+      - 'dashboard/**'
+      - 'lib/**'
+      - 'dashboard.js'
+      - 'bootstrap.sh'
+      - 'tools.js'
+      - 'project.js'
+      - 'thorn.lock'
+      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
+      - 'config/desktop/**'
+      - 'integrations/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
-      - 'tests/install-core-test.zsh'
-      - 'tests/new-agent-project-test.zsh'
+      - 'tests/**'
       - '.github/workflows/core-bootstrap.yml'
   pull_request:
     paths:
       - 'AGENTS.md'
-      - 'bin/install-core'
-      - 'bin/refresh-system-map'
+      - 'bin/**'
+      - 'core/**'
+      - 'build/**'
+      - 'dashboard/**'
+      - 'lib/**'
+      - 'dashboard.js'
+      - 'bootstrap.sh'
+      - 'tools.js'
+      - 'project.js'
+      - 'thorn.lock'
+      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
+      - 'config/desktop/**'
+      - 'integrations/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
-      - 'tests/install-core-test.zsh'
-      - 'tests/new-agent-project-test.zsh'
+      - 'tests/**'
       - '.github/workflows/core-bootstrap.yml'
 
 permissions:
@@ -50,14 +70,24 @@ jobs:
           persist-credentials: false
 
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep
+        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang
+      - name: Build and test Blood planner
+        run: bin/build-core --fetch
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Audit workstation policy
+        run: npm ci --ignore-scripts && npm test
 
       - name: Validate and test the portable core
         run: |
-          zsh -n bin/install-core
-          zsh -n bin/refresh-system-map
-          zsh -n tests/install-core-test.zsh
-          zsh -n tests/new-agent-project-test.zsh
+          export TMPDIR="${TMPDIR:-/tmp}"
+          for script in bin/* tests/*.zsh; do
+            if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
+          done
+          bash -n bootstrap.sh
           bash -n profiles/common/bash/workflow.bash
-          zsh tests/install-core-test.zsh
-          zsh tests/new-agent-project-test.zsh
+          bash -n profiles/common/blood.sh
+          zsh -n profiles/common/blood.sh
+          for suite in tests/*.zsh; do zsh "$suite"; done

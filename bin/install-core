@@ -13,18 +13,20 @@ setopt errexit nounset pipefail
 
 PROGRAM="${0:t}"
 MODE="dry-run"
+KEEP_LOCAL=no
 PROFILE_REQUEST="auto"
 typeset -i MODE_OPTION_COUNT=0 PROFILE_OPTION_COUNT=0
 
 usage() {
   cat <<EOF
-Usage: ${PROGRAM} [--dry-run | --apply] [--profile auto|darwin|linux|omarchy] [--help]
+Usage: ${PROGRAM} [--dry-run | --apply] [--profile auto|darwin|linux|omarchy] [--keep-local] [--help]
 
 Safely installs the provider-neutral dotfiles core. The default is --dry-run.
 
   --dry-run  Print the complete plan without changing anything (default).
   --apply    Create only missing, or already-owned, symlinks after validation.
   --profile  Select a portable profile; auto detects Darwin, Omarchy, or Linux.
+  --keep-local  Skip existing regular files. Other conflicts still stop setup.
   --help     Show this help text.
 
 The bootstrap refuses to replace ordinary files, directories, or symlinks that
@@ -47,6 +49,7 @@ while (( $# > 0 )); do
       (( MODE_OPTION_COUNT == 1 )) || { print -u2 -- "${PROGRAM}: choose only one of --dry-run or --apply"; exit 2; }
       MODE="apply"
       ;;
+    --keep-local) KEEP_LOCAL=yes ;;
     --profile)
       (( $# >= 2 )) || { print -u2 -- "${PROGRAM}: --profile needs a value"; exit 2; }
       (( PROFILE_OPTION_COUNT += 1 ))
@@ -96,21 +99,10 @@ if [[ "$DOTFILES_DIR" != "$WORKTREE_ROOT" ]]; then
   exit 1
 fi
 
-detect_profile() {
-  case "$(uname -s)" in
-    Darwin) print -- darwin ;;
-    Linux)
-      if command -v omarchy >/dev/null 2>&1 || [[ -d /usr/share/omarchy ]]; then
-        print -- omarchy
-      else
-        print -- linux
-      fi
-      ;;
-    *) return 1 ;;
-  esac
-}
+source "${0:A:h}/runtime.zsh"
 
-if ! DETECTED_PROFILE="$(detect_profile)"; then
+DETECTED_PROFILE="$(workstation_profile_name)"
+if [[ "$DETECTED_PROFILE" == unsupported ]]; then
   print -u2 -- "${PROGRAM}: unsupported operating system: $(uname -s)"
   exit 1
 fi
@@ -128,70 +120,28 @@ case "$PROFILE_REQUEST" in
 esac
 
 typeset -a SOURCE_PATHS TARGET_PATHS LABELS
-SOURCE_PATHS=(
-  "$DOTFILES_DIR/AGENTS.md"
-  "$DOTFILES_DIR/profiles/common/git/.gitconfig"
-  "$DOTFILES_DIR/profiles/common/tmux/.tmux.conf"
-  "$DOTFILES_DIR/config/atuin/config.toml"
-  "$DOTFILES_DIR/config/broot/conf.hjson"
-  "$DOTFILES_DIR/config/broot/verbs.hjson"
-)
-TARGET_PATHS=(
-  "$HOME/AGENTS.md"
-  "$HOME/.config/dotfiles/git/portable.gitconfig"
-  "$HOME/.tmux.conf"
-  "$HOME/.config/atuin/config.toml"
-  "$HOME/.config/broot/conf.hjson"
-  "$HOME/.config/broot/verbs.hjson"
-)
-LABELS=(
-  "provider-neutral agent context"
-  "portable Git configuration fragment"
-  "tmux configuration"
-  "Atuin configuration"
-  "broot configuration"
-  "broot verbs"
-)
-
-case "$PROFILE" in
-  darwin|linux)
-    SOURCE_PATHS=(
-      "$DOTFILES_DIR/profiles/common/zsh/.zshenv"
-      "$DOTFILES_DIR/profiles/common/zsh/.zprofile"
-      "$DOTFILES_DIR/profiles/common/zsh/.profile"
-      "$DOTFILES_DIR/profiles/common/zsh/.zshrc"
-      "$DOTFILES_DIR/config/starship.toml"
-      "${SOURCE_PATHS[@]}"
-    )
-    TARGET_PATHS=(
-      "$HOME/.zshenv"
-      "$HOME/.zprofile"
-      "$HOME/.profile"
-      "$HOME/.zshrc"
-      "$HOME/.config/starship.toml"
-      "${TARGET_PATHS[@]}"
-    )
-    LABELS=(
-      "portable zsh environment"
-      "portable zsh login environment"
-      "portable POSIX login environment"
-      "portable interactive zsh"
-      "Starship configuration"
-      "${LABELS[@]}"
-    )
-    ;;
-  omarchy)
-    SOURCE_PATHS=("$DOTFILES_DIR/profiles/common/bash/workflow.bash" "${SOURCE_PATHS[@]}")
-    TARGET_PATHS=("$HOME/.local/share/dotfiles/bash/workflow.bash" "${TARGET_PATHS[@]}")
-    LABELS=("Omarchy Bash workflow fragment" "${LABELS[@]}")
-    ;;
-esac
-
-case "$PROFILE" in
-  darwin) PROFILE_MANIFEST="$DOTFILES_DIR/profiles/darwin/Brewfile" ;;
-  linux) PROFILE_MANIFEST="$DOTFILES_DIR/profiles/linux/packages.txt" ;;
-  omarchy) PROFILE_MANIFEST="$DOTFILES_DIR/profiles/omarchy/packages.txt" ;;
-esac
+manifest="$("$planner" links "$PROFILE")"
+{
+  IFS= read -r reference
+  PROFILE_MANIFEST="$DOTFILES_DIR/$reference"
+  while IFS='|' read -r relative destination label; do
+    [[ -n "$relative" && -n "$destination" && -n "$label" ]] || exit 1
+    for item in "$relative" "$destination"; do
+      if [[ "$item" == /* || "/$item/" == */../* || "/$item/" == */./* || "$item" == *//* ]]; then
+        print -u2 -- "Unsafe manifest path: $item"
+        exit 1
+      fi
+    done
+    if (( ${TARGET_PATHS[(Ie)$HOME/$destination]} )); then
+      print -u2 -- "Duplicate manifest target: $destination"
+      exit 1
+    fi
+    SOURCE_PATHS+=("$DOTFILES_DIR/$relative")
+    TARGET_PATHS+=("$HOME/$destination")
+    LABELS+=("$label")
+  done
+} <<< "$manifest"
+(( ${#SOURCE_PATHS} > 0 )) || exit 1
 
 if (( ${#SOURCE_PATHS} != ${#TARGET_PATHS} || ${#SOURCE_PATHS} != ${#LABELS} )); then
   print -u2 -- "${PROGRAM}: internal manifest mismatch"
@@ -238,7 +188,7 @@ target_is_safe_or_owned() {
   fi
 }
 
-typeset -a DIRECTORIES_TO_CREATE
+typeset -a DIRECTORIES_TO_CREATE PRESERVED_TARGETS
 typeset -i conflict_count=0
 GIT_WRAPPER="$HOME/.gitconfig"
 GIT_WRAPPER_MARKER='# managed-by: dotfiles-git-wrapper-v1'
@@ -272,6 +222,9 @@ for index in {1..${#TARGET_PATHS}}; do
   elif [[ -e "$target" || -L "$target" ]]; then
     if link_is_owned "$target" "$source"; then
       print -- "KEEP    [$label] $target -> $source"
+    elif [[ "$KEEP_LOCAL" == yes && -f "$target" && ! -L "$target" ]]; then
+      PRESERVED_TARGETS+=("$target")
+      print -- "LOCAL   [$label] preserving $target"
     else
       print -u2 -- "CONFLICT [$label]: refusing to replace existing path: $target"
       (( conflict_count += 1 ))
@@ -382,6 +335,7 @@ done
 for index in {1..${#TARGET_PATHS}}; do
   source="${SOURCE_PATHS[index]}"
   target="${TARGET_PATHS[index]}"
+  if (( ${PRESERVED_TARGETS[(Ie)$target]} )); then continue; fi
   if ! target_is_safe_or_owned "$target" "$source"; then
     print -u2 -- "${PROGRAM}: target changed during apply: $target"
     exit 1

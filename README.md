@@ -1,9 +1,61 @@
-# Portable dotfiles
+# Anomaly workstation dotfiles
 
 A small, public, provider-neutral configuration core for one macOS workstation
 and one Omarchy Linux workstation. It establishes the shared floor that native
 agents and ordinary shells can rely on without trying to turn every AI product,
 cloud service, desktop preference, or private credential into dotfiles.
+
+## Start on a fresh machine
+
+Run this from your normal account with Bash and curl. The command uses the
+version on GitHub's main branch. To run a checkout you already have, use
+`bash bootstrap.sh --local` from its root instead.
+
+```sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/jonkpub/dotfiles/main/bootstrap.sh)"
+```
+
+The [installer](bootstrap.sh) clones into `~/dotfiles`, installs prerequisites,
+builds the Blood dashboard and opens **Integrations**. It preserves existing
+regular files and leaves all optional tools unselected. Select a tool to
+see its settings, then choose **Apply selected**. Reopen the picker with
+`~/.local/bin/workspace integrations`. No provider account is required.
+
+Supported targets are x86-64 desktop Linux with apt, pacman or dnf and
+Apple Silicon macOS 26+. Linux needs a recent glibc, user namespaces and
+nested mounts for Casket. See [setup details](docs/dev-stack.md#first-run)
+for package manager permissions and the terminal fallback.
+
+## Set up a workspace manually
+
+Start in the checkout with Zsh, Git, Node 24+, npm and the
+[build prerequisites](docs/dev-stack.md#build). No AI provider or account
+is required. Preview first, then apply the same setup.
+
+```sh
+bin/workspace setup
+bin/workspace setup --apply
+```
+
+This builds the Blood planner and dashboard, installs locked Node dependencies,
+links missing profile files, adds `~/.local/bin/workspace`, enrolls this checkout,
+syncs public upstreams and refreshes the private system map. Existing regular
+files stay in place. Conflicting symlinks stop setup. Add `--daily` to both
+commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream sync.
+
+| Command | What it does |
+| --- | --- |
+| `workspace dashboard` | Read one update at a time or open Config |
+| `workspace updates` | Read priority findings in the terminal |
+| `workspace sync` | Refresh the upstreams and local map |
+| `workspace configs` | List file names and link status |
+| `workspace edit git` | Edit the repo's portable Git settings |
+| `workspace integrations` | Choose tools and settings |
+| `workspace apps` | Preview optional [desktop tools](docs/dev-stack.md#desktop-tools) |
+
+Use `bin/workspace` directly until `~/.local/bin` is on PATH. Config opens the
+repository source in your editor. **Linked** files use it immediately.
+**Local** means a separate file still controls that setting on this machine.
 
 The desired permanent home is a standalone public repository:
 
@@ -67,18 +119,50 @@ specific diff; the core installer never performs that migration.
 
 ## Bootstrap model
 
-The usual person does not need to memorize a command. An approved native agent
-can inspect the plan and run the same safe bootstrap. The command remains for
-recovery, automation, CI, and agents:
+The [Blood planner](core/main.blood) selects the profile, builds the link
+manifest, validates project names, chooses exchange roots, evaluates agent
+readiness and [renders the System Map](core/map.blood). The Zsh commands
+collect host observations and perform filesystem operations, Git checks,
+Finder requests and rollback. Shell, Git, tmux and application configuration
+stay in their native formats.
+
+### Build before first use
+
+Each checkout needs a native planner. On Linux use Clang 16+, Git, Zsh,
+curl, tar and shasum. On Apple Silicon use macOS 15+ and Xcode Command Line
+Tools. Blood 0.0.20 has no pinned Intel macOS release here.
 
 ```sh
-git clone <approved-public-origin> ~/dotfiles
-~/dotfiles/bin/install-core
+cd ~/dotfiles
+bin/build-core --fetch
+bin/install-core
 ```
 
-The first command is a complete dry-run. It reports every link, every
-directory it would create, the detected profile, and the corresponding package
-reference. It does not install packages or write files.
+The explicit fetch downloads a temporary compiler, checks it against
+[the release hashes](core/SHA256SUMS), runs Blood checks and tests, and
+builds `.build/workstation`. Run `bin/build-core` without the flag when
+Blood 0.0.20 is already on PATH. Rebuild after changing the Blood sources.
+Normal use of the five workstation commands needs no compiler or network.
+The installer defaults to an installation preview. The map refresher
+defaults to writing the private map.
+
+### Development tools
+
+With Node 24 or newer, run `npm ci --ignore-scripts` and then
+`bin/dev-stack doctor --json`. The PsychoScript interpreter receives only
+profile links and command availability flags. It checks duplicate and unsafe
+targets and desktop ownership. Missing optional tools are informational.
+Use `npm test` for the audit fixtures.
+
+On Linux amd64, `bin/pack-core` uses Node 24, Blood 0.0.20, Clang, static libc and
+[bpack](https://github.com/anomalyco/bpack/tree/1b916d47e8befbac98a46b037a7fa7971597f119)
+on PATH. Build that bpack revision separately with Blood 0.0.19 and its
+upstream build.sh. The command compares all three static and native link
+plans and writes `.build/workstation.tar`. The only image payload is the
+planner. For example, its arguments `links linux` print a relative manifest.
+The host installer stays outside the image.
+
+### Apply the preview
 
 After reviewing the exact plan, apply it explicitly:
 
@@ -143,6 +227,40 @@ Scratch work is placed under `~/Projects/_scratch/YYYY-MM-topic`. Durable
 projects are placed under `~/Projects/<area>/<project>` and initialized as new
 Git repositories. Existing targets are always refused.
 
+## Native dashboard and upstream monitoring
+
+See the [development stack guide](docs/dev-stack.md) for prerequisites,
+project watchpoints, staged skill updates and rollback. With Thorn 0.3.12,
+Blood 0.0.20, Node 24 and the native development tools installed, run:
+
+```sh
+npm ci --ignore-scripts
+bin/build-stack core
+bin/build-stack dashboard
+bin/dev-stack sync
+bin/dev-stack dashboard
+```
+
+Thorn resolves the pinned inputs and uses Casket to compile and test the
+Blood binaries. The feed opens on one priority finding with the local file,
+upstream change and suggested check. Choose **All** for routine references.
+Use the arrow keys to navigate and Enter to see evidence. Stage decisions and
+choose **Save & close** to apply them together. The terminal view is
+`bin/dev-stack dashboard --text`.
+Only explicitly enrolled projects are scanned. To preview a daily user job,
+run `bin/schedule-stack --check`. Enabling it requires `--apply`.
+
+Build the official Blood utilities with `bin/build-blood-tools` or preview
+the Homebrew tap with `bin/dev-stack provision`. Open
+`bin/dev-stack dashboard --tab toolchain` to check installed versions,
+release tags, tap formulas and shell compatibility. Interactive Bash and Zsh
+prefer passing Blood tools. Start with `BLOOD_SHIM_OFF=1` to skip the aliases.
+
+## Development roadmap
+
+The [Anomaly upstream maintenance plan](docs/upstream-maintenance.md) breaks
+cross-project change detection into agent tasks with offline acceptance tests.
+
 ## Local extensions
 
 Keep deliberate machine-specific preferences outside the public core:
@@ -191,7 +309,9 @@ checked first.
 Run the portable bootstrap regression suite locally:
 
 ```sh
+export TMPDIR="${TMPDIR:-/tmp}"
 zsh ~/dotfiles/tests/install-core-test.zsh
+zsh ~/dotfiles/tests/new-agent-project-test.zsh
 zsh ~/dotfiles/tests/agent-context-test.zsh
 ```
 

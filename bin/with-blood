@@ -1,0 +1,22 @@
+#!/bin/zsh
+# Reuse the pinned compiler or fetch it for one build, without changing PATH outside this process.
+emulate -LR zsh
+setopt errexit nounset pipefail
+if [[ "$1" == --fetch ]]; then shift
+elif [[ "$(blood --version 2>/dev/null || true)" == 'blood 0.0.20 '* ]]; then exec "$@"; fi
+root="${0:A:h:h}"
+case "$(uname -sm)" in
+  'Linux x86_64') platform=linux-x86_64 ;;
+  'Linux aarch64'|'Linux arm64') platform=linux-arm64 ;;
+  'Darwin arm64') platform=macos-arm64 ;;
+  *) print -u2 'No pinned Blood release for this host'; exit 1 ;;
+esac
+archive="blood-0.0.20-$platform.tar.gz"
+mkdir -p "$root/.build"
+work="$(mktemp -d "$root/.build/compiler.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+curl --proto '=https' --proto-redir '=https' -fsSL \
+  "https://github.com/anomalyco/blood/releases/download/v0.0.20/$archive" -o "$work/$archive"
+grep -F "  $archive" "$root/core/SHA256SUMS" > "$work/sum"
+(cd "$work" && shasum -a 256 -c sum && tar -xzf "$archive")
+PATH="$work:$PATH" "$@"

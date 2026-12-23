@@ -33,15 +33,14 @@ done
   print -u2 -- "$PROGRAM: HOME must be an existing non-root absolute directory"; exit 1
 }
 
-if [[ "$(uname -s)" == Darwin ]]; then
-  KIND=icloud
-  ROOT="$HOME/Library/Mobile Documents/com~apple~CloudDocs/Agent Exchange"
-  PARENT="$ROOT:h"
-else
-  KIND=staging
-  ROOT="$HOME/.local/share/workstation/agent-exchange"
-  PARENT="$ROOT:h"
-fi
+source "${0:A:h}/runtime.zsh"
+
+exchange="$("$planner" exchange "$(uname -s)")"
+fields=("${(@f)exchange}")
+(( ${#fields} == 2 )) || exit 1
+KIND=$fields[1]
+ROOT="$HOME/$fields[2]"
+PARENT="$ROOT:h"
 
 icloud_visible_in_finder() {
   [[ "$KIND" == icloud ]] || return 1
@@ -59,17 +58,9 @@ state=missing
 ([[ -d "$ROOT" ]] || icloud_visible_in_finder) && state=ready
 [[ "$state" == missing && -d "$PARENT" && ! -w "$PARENT" ]] && state=permission-needed
 
-emit_json() {
-  print -- '{'
-  print -- "  %BT%kind%BT%: %BT%$KIND%BT%,"
-  print -- "  %BT%root%BT%: %BT%$ROOT%BT%,"
-  print -- "  %BT%state%BT%: %BT%$state%BT%,"
-  print -- "  %BT%synchronized%BT%: false"
-  print -- '}'
-}
-
 if [[ "$MODE" == json ]]; then
-  emit_json | sed 's/%BT%/\"/g'
+  "$planner" exchange-json "$KIND" "$ROOT" "$state"
+  print
   exit 0
 fi
 

@@ -1,0 +1,9 @@
+# Optional on Linux and macOS. Keep compiler and build-system pins separate.
+tap "anomalyco/tap"
+brew "anomalyco/tap/blood-tools"
+brew "anomalyco/tap/bdiff"
+brew "anomalyco/tap/bsort"
+brew "anomalyco/tap/bcsv"
+brew "anomalyco/tap/btoml"
+brew "anomalyco/tap/bpm"
+brew "anomalyco/tap/casket" if OS.mac? || Hardware::CPU.intel?

@@ -31,3 +31,7 @@ id_ed25519*
 
 # Never make local extensions part of the public portability layer.
 /config/dotfiles/local/
+
+/core/.blood/
+/.build/
+/dashboard/.blood/

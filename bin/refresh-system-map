@@ -64,17 +64,12 @@ if [[ -z "$WORKTREE_ROOT" || "$DOTFILES_DIR" != "${WORKTREE_ROOT:A}" ]]; then
   print -u2 -- "${PROGRAM}: dotfiles source must be the Git worktree root: $DOTFILES_DIR"; exit 1
 fi
 
+source "${0:A:h}/runtime.zsh"
+
 typeset -a CONTEXT_SOURCE_RELATIVE_PATHS
-CONTEXT_SOURCE_RELATIVE_PATHS=(
-  config/workstation/organization.md
-  config/workstation/principles.md
-  config/workstation/git-workflow.md
-  config/workstation/project-lifecycle.md
-  config/workstation/machine-roles.md
-  config/workstation/safety.md
-  config/workstation/agent-integrations.md
-  config/workstation/agent-exchange.md
-)
+contexts="$("$planner" contexts)"
+[[ -n "$contexts" ]] || exit 1
+CONTEXT_SOURCE_RELATIVE_PATHS=("${(@f)contexts}")
 for context_relative_path in "${CONTEXT_SOURCE_RELATIVE_PATHS[@]}"; do
   context_source="$DOTFILES_DIR/$context_relative_path"
   if [[ ! -f "$context_source" || -L "$context_source" ]] || ! "$GIT_BIN" -C "$DOTFILES_DIR" ls-files --error-unmatch -- "$context_relative_path" >/dev/null 2>&1; then
@@ -203,17 +198,11 @@ TEMP_FILE="$(mktemp "$OUTPUT_DIR/.SYSTEM_MAP.md.XXXXXXXX")"
 branch=$("$GIT_BIN" -C "$DOTFILES_DIR" branch --show-current 2>/dev/null || print "unknown")
 changes=$("$GIT_BIN" -C "$DOTFILES_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
 os=$(uname -srm)
-case "$(uname -s)" in
-  Darwin) workstation_profile="darwin" ;;
-  Linux)
-    if command -v omarchy >/dev/null 2>&1 || [[ -d /usr/share/omarchy ]]; then
-      workstation_profile="omarchy"
-    else
-      workstation_profile="linux"
-    fi
-    ;;
-  *) workstation_profile="unsupported" ;;
-esac
+workstation_profile="$(workstation_profile_name)"
+if [[ -d "$DOTFILES_DIR/.build/blood-bin" && "${BLOOD_SHIM_OFF:-0}" != 1 ]]; then
+  path=("$DOTFILES_DIR/.build/blood-bin" $path)
+fi
+tool_list="$("$planner" tools)"
 refreshed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 if command -v tailscale >/dev/null 2>&1; then
   tailnet_status="Tailscale client available; use approved, scoped commands only."
@@ -243,93 +232,41 @@ if [[ -n "$("$GIT_BIN" -C "$DOTFILES_DIR" remote get-url origin 2>/dev/null || t
 else
   publication_status="No direct origin configured; publication is intentionally unavailable."
 fi
-typeset -a helpers
-helpers=(install-core refresh-system-map new-agent-project agent-context agent-exchange)
-
+typeset -a available helpers skills
+for tool in ${=tool_list}; do
+  if command -v "$tool" >/dev/null 2>&1; then available+=("$tool"); fi
+done
+for helper in build-core build-blood-tools build-stack build-dashboard dev-stack schedule-stack pack-core workspace install-core refresh-system-map new-agent-project agent-context agent-exchange; do
+  if [[ -x "$DOTFILES_DIR/bin/$helper" ]]; then helpers+=("- $helper"); fi
+done
+for skill_dir in "$HOME/.agents/skills"/*(N-/); do
+  [[ -f "$skill_dir/SKILL.md" ]] || continue
+  skill_name="${skill_dir:t}"
+  [[ "$skill_name" =~ '^[a-zA-Z0-9._-]+$' ]] || continue
+  entry="- $skill_name"
+  if [[ -f "$skill_dir/SYSTEM_MAP.md" ]]; then
+    entry+=" (ecosystem map: ~/.agents/skills/$skill_name/SYSTEM_MAP.md)"
+  fi
+  skills+=("$entry")
+done
+summary="$HOME/.local/share/dev-stack/summary"
+maintenance=""
+if [[ -f "$summary" && ! -L "$summary" ]]; then
+  IFS=' ' read -r projects pending skills_pending freshness checked < "$summary" || true
+  if [[ "$projects" == <-> && "$pending" == <-> && "$skills_pending" == <-> &&
+        "$freshness" == (stale|current) && "$checked" =~ '^[0-9TZ:.-]+$' ]]; then
+    maintenance="$projects projects, $pending findings, skill reviews pending: $skills_pending ($freshness at $checked)"
+  fi
+fi
+agentd=no
+if [[ -f "$HOME/Projects/labs/agentd/STATUS.md" ]]; then agentd=yes; fi
 {
-  print -- "$MANAGED_MARKER"
-  print '# System Map'
-  print
-  print "Last refreshed: $refreshed_at"
-  print "Machine platform: $os"
-  print 'Map scope: local, private, and safe for ordinary agent context.'
-  print
-  print '## Current workstation'
-  print
-  print -r -- "- Dotfiles source: $DOTFILES_DIR"
-  print -r -- "- Dotfiles branch: $branch"
-  print -r -- "- Uncommitted dotfiles paths: $changes"
-  print -r -- "- Workstation profile: $workstation_profile"
-  print -r -- "- Publication: $publication_status"
-  print -r -- "- Tailnet: $tailnet_status"
-  print -r -- "- iCloud Agent Exchange: $exchange_status"
-  if [[ -f "$HOME/Projects/labs/agentd/STATUS.md" ]]; then
-    print -r -- '- Agentd: private checkout present at ~/Projects/labs/agentd; read STATUS.md for verified capabilities. Check localhost:4176 only when needed; checkout presence does not prove service health.'
-  fi
-  print
-  print '## File and project placement'
-  print
-  print -r -- '- Existing files: classify first; do not move durable content without preview and approval.'
-  print -r -- '- Development projects: ~/Projects'
-  print -r -- '- Temporary agent experiments: ~/Projects/_scratch when the task is clearly disposable.'
-  print -r -- '- Durable personal documents: ~/Documents'
-  print -r -- '- Downloads and Desktop: treat as inboxes, not authoritative long-term project roots.'
-  print -r -- '- iCloud: personal/archive layer; use Agent Exchange only for deliberate cross-boundary transfer.'
-  print
-  print '## Organization policy'
-  print
-  cat -- "$ORGANIZATION_POLICY"
-  print
-  print '## Context sources'
-  print
-  print -r -- '- Read only the source document relevant to the active task after this map.'
-  for context_relative_path in "${CONTEXT_SOURCE_RELATIVE_PATHS[@]}"; do
-    print -r -- "- ~/dotfiles/$context_relative_path"
-  done
-  print
-  print '## Working rules'
-  print
-  print -r -- '- Read the nearest project guidance after this map.'
-  print -r -- '- Check Git status before changing an existing repository.'
-  print -r -- '- Edit ~/dotfiles, not home-directory shell or Git stubs.'
-  print -r -- '- Do not publish unexplained, generated, private, or secret-bearing changes.'
-  print -r -- '- Never expose raw credentials. Use authenticated applications or declared capabilities where available.'
-  print -r -- '- Do not change Tailnet, cloud, external services, or personal files without an explicit task.'
-  print
-  print '## Available dotfiles helpers'
-  print
-  for helper in "${helpers[@]}"; do
-    [[ -x "$DOTFILES_DIR/bin/$helper" ]] && print -r -- "- $helper"
-  done
-  if [[ -d "$HOME/.agents/skills" ]]; then
-    typeset -a installed_skills
-    installed_skills=()
-    for skill_dir in "$HOME/.agents/skills"/*(N-/); do
-      if [[ -f "$skill_dir/SKILL.md" ]]; then
-        skill_name="${skill_dir:t}"
-        if [[ -f "$skill_dir/SYSTEM_MAP.md" ]]; then
-          installed_skills+=("$skill_name (ecosystem map: ~/.agents/skills/$skill_name/SYSTEM_MAP.md)")
-        else
-          installed_skills+=("$skill_name")
-        fi
-      fi
-    done
-    if (( ${#installed_skills[@]} > 0 )); then
-      print
-      print '## Shared skills (~/.agents/skills)'
-      print
-      for skill_entry in "${installed_skills[@]}"; do
-        print -r -- "- $skill_entry"
-      done
-    fi
-  fi
-  print
-  print '## Refresh policy'
-  print
-  print -r -- '- Refresh this map at the beginning of a machine-management or dotfiles task.'
-  print -r -- '- Refresh after installing tools, changing dotfiles, changing machine role, or changing approved local preferences.'
-  print -r -- '- This snapshot is not a source of truth for secrets, live Tailnet peers, cloud state, or external account state.'
+  print -r -- "$MANAGED_MARKER"
+  "$planner" map "$refreshed_at" "$os" "$DOTFILES_DIR" "$branch" "$changes" \
+    "$workstation_profile" "$publication_status" "$tailnet_status" "$exchange_status" \
+    "$agentd" "${(j: :)available}" "$(<"$ORGANIZATION_POLICY")" "${(F)helpers}" "${(F)skills}" "$maintenance"
 } >"$TEMP_FILE"
+grep -Fxq '## Refresh policy' "$TEMP_FILE" || exit 1
 chmod 600 "$TEMP_FILE"
 
 if ! directory_chain_is_safe; then

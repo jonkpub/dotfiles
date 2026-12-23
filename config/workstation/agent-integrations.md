@@ -30,6 +30,14 @@ context behavior has not been verified, or whose existing user-owned file
 cannot be merged safely remains visible as `needs attention`; it is never
 silently enabled.
 
+## Anomaly maintenance
+
+For an enrolled project, use `~/dotfiles/bin/dev-stack opportunities` and
+verify each candidate against the actual dependency pin. See the
+[maintenance skill](../../skills/anomaly-stack/SKILL.md) and
+[operator guide](../../docs/dev-stack.md). Fetched skill snapshots remain
+outside the active skills directory until their exact revision is approved.
+
 ## Adapter ownership
 
 The generator uses this marker:

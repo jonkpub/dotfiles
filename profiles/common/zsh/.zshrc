@@ -19,5 +19,11 @@ if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
   command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 fi
 
+_workstation_common="${${(%):-%N}:A:h:h}"
+if [[ -r "$_workstation_common/blood.sh" ]]; then
+  source "$_workstation_common/blood.sh" "$_workstation_common"
+fi
+unset _workstation_common
+
 LOCAL_OVERRIDE="$HOME/.config/dotfiles/local/zsh.zsh"
 [[ -r "$LOCAL_OVERRIDE" ]] && source "$LOCAL_OVERRIDE"

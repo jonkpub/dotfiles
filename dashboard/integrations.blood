@@ -1,0 +1,120 @@
+namespace dashboard
+
+@derive(std.Json)
+struct Integration {
+    id: str, name: str, note: str, status: str, enabled: bool
+    modes: Vec<str>, mode: u64, result: str, failed: bool
+}
+
+@derive(std.Json)
+struct Selection { id: str, mode: u64 }
+
+@derive(std.Json)
+struct Request { integrations: Vec<Selection> }
+
+fn picked(s: State) -> u64 {
+    let n=0u64
+    for selected in s.picks { if selected { n+=1 } }
+    n
+}
+
+// Send only identifiers and indices. The host owns the executable allowlist.
+fn request(s: State) -> Request {
+    let items=Vec.new<Selection>()
+    for i in 0..s.picks.len() {
+        if s.picks[i] { items.push(Selection {id:s.data.integrations[i].id.clone(),mode:s.modes[i]}) }
+    }
+    Request { integrations:move items }
+}
+
+fn integrations(s: State,mut v: ui.View<Msg>,done: u64,w: f32) {
+    let n=picked(s)
+    let heading=txt(mut v,ink(),17.0,ui.FACE_SEMIBOLD)
+    let body=txt(mut v,rgb(0xbfc2cf),14.0,ui.FACE_REGULAR)
+    let compact=w<580.0
+    v.col("intro",ui.Box {gap:6.0,pad:ui.Insets.xy(0.0,20.0)}) { mut v =>
+        v.text("title","Choose your integrations",txt(mut v,ink(),26.0,ui.FACE_SEMIBOLD))
+        wrap(mut v,"help","Select a tool to see its settings. Only selected items will change.",body)
+    }
+    v.scroll("integrations",ui.Box {h:.Fill,gap:9.0}) { mut v =>
+        for i in 0..s.picks.len() {
+            let item=s.data.integrations[i]
+            let selected=s.picks[i]
+            let bg=if selected { rgb(0x232638) } else { rgb(0x1b1d24) }
+            let card=v.style(ui.Style {bg:.Some(bg),radius:13.0,pad:ui.Insets.xy(18.0,14.0),
+                border_w:1.0,border:.Some(if selected { rgb(0x767fb2) } else { rgb(0x2c2f38) })})
+            v.col("app$i",ui.Box {gap:9.0,style:card}) { mut v =>
+                v.row("row",ui.Box {align:.Center,gap:12.0}) { mut v =>
+                    v.col("details",ui.Box {w:.Fill,gap:5.0}) { mut v =>
+                        v.row("heading",ui.Box {gap:12.0,align:.Center}) { mut v =>
+                            v.text("name",item.name,heading)
+                            if !compact { v.text("status",item.status,mono(mut v,if item.enabled { accent() } else { muted() },13.0)) }
+                        }
+                        if compact { v.text("status",item.status,mono(mut v,muted(),12.0)) }
+                        paragraph(mut v,"note",item.note,body,(std.num.max(145.0f32,w-155.0)/8.0).to_u64())
+                    }
+                    if item.enabled {
+                        if selected { primary(mut v,"pick","Selected",.Pick(i)) }
+                        else { keycap(mut v,"pick","Select",.Pick(i)) }
+                    }
+                }
+                if selected && !item.modes.is_empty() {
+                    v.row("options",ui.Box {gap:5.0}) { mut v =>
+                        for k in 0..item.modes.len() {
+                            nav(mut v,"option$k",item.modes[k],s.modes[i]==k,.Mode(i,k))
+                        }
+                    }
+                }
+                if !item.result.is_empty() {
+                    let color=if item.failed { rgb(0xffb56c) } else { rgb(0x99d5ae) }
+                    wrap(mut v,"result",item.result,mono(mut v,color,13.0))
+                }
+            }
+        }
+    }
+    v.row("install",ui.Box {h:.Fixed(74.0),align:.Center,gap:10.0}) { mut v =>
+        if done>0 { wrap(mut v,"pending","Save or undo staged reviews before applying integrations.",body) }
+        else {
+            if !compact {
+                v.text("hint",if n==0 { "Existing apps and accounts stay in place." }
+                    else { "Setup runs in the terminal, then this view reopens." },body)
+            }
+            v.space()
+            if n>0 { primary(mut v,"apply","Apply selected ($n)",.Apply) }
+            else { v.text("empty","None selected",mono(mut v,muted(),14.0)) }
+        }
+    }
+}
+
+test "integration picker stages only explicit selections, guards preview and staged reviews" {
+    let data=fixture()
+    data.tab=5
+    data.findings.push(sample("abc","Test change",true))
+    data.integrations.push(Integration {id:"hex",name:"Hex",note:"Dictation",status:"Available",enabled:true,
+        modes:["Hold","Tap"],mode:0,result:"",failed:false})
+    let s=start(move data)
+    let w=ui.Scene.open<Msg>(256,820.0,620.0)
+    let sh=ui.FakeShell {}
+    let main=ui.key("root").child("main")
+    let item=main.child("integrations").child("app0")
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:item.child("row").child("pick")},draw,on)
+    assert picked(s)==1
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:item.child("options").child("option1")},draw,on)
+    assert request(s).integrations[0].mode==1
+    let _=on(mut s,.Pick(0),ui.Cmds.new<Msg>())
+    let _=on(mut s,.Apply,ui.Cmds.new<Msg>())
+    assert !s.apply && request(s).integrations.is_empty()
+    let _=on(mut s,.Pick(0),ui.Cmds.new<Msg>())
+    s.choices[0]=1
+    let _=on(mut s,.Apply,ui.Cmds.new<Msg>())
+    s.choices[0]=0
+    s.preview=true
+    let _=on(mut s,.Apply,ui.Cmds.new<Msg>())
+    assert !s.apply
+    s.preview=false
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:main.child("install").child("apply")},draw,on)
+    assert s.apply && request(s).integrations[0].id=="hex" && !s.save
+}

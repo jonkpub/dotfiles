@@ -1,0 +1,122 @@
+#!/bin/zsh
+# One entry point from any checkout. Never evaluate a setting as shell code.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+bin="$root/bin"
+export DOTFILES_SOURCE_DIR="$root"
+export PATH="$root/.build/runtime/node/bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+command_name="${1:-setup}"
+if (( $# )); then shift; fi
+usage() {
+  cat <<'USAGE'
+workspace setup [--apply] [--daily] [--host] [--no-sync]
+workspace integrations | updates [--detail] | dashboard [--tab config] | sync
+workspace configs | edit NAME
+workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
+Setup previews by default. Apps, daily sync and vocabulary are opt-in.
+USAGE
+}
+case "$command_name" in
+  help|--help|-h) usage; exit 0 ;;
+  integrations)
+    if [[ $# == 0 && "$(uname -s)" == Linux && -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+      exec node "$root/lib/picker.mjs"
+    fi
+    exec "$bin/dev-stack" dashboard --tab integrations "$@" ;;
+  dashboard|configs|edit) exec "$bin/dev-stack" "$command_name" "$@" ;;
+  updates) exec "$bin/dev-stack" dashboard --text "$@" ;;
+  sync) (( $# == 0 )) || exit 2; exec "$bin/schedule-stack" --run ;;
+  apps) exec "$bin/workspace-apps" "$@" ;;
+  code)
+    local_settings="$HOME/.local/share/workstation/opencode-cli.json"
+    if [[ -f "$local_settings" && ! -L "$local_settings" ]]; then
+      export OPENCODE_CLI_CONFIG_CONTENT="$(<"$local_settings")"
+    else
+      export OPENCODE_CLI_CONFIG_CONTENT="$(<"$root/config/desktop/opencode.json")"
+    fi
+    exec opencode "$@" ;;
+  graft) exec graft "$root" ;;
+  pdf)
+    [[ $# == 1 && -f "$1" ]] || { usage; exit 2; }
+    exec darkline-desktop "${1:A}" ;;
+  dictate) hex start; exec hex dictation toggle ;;
+  vocabulary)
+    [[ $# == 1 && "$1" == --apply ]] || { usage; exit 2; }
+    hex start
+    while IFS= read -r term || [[ -n "$term" ]]; do
+      [[ -z "$term" ]] || hex vocabulary add "$term"
+    done < "$root/config/desktop/hex.txt"
+    exit 0 ;;
+  route) exec dotfiles-route ;;
+  setup) ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+apply=no daily=no host=no skip_sync=no first_run=no
+for arg in "$@"; do
+  case "$arg" in
+    --apply) apply=yes ;;
+    --daily) daily=yes ;;
+    --first-run) first_run=yes ;;
+    --host) host=yes ;;
+    --no-sync) skip_sync=yes ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+if [[ "$daily" == yes && "$skip_sync" == yes ]]; then
+  print -u2 'Choose either setup without sync or daily sync.'; exit 2
+fi
+cd "$root"
+if [[ "$host" == yes || -z "${commands[thorn]:-}" ]]; then builder=host; else builder=Thorn; fi
+print "Build the Blood planner and dashboard ($builder), install locked Node dependencies."
+print "Link missing profile files, keep local settings, install ~/.local/bin/workspace and refresh the system map."
+if [[ "$skip_sync" == no ]]; then print "Enroll this checkout and sync public upstream metadata."; fi
+if [[ "$daily" == yes ]]; then print "Enable the daily user job."; fi
+target="$HOME/.local/bin/workspace"
+[[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && "${HOME:A}" == "$HOME" ]] || exit 1
+for dir in "$HOME/.local" "$HOME/.local/bin"; do
+  [[ ! -L "$dir" && ( ! -e "$dir" || -d "$dir" ) ]] || { print -u2 "Unsafe folder $dir"; exit 1; }
+done
+if [[ -e "$target" || -L "$target" ]]; then
+  [[ -L "$target" && "${target:A}" == "$bin/workspace" ]] || { print -u2 "Refusing to replace $target"; exit 1; }
+fi
+if [[ "$apply" != yes ]]; then
+  print 'Preview only. Run bin/workspace setup --apply to install.'
+  if [[ -x .build/workstation ]]; then bin/install-core --keep-local --dry-run; fi
+  exit 0
+fi
+node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node 24+ is required")'
+if [[ "$builder" == Thorn ]]; then
+  bin/build-stack core
+else
+  bin/with-blood bin/build-core
+fi
+bin/install-core --keep-local --dry-run
+npm ci --ignore-scripts --no-audit --no-fund
+if [[ "$builder" == Thorn ]]; then
+  bin/with-blood bin/build-stack dashboard
+else
+  bin/with-blood bin/build-dashboard
+fi
+bin/install-core --keep-local --apply
+mkdir -p "$HOME/.local/bin"
+if [[ ! -L "$target" ]]; then ln -s "$bin/workspace" "$target"; fi
+if [[ "$skip_sync" == no ]]; then
+  umask 077
+  node --input-type=module <<'JS'
+import {homedir} from 'node:os'
+import {monitor} from './lib/monitor.mjs'
+import {enroll} from './lib/projects.mjs'
+const root=process.cwd()
+const id=enroll(root).id
+if (!monitor(homedir(),'projects').projects.some(project=>project.id===id))
+  monitor(homedir(),'enroll',[root,'--apply'])
+JS
+  if ! bin/schedule-stack --run; then
+    [[ "$first_run" == yes ]] || exit 1
+    print -u2 'Upstream sync is incomplete. Retry with workspace sync.'
+  fi
+fi
+if [[ "$daily" == yes ]]; then bin/schedule-stack --apply; fi
+print 'Ready. Try workspace updates, workspace dashboard or workspace configs.'

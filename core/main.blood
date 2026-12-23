@@ -1,0 +1,143 @@
+namespace workstation
+
+// Return only relative paths. The host owns preflight, mutation and rollback.
+fn profile(os: str, omarchy: str) -> str {
+    if os == "Darwin" { return "darwin" }
+    if os != "Linux" { return "unsupported" }
+    if omarchy == "yes" { "omarchy" } else { "linux" }
+}
+
+fn links(platform: str) -> str {
+    let rows = ""
+    if platform == "omarchy" {
+        rows.push("profiles/omarchy/packages.txt\n")
+        rows.push("profiles/common/bash/workflow.bash|.local/share/dotfiles/bash/workflow.bash|Omarchy Bash workflow fragment\n")
+    } else {
+        if platform == "darwin" {
+            rows.push("profiles/darwin/Brewfile\n")
+        } else if platform == "linux" {
+            rows.push("profiles/linux/packages.txt\n")
+        } else { return "" }
+        rows.push("profiles/common/zsh/.zshenv|.zshenv|portable zsh environment\n")
+        rows.push("profiles/common/zsh/.zprofile|.zprofile|portable zsh login environment\n")
+        rows.push("profiles/common/zsh/.profile|.profile|portable POSIX login environment\n")
+        rows.push("profiles/common/zsh/.zshrc|.zshrc|portable interactive zsh\n")
+        rows.push("config/starship.toml|.config/starship.toml|Starship configuration\n")
+    }
+    rows.push("AGENTS.md|AGENTS.md|provider-neutral agent context\n")
+    rows.push("profiles/common/git/.gitconfig|.config/dotfiles/git/portable.gitconfig|portable Git configuration fragment\n")
+    rows.push("profiles/common/tmux/.tmux.conf|.tmux.conf|tmux configuration\n")
+    rows.push("config/atuin/config.toml|.config/atuin/config.toml|Atuin configuration\n")
+    rows.push("config/broot/conf.hjson|.config/broot/conf.hjson|broot configuration\n")
+    rows.push("config/broot/verbs.hjson|.config/broot/verbs.hjson|broot verbs\n")
+    rows
+}
+
+fn slug(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 97 && c <= 122 { continue }
+        if i == 0 || (c != 45 && (c < 48 || c > 57)) { return false }
+    }
+    !s.is_empty()
+}
+
+fn project(kind: str, area: str, name: str, month: str) -> str {
+    if !slug(area) || !slug(name) { return "" }
+    if kind == "scratch" && !month.contains("/") {
+        return "Projects/_scratch/$month-$name\nDisposable exploration. Promote deliberately when this work gains durable value."
+    }
+    if kind == "project" {
+        return "Projects/$area/$name\nDurable project root. Record project-specific guidance as the work gains conventions."
+    }
+    ""
+}
+
+fn readiness(state: str, canonical: str) -> str {
+    if state == "direct" && canonical != "true" { return "missing-canonical" }
+    if state == "direct" || state == "managed" { return "ready" }
+    if state == "missing" { return "adapter-needed" }
+    "adapter-merge-needed"
+}
+
+fn contexts() -> str {
+    let paths = ""
+    for name in "organization principles git-workflow project-lifecycle machine-roles safety agent-integrations agent-exchange".split(" ") {
+        paths.push("config/workstation/$name.md\n")
+    }
+    paths
+}
+
+fn plan(a: Vec<str>) -> str {
+    if a.len() == 16 && a[0] == "map" { return render_map(a) }
+    if a.len() == 6 && a[0] == "agent-json" {
+        let direct = a[4] == "direct"
+        let ready = readiness(a[4], a[5])
+        let row = "{\"id\":${std.json.encode(a[1])},\"available\":${std.json.encode(a[2] == "true")}"
+        row.push(",\"runtimeState\":${std.json.encode(a[3])},\"directAgentsMd\":${std.json.encode(direct)}")
+        row.push(",\"adapterRequired\":${std.json.encode(!direct)},\"adapterState\":${std.json.encode(a[4])}")
+        row.push(",\"readiness\":${std.json.encode(ready)}}")
+        return row
+    }
+    if a.len() == 1 {
+        if a[0] == "contexts" { return contexts() }
+        if a[0] == "tools" { return tools() }
+        if a[0] == "agents" {
+            return "codex|-\nclaude|.claude/CLAUDE.md\ngemini|.gemini/GEMINI.md\nopencode|-\nhermes|.hermes/SOUL.md"
+        }
+    }
+    if a.len() == 2 {
+        if a[0] == "links" { return links(a[1]) }
+        if a[0] == "exchange" {
+            if a[1] == "Darwin" { return "icloud\nLibrary/Mobile Documents/com~apple~CloudDocs/Agent Exchange" }
+            return "staging\n.local/share/workstation/agent-exchange"
+        }
+    }
+    if a.len() == 3 {
+        if a[0] == "profile" { return profile(a[1], a[2]) }
+        if a[0] == "readiness" { return readiness(a[1], a[2]) }
+    }
+    if a.len() == 4 && a[0] == "exchange-json" {
+        return "{\"kind\":${std.json.encode(a[1])},\"root\":${std.json.encode(a[2])},\"state\":${std.json.encode(a[3])},\"synchronized\":false}"
+    }
+    if a.len() == 5 && a[0] == "project" { return project(a[1], a[2], a[3], a[4]) }
+    ""
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if (args.len() == 1 && args[0] == "match") || (args.len() == 2 && args[0] == "index") {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        let text = try { input.to_str()? } catch { std.Malformed { .. } => "" }
+        if args[0] == "index" {
+            std.sys.Stdio.write_out(std.json.encode(references(args[1], text)))?
+        } else {
+            std.sys.Stdio.write_out(match_input(text))?
+        }
+        return
+    }
+    let result = plan(args)
+    std.sys.Stdio.write_out(result)?
+}
+
+test "desktop ownership" {
+    assert profile("Darwin", "yes") == "darwin"
+    assert profile("Linux", "yes") == "omarchy"
+    assert !links("omarchy").contains("starship")
+    assert links("linux").contains(".zshenv")
+    assert links("unknown").is_empty()
+}
+
+test "project boundaries" {
+    assert slug("a-1")
+    assert !slug("")
+    assert !slug("a/b")
+    assert !slug("2x")
+    assert project("project", "..", "name", "").is_empty()
+}
+
+test "agent eligibility" {
+    assert readiness("direct", "false") == "missing-canonical"
+    assert readiness("user-owned", "true") == "adapter-merge-needed"
+}

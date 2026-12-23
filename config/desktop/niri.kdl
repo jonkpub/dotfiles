@@ -1,0 +1,6 @@
+// Include this file from the top level of your Niri config (25.11+).
+binds {
+    Mod+Alt+U repeat=false hotkey-overlay-title="Dotfiles updates" { spawn-sh "exec ~/.local/bin/workspace dashboard"; }
+    Mod+Alt+G repeat=false hotkey-overlay-title="Dotfiles in Graft" { spawn-sh "exec ~/.local/bin/workspace graft"; }
+    Mod+Alt+V repeat=false hotkey-overlay-title="Toggle Hex dictation" { spawn-sh "exec ~/.local/bin/workspace dictate"; }
+}

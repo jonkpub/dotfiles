@@ -49,18 +49,20 @@ done
 
 [[ -n "$KIND" && -n "$NAME" ]] || { print -u2 -- "$PROGRAM: --kind and --name are required"; usage >&2; exit 2; }
 [[ "$KIND" == scratch || "$KIND" == project ]] || { print -u2 -- "$PROGRAM: unsupported kind: $KIND"; exit 2; }
-for value in "$NAME" "$AREA"; do
-  [[ "$value" =~ '^[a-z0-9][a-z0-9-]*$' ]] || { print -u2 -- "$PROGRAM: names must use lowercase letters, digits, and hyphens: $value"; exit 2; }
-done
 [[ -n "${HOME:-}" && "$HOME" == /* && "$HOME" != / && -d "$HOME" ]] || { print -u2 -- "$PROGRAM: HOME must be an existing non-root absolute directory"; exit 1; }
+source "${0:A:h}/runtime.zsh"
 
-if [[ "$KIND" == scratch ]]; then
-  TARGET="$HOME/Projects/_scratch/$(date -u '+%Y-%m')-$NAME"
-  PROJECT_NOTE='Disposable exploration. Promote deliberately when this work gains durable value.'
-else
-  TARGET="$HOME/Projects/$AREA/$NAME"
-  PROJECT_NOTE='Durable project root. Record project-specific guidance as the work gains conventions.'
+plan="$("$planner" project "$KIND" "$AREA" "$NAME" "$(date -u '+%Y-%m')")"
+fields=("${(@f)plan}")
+if (( ${#fields} != 2 )); then
+  print -u2 -- "$PROGRAM: names must use lowercase letters, digits, and hyphens"
+  exit 2
 fi
+TARGET="$HOME/$fields[1]"
+PROJECT_NOTE=$fields[2]
+for parent in "$HOME/Projects" "${TARGET:h}"; do
+  [[ ! -L "$parent" ]] || { print -u2 -- "Unsafe project parent: $parent"; exit 1; }
+done
 
 if [[ -e "$TARGET" || -L "$TARGET" ]]; then
   print -u2 -- "$PROGRAM: target already exists; refusing to reuse it: $TARGET"
@@ -80,7 +82,8 @@ if [[ "$MODE" == dry-run ]]; then
   exit 0
 fi
 
-mkdir -p -- "$TARGET"
+mkdir -p -- "${TARGET:h}"
+mkdir -- "$TARGET"
 {
   print -- "# $NAME"
   print

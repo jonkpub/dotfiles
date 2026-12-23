@@ -1,0 +1,47 @@
+namespace workstation
+
+// Host supplies a closed set of observations. Never enumerate the environment.
+fn render_map(a: Vec<str>) -> str {
+    let text = "# System Map\n\nLast refreshed: ${a[1]}\nMachine platform: ${a[2]}\n"
+    text.push("Map scope: local, private, and safe for ordinary agent context.\n\n## Current workstation\n\n")
+    text.push("- Dotfiles source: ${a[3]}\n- Dotfiles branch: ${a[4]}\n- Uncommitted dotfiles paths: ${a[5]}\n")
+    text.push("- Workstation profile: ${a[6]}\n- Publication: ${a[7]}\n- Tailnet: ${a[8]}\n- iCloud Agent Exchange: ${a[9]}\n")
+    if a[10] == "yes" {
+        text.push("- Agentd: private checkout present at ~/Projects/labs/agentd. Read STATUS.md before use. Checkout presence does not prove service health.\n")
+    }
+    text.push("\n## Anomaly development\n\n- Workstation planner: Blood 0.0.20\n")
+    text.push("- Prefer Blood tools when supported. Run bin/dev-stack toolchain to check versions and compatibility.\n")
+    for tool in tools().split(" ") {
+        let present = a[11].split(" ").contains(tool)
+        let state = if present { "available" } else { "missing" }
+        text.push("- $tool $state on PATH\n")
+    }
+    if !a[15].is_empty() {
+        text.push("\n## Upstream maintenance\n\n- ${a[15]}\n- Run bin/dev-stack opportunities for evidence.\n")
+    }
+    text.push("\n## File and project placement\n\n")
+    text.push("- Review and approve moves before reorganizing existing files.\n")
+    text.push("- Development projects: ~/Projects\n- Disposable experiments: ~/Projects/_scratch\n")
+    text.push("- Durable personal documents: ~/Documents\n- Downloads and Desktop are inboxes.\n")
+    text.push("- Keep iCloud personal. Use Agent Exchange for deliberate transfers.\n")
+    text.push("\n## Organization policy\n\n${a[12]}\n\n## Context sources\n\n")
+    for source in contexts().lines() {
+        if !source.is_empty() { text.push("- ~/dotfiles/$source\n") }
+    }
+    text.push("\n## Working rules\n\n")
+    text.push("- Read project guidance and check Git status before changes. Edit sources in ~/dotfiles.\n")
+    text.push("- Keep credentials private. Review changes for secrets and local state before publishing.\n")
+    text.push("- Change personal files, Tailnet, cloud or external services only for an explicit task.\n")
+    text.push("\n## Available dotfiles helpers\n\n${a[13]}\n")
+    if !a[14].is_empty() {
+        text.push("\n## Shared skills (~/.agents/skills)\n\n${a[14]}\n")
+    }
+    text.push("\n## Refresh policy\n\n")
+    text.push("- Refresh before workstation tasks and after tool, preference, role or dotfiles changes.\n")
+    text.push("- Verify live connections and account state separately.\n")
+    text
+}
+
+fn tools() -> str {
+    "blood thorn casket blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bpack rune cargo rustc bun node opencode brew hex niri graft darkline darkline-desktop dotfiles-route"
+}

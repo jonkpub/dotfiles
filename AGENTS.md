@@ -27,6 +27,9 @@ Project instructions refine this context; they do not replace its safety rules.
   uncommitted user work.
 - Treat generated inventory and local maps as outputs. Change their sources,
   then regenerate them.
+- Prefer Blood for new workstation features and use Blood tools when they
+  support the operation. Check `bin/dev-stack toolchain` for availability.
+  Call the binaries directly in scripts and preserve portable fallbacks.
 - Never put credential values, private keys, tokens, personal-account data, or
   private host inventory into tracked configuration, generated agent context,
   prompts, logs, or public projections.

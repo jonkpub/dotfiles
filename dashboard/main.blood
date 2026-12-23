@@ -1,0 +1,343 @@
+namespace dashboard
+
+@derive(std.Json)
+struct Item { title: str, detail: str, badge: str, proof: str }
+
+@derive(std.Json)
+struct Finding {
+    id: str, watched: bool, project: str, source: str, title: str, local: str, file: str
+    headline: str, summary: str, kind: str, keyword: str, from: str, to: str, path: str
+    old: str, next: str, reason: str, review: str, evidence: str
+}
+
+@derive(std.Json)
+struct Tool {
+    name: str, version: str, release: str, tap: str, pin: str
+    replaces: str, status: str, stale: bool
+}
+
+@derive(std.Json)
+struct Snapshot {
+    tab: u64, detail: bool, focused: bool
+    font: str, stamp: str, schedule: str, stale: bool
+    integrations: Vec<Integration>
+    configs: Vec<Item>, sources: Vec<Item>, projects: Vec<Item>, findings: Vec<Finding>, tools: Vec<Tool>
+}
+
+@derive(std.Json)
+struct Decision { id: str, action: str }
+
+@derive(Copy, Eq)
+enum Msg {
+    Select(u64), Seek(u64), Filter(u64), Step(bool), Decide(u64), Evidence, Save
+    Pick(u64), Mode(u64,u64), Apply, Edit(u64), Group(u64), Density, Jump, Highlight(u64)
+}
+
+struct State {
+    data: Snapshot
+    tab: u64 = 0
+    steps: Vec<u64> = []
+    slot: u64 = 0
+    filter: u64 = 0
+    group: u64 = 0
+    compact: bool = false
+    jump: bool = false
+    highlight: u64 = 0
+    choices: Vec<u64>
+    picks: Vec<bool> = []
+    modes: Vec<u64> = []
+    apply: bool = false
+    edit: Option<u64> = .None
+    save: bool = false
+    preview: bool = false
+    evidence: bool = false
+}
+
+const TABS: [str; 6] = ["Feed", "Projects", "Upstreams", "Toolchain", "Config", "Integrations"]
+const ACTIONS: [str; 4] = ["", "defer", "dismiss", "resolve"]
+const LABELS: [str; 4] = ["", "Deferred 7 days", "Dismissed", "Resolved"]
+
+fn start(move data: Snapshot) -> State {
+    let choices = Vec.new<u64>()
+    for _ in data.findings { choices.push(0) }
+    let tab = data.tab
+    let s = State { data: move data, tab, choices: move choices }
+    for item in s.data.integrations {
+        s.picks.push(false)
+        s.modes.push(item.mode)
+    }
+    if s.data.focused && !s.choices.is_empty() && !included(s,0,0) { s.filter=1 }
+    sequence(mut s)
+    s.evidence=s.data.detail
+    move s
+}
+
+fn decisions(s: State) -> Vec<Decision> {
+    let out = Vec.new<Decision>()
+    for i in 0..s.choices.len() {
+        if s.choices[i] > 0 {
+            out.push(Decision { id: s.data.findings[i].id.clone(), action: ACTIONS[s.choices[i]].clone() })
+        }
+    }
+    move out
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.preview { return move cmds }
+    match msg {
+        .Select(i) => { s.tab=i; s.jump=false }
+        .Group(i) => s.group=i
+        .Density => s.compact=!s.compact
+        .Jump => { s.jump=!s.jump; s.highlight=s.tab }
+        .Highlight(i) => s.highlight=i
+        .Seek(i) => { seek(mut s,i); s.jump=false; s.tab=0 }
+        .Filter(i) => filter_by(mut s,i)
+        .Step(forward) => {
+            if forward || s.slot>0 {
+                let target=if forward { s.slot+1 } else { s.slot-1 }
+                seek(mut s,target)
+            }
+        }
+        .Decide(i) => if s.tab==0 && !s.steps.is_empty() {
+            s.choices[s.steps[s.slot]]=i
+            if s.filter==2 && i==0 { sequence(mut s) }
+        }
+        .Evidence => s.evidence=!s.evidence
+        .Pick(i) => if s.tab==5 && i<s.picks.len() && s.data.integrations[i].enabled {
+            s.picks[i]=!s.picks[i]
+        }
+        .Mode(i,k) => if s.tab==5 && i<s.picks.len() && s.picks[i] && k<s.data.integrations[i].modes.len() {
+            s.modes[i]=k
+        }
+        .Apply => if s.tab==5 && picked(s)>0 && count(s,2)==0 {
+            s.apply=true
+            cmds.quit()
+        }
+        .Edit(i) => if s.tab==4 && i<s.data.configs.len() && count(s,2)==0 {
+            s.edit=.Some(i)
+            cmds.quit()
+        }
+        .Save => { s.save=true; cmds.quit() }
+    }
+    move cmds
+}
+
+fn terminal(s: State) -> str {
+    let data=s.data
+    let output=if data.stale { "Sync needs attention\n" } else { "" }
+    output.push("Workstation    ${data.stamp}\n")
+    if data.tab==0 {
+        let n=count(s,0)
+        output.push("\nPriority $n    All ${data.findings.len()}\n")
+        for i in 0..data.findings.len() {
+            if data.focused && i>0 { break }
+            if !data.detail && !included(s,i,0) { continue }
+            let f=data.findings[i]
+            output.push("\n${f.headline}\n  ${f.project} / ${f.local}    ${f.title}\n  ${f.reason}\n")
+            output.push("  ${f.source} / ${f.path}    ${f.kind}\n")
+            if data.detail {
+                if !f.old.is_empty() { output.push("    - ${f.old}\n") }
+                if !f.next.is_empty() { output.push("    + ${f.next}\n") }
+                output.push("  ${f.evidence}\n")
+            } else { output.push("  ${f.summary}\n") }
+            output.push("  ${f.review}\n  bin/dev-stack explain ${f.id}\n")
+        }
+        if n==0 && !data.detail { output.push("No priority findings.\n") }
+        if !data.detail && n<data.findings.len() { output.push("\nShow all with bin/dev-stack dashboard --text --detail\n") }
+    }
+    for i in 1..3u64 {
+        if data.tab != i { continue }
+        let items = if i == 1 { data.projects } else { data.sources }
+        output.push("\n${TABS[i]} (${items.len()})\n")
+        for item in items { output.push("  ${item.title}   [${item.badge}]\n    ${item.detail}\n") }
+    }
+    if data.tab == 3 {
+        output.push("\nToolchain (${data.tools.len()})\n")
+        for tool in data.tools {
+            output.push("  ${tool.name}  ${tool.version}  [${tool.status}]   pin ${tool.pin}   tap ${tool.tap}   release ${tool.release}   replaces ${tool.replaces}\n")
+        }
+    }
+    if data.tab==4 {
+        for file in data.configs {
+            output.push("  ${file.title}   [${file.badge}]   ${file.proof}\n")
+        }
+    }
+    if data.tab==5 {
+        for item in data.integrations {
+            output.push("  ${item.name}   [${item.status}]   ${item.note}\n")
+        }
+    }
+    move output
+}
+
+fn window(mut s: State) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(1140.0, 820.0, "Workstation", .Dark, .Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let _=sh.font(ui.FACE_USER,s.data.font,0u8)
+    let scene = ui.Scene.new<Msg>(1140.0, 820.0)
+    sh.run_with(mut scene, mut s, 16, draw, on)
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let input = std.bytes.Bytes.new()
+    try {
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        let data = std.json.decode<Snapshot>(input.to_str()?)?
+        let args = std.os.args()
+        let s = start(move data)
+        if args.len() > 0 && args[0] == "--text" {
+            std.sys.Stdio.write_out(terminal(s))?
+            return 0
+        }
+        s.preview = !args.is_empty()
+        let status = provide { ui.WindowHost } { window(mut s) }
+        if s.apply && args.is_empty() { std.sys.Stdio.write_out(std.json.encode(request(s)))? }
+        if s.edit is .Some(i) {
+            std.sys.Stdio.write_out(std.json.encode(s.data.configs[i].title))?
+        }
+        if s.save && args.is_empty() { std.sys.Stdio.write_out(std.json.encode(decisions(s)))? }
+        status
+    } catch {
+        std.json.Bad { .. } => 1
+        std.Malformed { .. } => 1
+        std.sys.IoError { .. } => 1
+    }
+}
+
+fn sample(id: str,kind: str,watched: bool) -> Finding {
+    Finding { id:id.clone(),kind:kind.clone(),watched,project:"editor",source:"blood",title:"ui.run",
+        local:"main.blood:45",file:"main.blood:45",headline:"Review ui.run",summary:"ui.run(b)",
+        keyword:"ui.run",from:"aaaa",to:"bbbb",path:"app.blood:15",old:"ui.run(a)",next:"ui.run(b)",
+        reason:"API",review:"Compare",evidence:"link" }
+}
+
+fn fixture() -> Snapshot {
+    Snapshot {tab:0,detail:false,focused:false,font:"",stamp:"today",schedule:"",stale:false,
+        integrations:[],configs:[],findings:[],tools:[],projects:[],sources:[]}
+}
+
+test "priority keeps watches and changed lines, leaving other references in All" {
+    let data=fixture()
+    data.findings.push(sample("watch","Test change",true))
+    data.findings.push(sample("test","Test change",false))
+    data.findings.push(sample("edit","Edited line",false))
+    data.findings.push(sample("add","Added line",false))
+    data.findings.push(sample("removed","Removed line",false))
+    data.findings.push(sample("deprecated","Deprecation mention",false))
+    data.findings.push(sample("docs","Documentation",false))
+    let deleted=sample("removed-test","Removed line",false)
+    deleted.path="compiler/parser_tests.blood:75"
+    data.findings.push(move deleted)
+    let s=start(move data)
+    assert s.steps.len()==4 && s.steps[1]==2 && s.steps[3]==5
+    assert !terminal(s).contains("explain docs")
+    let _=on(mut s,.Step(false),ui.Cmds.new<Msg>())
+    assert s.slot==0
+    let _=on(mut s,.Step(true),ui.Cmds.new<Msg>())
+    let _=on(mut s,.Decide(1),ui.Cmds.new<Msg>())
+    assert decisions(s)[0].id=="edit" && s.slot==1
+    filter_by(mut s,1)
+    assert s.steps.len()==8 && s.slot==2
+    filter_by(mut s,2)
+    assert s.steps.len()==1 && s.steps[0]==2
+    let _=on(mut s,.Decide(0),ui.Cmds.new<Msg>())
+    assert s.steps.is_empty() && decisions(s).is_empty()
+}
+
+test "focused nonpriority reference and low-signal empty state" {
+    let data=fixture()
+    data.findings.push(sample("example","Added line",false))
+    let s=start(move data)
+    assert s.steps.is_empty() && terminal(s).contains("No priority findings")
+    let focused=fixture()
+    focused.detail=true
+    focused.focused=true
+    focused.findings.push(sample("example","Added line",false))
+    let first=start(move focused)
+    assert first.filter==1 && first.evidence && terminal(first).contains("- ui.run(a)")
+}
+
+test "review in place, undo, switch tabs and save the original decision" {
+    let data=fixture()
+    data.findings.push(sample("abc","Edited line",true))
+    data.findings.push(sample("test","Test change",false))
+    let s=start(move data)
+    let w=ui.Scene.open<Msg>(256,1140.0,820.0)
+    let sh=ui.FakeShell {}
+    let root=ui.key("root")
+    let main=root.child("main")
+    let card=main.child("deck").child("front").child("card")
+    let bar=card.child("actions")
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:main.child("filters").child("all")},draw,on)
+    assert s.filter==1
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:main.child("pages").child("page1")},draw,on)
+    assert s.slot==1 && decisions(s).is_empty()
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:main.child("filters").child("arrow0")},draw,on)
+    assert s.slot==0
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:card.child("reading0").child("item").child("source").child("toggle")},draw,on)
+    assert s.evidence
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:bar.child("resolve")},draw,on)
+    assert decisions(s)[0].action=="resolve" && !s.save
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:bar.child("undo")},draw,on)
+    assert decisions(s).is_empty()
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:bar.child("defer")},draw,on)
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let head=root.child("mast").child("header")
+    w.input_with(mut s,.Activate {id:head.child("tab1")},draw,on)
+    assert s.tab==1
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:head.child("save")},draw,on)
+    assert s.save && decisions(s)[0].action=="defer"
+}
+
+test "index opens the tool table with replacement and density controls" {
+    let data=fixture()
+    data.tools.push(Tool {name:"bgrep",version:"1",pin:"—",tap:"2",release:"—",replaces:"rg",status:"Ready",stale:false})
+    assert show_tool(data.tools[0],1) && show_tool(data.tools[0],2) && !show_tool(data.tools[0],3)
+    let s=start(move data)
+    let w=ui.Scene.open<Msg>(256,1140.0,820.0)
+    let sh=ui.FakeShell {}
+    let root=ui.key("root")
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:root.child("mast").child("header").child("index")},draw,on)
+    assert s.jump
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:root.child("main").child("jump").child("links").child("tab3")},draw,on)
+    assert !s.jump && s.tab==3
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let filters=root.child("filters")
+    w.input_with(mut s,.Activate {id:filters.child("groups").child("options").child("group1")},draw,on)
+    assert s.group==1
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    w.input_with(mut s,.Activate {id:filters.child("density")},draw,on)
+    assert s.compact && !s.save
+}
+
+test "config editor only opens known entries without staged decisions" {
+    let data=fixture()
+    data.tab=4
+    data.configs.push(Item {title:"git",badge:"Linked",detail:"Git",proof:"gitconfig"})
+    data.findings.push(sample("abc","Test change",true))
+    let s=start(move data)
+    let _=on(mut s,.Edit(1),ui.Cmds.new<Msg>())
+    assert s.edit is Option.None
+    s.choices[0]=2
+    let _=on(mut s,.Edit(0),ui.Cmds.new<Msg>())
+    assert s.edit is Option.None
+    s.choices[0]=0
+    let w=ui.Scene.open<Msg>(256,740.0,600.0)
+    let sh=ui.FakeShell {}
+    let _=w.step_with(s,mut sh,ui.OutlineText {},draw)
+    let edit=ui.key("root").child("main").child("items4").child("inventory").child("config0").child("edit")
+    w.input_with(mut s,.Activate {id:edit},draw,on)
+    assert s.edit is Option.Some
+}

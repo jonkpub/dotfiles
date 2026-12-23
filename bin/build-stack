@@ -1,0 +1,28 @@
+#!/bin/zsh
+# Snapshot only reviewed sources and lock-verified package inputs for Casket.
+emulate -LR zsh
+setopt errexit nounset pipefail
+cd "${0:A:h:h}"
+target="${1:-core}"
+case "$target" in
+  core) recipe=project.js; program=workstation ;;
+  dashboard) recipe=dashboard.js; program=dashboard ;;
+  *) print -u2 'Usage: build-stack [core|dashboard]'; exit 2 ;;
+esac
+mkdir -p .build/inputs
+stage=".build/inputs/$target"
+mkdir "$stage" || { print -u2 "Already building $target. Check $stage"; exit 1; }
+trap 'rm -rf -- "$stage"' EXIT
+if [[ "$target" == dashboard ]]; then
+  bin/stage-dashboard "$PWD/$stage"
+else
+  cp core/*.blood "$stage/"
+fi
+out="$(thorn build "$recipe")"
+if [[ "$target" == dashboard && "$(uname -s)" == Linux ]]; then
+  cp "$out/lib/libwgpu_native.so" "$stage/libwgpu_native.so"
+  mv -f "$stage/libwgpu_native.so" .build/
+fi
+cp "$out/bin/$program" "$stage/result"
+chmod 755 "$stage/result"
+mv "$stage/result" ".build/$program"

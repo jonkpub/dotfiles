@@ -1,0 +1,134 @@
+#!/bin/zsh
+# Install a per-user daily job only on explicit request.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+label=org.jonkpub.dev-stack
+mode="${1:---check}"
+os="$(uname -s)"
+umask 077
+autostart="$HOME/.config/autostart/$label.desktop"
+state="$HOME/.local/share/dev-stack"
+case "$mode" in
+  --watch)
+    [[ -f "$autostart" && ! -L "$autostart" ]] || exit 0
+    mkdir -p "$state"
+    [[ -d "$state" && "${state:A}" == "$state" && ! -L "$state/schedule.lock" ]] || exit 1
+    exec flock -n "$state/schedule.lock" "$root/bin/schedule-stack" --loop ;;
+  --loop)
+    zmodload zsh/datetime
+    last=0
+    if [[ -f "$state/next-sync" ]]; then
+      next="$(<"$state/next-sync")"
+      if [[ "$next" == <-> ]] && (( next <= EPOCHSECONDS + 86400 )); then last=$next; fi
+    fi
+    while [[ -f "$autostart" && ! -L "$autostart" ]]; do
+      if (( EPOCHSECONDS >= last )); then
+        if timeout 20m "$root/bin/schedule-stack" --run; then
+          last=$(( EPOCHSECONDS + 86400 ))
+        else
+          last=$(( EPOCHSECONDS + 3600 ))
+        fi
+        tmp="$(mktemp "$state/next-sync.XXXXXXXX")"
+        print -r -- "$last" > "$tmp"
+        mv -f "$tmp" "$state/next-sync"
+      fi
+      sleep 60
+    done
+    exit 0 ;;
+  --run)
+    rc=0
+    "$root/bin/dev-stack" sync || rc=$?
+    "$root/bin/refresh-system-map" --apply
+    exit "$rc" ;;
+  --check|--apply|--remove) ;;
+  *) print -u2 'Usage: schedule-stack [--check|--apply|--remove|--run] [--portable]'; exit 2 ;;
+esac
+node_dir="$(command -v node)"
+node_dir="${node_dir:h}"
+# Avoid injecting shell, systemd or XML directives into generated jobs.
+for value in "$root" "$node_dir" "$HOME"; do
+  [[ "$value" =~ '^/[-a-zA-Z0-9_./ ]+$' ]] || { print -u2 'Unsupported path for schedule'; exit 1; }
+done
+typeset -a files contents
+search="$node_dir:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+if [[ "$os" == Linux && ( "${2:-}" == --portable || -e "$autostart" ) ]]; then
+  os=Portable
+fi
+case "$os" in
+  Portable)
+    folder="${autostart:h}"
+    files=("$autostart")
+    contents=("[Desktop Entry]
+Type=Application
+Name=Workstation sync
+Exec=/usr/bin/env \"PATH=$search\" \"$root/bin/schedule-stack\" --watch
+Terminal=false") ;;
+  Linux)
+    folder="$HOME/.config/systemd/user"
+    files=("$folder/$label.service" "$folder/$label.timer")
+    contents=("[Unit]
+Description=Update Anomaly skills and workstation findings
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+Environment=\"PATH=$search\"
+ExecStart=\"$root/bin/schedule-stack\" --run" "[Unit]
+Description=Daily Anomaly review
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+[Install]
+WantedBy=timers.target") ;;
+  Darwin)
+    folder="$HOME/Library/LaunchAgents"
+    files=("$folder/$label.plist")
+    contents=("<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>$root/bin/schedule-stack</string><string>--run</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>$search</string></dict>
+<key>StartInterval</key><integer>86400</integer>
+<key>RunAtLoad</key><true/>
+</dict></plist>") ;;
+  *) exit 2 ;;
+esac
+for i in {1..${#files}}; do
+  file="$files[i]"
+  print -r -- "$mode $file"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && "$(<"$file")" == "$contents[i]" ]] || {
+      print -u2 "Refusing changed file: $file"; exit 1
+    }
+  fi
+  if [[ "$mode" == --check ]]; then print -r -- "$contents[i]"; fi
+done
+if [[ "$mode" == --check ]]; then exit 0; fi
+if [[ "$mode" == --apply ]]; then
+  if [[ "$os" == Portable ]]; then
+    for util in setsid flock timeout; do command -v "$util" >/dev/null; done
+  fi
+  mkdir -p "$folder"
+  [[ "${folder:A}" == "$folder" ]] || { print -u2 'Refusing redirected scheduler folder'; exit 1; }
+  setopt noclobber
+  for i in {1..${#files}}; do
+    if [[ ! -e "$files[i]" ]]; then print -r -- "$contents[i]" > "$files[i]"; fi
+  done
+  if [[ "$os" == Portable ]]; then
+    PATH="$search" setsid -f "$root/bin/schedule-stack" --watch </dev/null >/dev/null 2>&1
+  elif [[ "$os" == Linux ]]; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$label.timer"
+  elif ! launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+    launchctl bootstrap "gui/$UID" "$files[1]"
+  fi
+else
+  if [[ "$os" == Linux ]]; then
+    systemctl --user disable --now "$label.timer"
+  elif [[ "$os" == Darwin ]] && launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+    launchctl bootout "gui/$UID/$label"
+  fi
+  rm -f -- "${files[@]}"
+  if [[ "$os" == Linux ]]; then systemctl --user daemon-reload; fi
+fi

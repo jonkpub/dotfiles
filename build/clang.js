@@ -1,0 +1,31 @@
+// Debian trixie amd64. SHA256 values from the signed Packages index.
+// Keep this seed independent of the registry's source-built GCC bootstrap.
+export default thorn.unpack({
+  name: "workstation-clang",
+  version: "19.1.7",
+  sysroot: true,
+  links: {"bin/clang": "clang-19", "bin/ld": "ld.lld-19"},
+  archives: [
+    {url: "https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb", sha256: "b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/g/glibc/libc6-dev_2.41-12+deb13u5_amd64.deb", sha256: "858f4d477cc39324f3c6582cdebcf38928fb385bb17b40518c77a7dccd296428", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb", sha256: "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-14-dev_14.2.0-19_amd64.deb", sha256: "ca6f2d36d96b19b3eb71405b0b80134d8c89380b02204a2512e5c58ceb090628", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb", sha256: "ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb", sha256: "0ebdc340de33333639c3c63874cd4b15ac2e83dfa1ef3053b7eefaf4919f4f68", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libe/libedit/libedit2_3.1-20250104-1_amd64.deb", sha256: "b002ea172b9c1e34a67bc497c523c67bb74c3f0a4e98113cb083990a1f1d3bfe", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/z/z3/libz3-4_4.13.3-1_amd64.deb", sha256: "71383373523ef62d47eccf660cf6535c3febcbb3f88e54cb7a43124014b57359", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb", sha256: "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_amd64.deb", sha256: "2f6a2aeacfc925eba8b00ac9139bc4bfccf8cacb09eb93de067074b26948eef9", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb", sha256: "e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/n/ncurses/libtinfo6_6.5+20250216-2_amd64.deb", sha256: "8b9f6a7983e9418564e48a627518de4c03917b56efe68d7f3e93bd8fffa1cc10", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb", sha256: "e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/x/xz-utils/liblzma5_5.8.1-1+deb13u2_amd64.deb", sha256: "b38acab30f295bf1066a6632e31cbd0a1980f2924b38040cda131d5dea5384ec", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.1.0-2+b1_amd64.deb", sha256: "7244ec3839b61fac0c1884fe08aaa040f26e8f1f35f1f5d3482eacefd30d1b44", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/clang-19_19.1.7-3+b1_amd64.deb", sha256: "bbb74458d782b7792b61b0eed92746df5e6d033778c045cf8c2b3835b7c4efc4", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libclang-common-19-dev_19.1.7-3+b1_amd64.deb", sha256: "4018e40e2d4144fe38c45822e68cca63c1bf6c7872c3073ebb262ad4b2f9b8bc", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libclang-cpp19_19.1.7-3+b1_amd64.deb", sha256: "a7d2b6df51050834f6ea5c0d5e34869c2298b0bcdaa91eff17ba3db2cd545c47", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libllvm19_19.1.7-3+b1_amd64.deb", sha256: "db0d614d61345ca710fb73e75105f1ec6e38898fa7b3aa99fa7eb7d8b0a11d57", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libclang1-19_19.1.7-3+b1_amd64.deb", sha256: "4e7e2a5fe236e280d32fb529350b3c1cfd9410a964629a57ea079a314c45d7a3", prefix: "deb"},
+    {url: "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/lld-19_19.1.7-3+b1_amd64.deb", sha256: "756a805e8811d527dd2b5417f016c9342b8631fa9c1ddcd56265c13ae33bf3a4", prefix: "deb"},
+  ],
+})

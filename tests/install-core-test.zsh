@@ -28,13 +28,16 @@ assert_owned_link() {
 make_minimal_source() {
   local destination="$1" source_file relative_path
   mkdir -p -- "$destination"
-  for relative_path in AGENTS.md bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
+  for relative_path in AGENTS.md bin/runtime.zsh bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
     source_file="$ROOT/$relative_path"
     mkdir -p -- "$destination/${relative_path:h}"
     cp "$source_file" "$destination/$relative_path"
   done
   chmod +x "$destination/bin/refresh-system-map"
+  mkdir "$destination/.build"
+  cp "$ROOT/.build/workstation" "$destination/.build/"
   git -C "$destination" init -q
+  print "/.build/" >> "$destination/.git/info/exclude"
   git -C "$destination" config user.name 'install-core test'
   git -C "$destination" config user.email 'install-core-test@example.invalid'
   git -C "$destination" add -A
@@ -296,6 +299,8 @@ worktree_repo="$TEMP_ROOT/worktree-repo"
 make_minimal_source "$worktree_repo"
 worktree_source="$TEMP_ROOT/worktree-source"
 git -C "$worktree_repo" worktree add --detach -q "$worktree_source" HEAD
+mkdir "$worktree_source/.build"
+cp "$ROOT/.build/workstation" "$worktree_source/.build/"
 [[ -f "$worktree_source/.git" ]] || fail "fixture is not a linked Git worktree"
 worktree_home="$TEMP_ROOT/worktree-home"
 mkdir -p -- "$worktree_home"

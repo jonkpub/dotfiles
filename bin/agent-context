@@ -56,6 +56,8 @@ done
   print -u2 -- "$PROGRAM: HOME must be an existing non-root absolute directory"; exit 1
 }
 
+source "${0:A:h}/runtime.zsh"
+
 CANONICAL="$HOME/AGENTS.md"
 
 command_available() { command -v "$1" >/dev/null 2>&1 }
@@ -87,13 +89,18 @@ runtime_state() {
   esac
 }
 
+typeset -A adapters
+typeset -a agents
+registry="$("$planner" agents)"
+[[ -n "$registry" ]] || exit 1
+while IFS='|' read -r id relative; do
+  agents+=("$id")
+  adapters[$id]="$relative"
+done <<< "$registry"
+
 adapter_path() {
-  case "$1" in
-    claude) print -r -- "$HOME/.claude/CLAUDE.md" ;;
-    gemini) print -r -- "$HOME/.gemini/GEMINI.md" ;;
-    hermes) print -r -- "$HOME/.hermes/SOUL.md" ;;
-    *) return 1 ;;
-  esac
+  [[ "${adapters[$1]}" != - ]] || return 1
+  print -r -- "$HOME/${adapters[$1]}"
 }
 
 adapter_marker() {
@@ -126,47 +133,28 @@ adapter_state() {
 }
 
 readiness() {
-  local id="$1" state
-  case "$id" in
-    codex|opencode)
-      [[ -e "$CANONICAL" || -L "$CANONICAL" ]] && print -r -- ready || print -r -- missing-canonical
-      ;;
-    claude|gemini|hermes)
-      state="$(adapter_state "$id")"
-      case "$state" in
-        managed) print -r -- ready ;;
-        missing) print -r -- adapter-needed ;;
-        *) print -r -- adapter-merge-needed ;;
-      esac
-      ;;
-    hermes) print -r -- project-local-only ;;
-  esac
+  local state=direct canonical=false
+  [[ -e "$CANONICAL" || -L "$CANONICAL" ]] && canonical=true
+  if [[ "${adapters[$1]}" != - ]]; then
+    state="$(adapter_state "$1")"
+  fi
+  "$planner" readiness "$state" "$canonical"
 }
 
 json_boolean() { command_available "$1" && print -n -- true || print -n -- false }
 
 emit_json() {
-  local comma="" id direct adapter state ready runtime
-  print -- '{'
-  print -n -- '  "canonicalAvailable": '
-  [[ -e "$CANONICAL" || -L "$CANONICAL" ]] && print -- 'true,' || print -- 'false,'
-  print -- '  "agents": ['
-  for id in codex claude gemini opencode hermes; do
-    [[ -n "$comma" ]] && print -- ','
-    case "$id" in
-      codex|opencode) direct=true; adapter=false; state=direct ;;
-      claude|gemini|hermes) direct=false; adapter=true; state="$(adapter_state "$id")" ;;
-    esac
-    ready="$(readiness "$id")"
-    runtime="$(runtime_state "$id")"
-    print -n -- "    {\"id\":\"$id\",\"available\":"
-    json_boolean "$id"
-    print -n -- ",\"runtimeState\":\"$runtime\",\"directAgentsMd\":$direct,\"adapterRequired\":$adapter,\"adapterState\":\"$state\",\"readiness\":\"$ready\"}"
-    comma=1
+  local id state canonical=false row
+  local -a rows
+  [[ -e "$CANONICAL" || -L "$CANONICAL" ]] && canonical=true
+  for id in "${agents[@]}"; do
+    state=direct
+    if [[ "${adapters[$id]}" != - ]]; then state="$(adapter_state "$id")"; fi
+    row="$("$planner" agent-json "$id" "$(json_boolean "$id")" "$(runtime_state "$id")" "$state" "$canonical")"
+    [[ -n "$row" ]] || return 1
+    rows+=("$row")
   done
-  print
-  print -- '  ]'
-  print -- '}'
+  print -r -- '{"canonicalAvailable":'"$canonical"',"agents":['"${(j:,:)rows}"']}'
 }
 
 create_adapter() {
@@ -217,15 +205,15 @@ print -- "mode: $MODE"
 print -- "canonical context: $CANONICAL"
 [[ -e "$CANONICAL" || -L "$CANONICAL" ]] || print -u2 -- "WARN: canonical AGENTS.md is missing"
 print
-for id in codex claude gemini opencode hermes; do
+for id in "${agents[@]}"; do
   command_available "$id" && print -- "DETECTED $id: $(readiness "$id")" || print -- "ABSENT   $id"
 done
 
 if [[ "$MODE" == apply ]]; then
   print
-  apply_adapter claude
-  apply_adapter gemini
-  apply_adapter hermes
+  for id in "${agents[@]}"; do
+    [[ "${adapters[$id]}" == - ]] || apply_adapter "$id"
+  done
   print
   print -- 'Apply complete. Direct AGENTS.md tools require no provider adapter.'
 else

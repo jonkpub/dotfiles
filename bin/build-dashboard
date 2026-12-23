@@ -1,0 +1,14 @@
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+cd "${0:A:h:h}"
+mkdir -p .build
+stage="$(mktemp -d "$PWD/.build/dashboard.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+bin/stage-dashboard "$stage"
+(
+  cd "$stage"
+  blood check app
+  blood test app
+  blood build dashboard.main -o ../dashboard
+)

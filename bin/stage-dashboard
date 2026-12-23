@@ -1,0 +1,19 @@
+#!/bin/zsh
+# The native Linux host uses ELF dependency declarations that need Blood's
+# workspace build mode. Materialize only the lock-verified UI and its siblings.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+dest="${1:?missing build directory}"
+cd "$root/dashboard"
+blood pkg fetch
+blood check
+mkdir -p "$dest/app"
+cp *.blood "$dest/app/"
+print 'Workspace { members: ["app", "pkg/**"], toolchain: "0.0.20" }' > "$dest/workspace.blood"
+print 'Package { name: "dashboard", entry: "dashboard.main", deps: [Dep { name: "ui", allow_ffi: true }] }' > "$dest/app/package.blood"
+while read -r hash folder; do
+  [[ "$folder" == (pkg/verify|pkg/abi|pkg/ui|pkg/ui/(authority|doc|handoff|render_plan|tokens)) ]] || exit 1
+  mkdir -p "$dest/$folder"
+  cp -R ".blood/pkgs/$hash/." "$dest/$folder/"
+done < <(awk -F'"' '/hash: "blake3:/ {hash=substr($2,8)} /path: "/ {print hash, $2}' package.lock)

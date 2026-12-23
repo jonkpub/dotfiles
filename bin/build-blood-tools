@@ -1,0 +1,44 @@
+#!/bin/zsh
+# Build just the official utility packages with the compiler used by the dashboard.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+rev=aca318dd3399d2e5fd63f1c4ac201eb34419c615
+[[ "$(blood --version)" == 'blood 0.0.20 '* ]] || { print -u2 'Requires Blood 0.0.20'; exit 1; }
+mkdir -p "$root/.build/blood-bin"
+work="$(mktemp -d "$root/.build/utilities.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+repo="${BLOOD_SOURCE:-$work/upstream}"
+if [[ -z "${BLOOD_SOURCE:-}" ]]; then
+  git clone --quiet --depth=1 --branch v0.0.20 https://github.com/anomalyco/blood.git "$repo"
+fi
+[[ "$(git -C "$repo" rev-parse HEAD)" == "$rev" ]] || { print -u2 'Unexpected Blood source revision'; exit 1; }
+apps=(blood-tools bgrep bfd bdu bjq bawk2 bdiff bsort bcsv btoml bpm)
+git -C "$repo" archive "$rev" apps/{blood-tools,bgrep,bfd,bdu,bjq,bawk2,bdiff,bsort,bcsv,btoml,bpm} \
+  pkg/{terminal,walk,regex,verify,ansi,ui/tokens,ui/doc,fuzzy,tui,toml,csv,diff,git} | tar -xf - -C "$work"
+if [[ ${1:-} == --stack ]]; then
+  cd "$root"
+  mkdir -p .build/inputs
+  stage="$root/.build/inputs/tools"
+  mkdir "$stage"
+  trap 'rm -rf -- "$work" "$stage"' EXIT
+  mv "$work/apps" "$work/pkg" "$stage/"
+  print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.20" }' > "$stage/workspace.blood"
+  out="$(thorn build tools.js)"
+  for app in "${apps[@]}"; do
+    name="${app/bawk2/bawk}"
+    cp "$out/bin/$name" "$work/$name"
+    chmod 755 "$work/$name"
+    mv -f "$work/$name" "$root/.build/blood-bin/$name"
+  done
+  exit 0
+fi
+cd "$work"
+print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.20" }' >workspace.blood
+for app in "${apps[@]}"; do
+  name="$app"
+  if [[ "$app" == bawk2 ]]; then name=bawk; fi
+  blood build "${app//-/_}.main" --opt 0 -o "$work/$name"
+  "$work/$name" --version
+  mv -f "$work/$name" "$root/.build/blood-bin/$name"
+done

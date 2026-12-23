@@ -1,0 +1,62 @@
+namespace dashboard
+
+// These are review hints. A lexical match alone never proves a breaking change.
+const FILTERS: [str;8] = ["Priority","All","Staged","Watches","Changes","Tests","Docs","Uses"]
+
+fn category(f: Finding) -> u64 {
+    if f.watched { return 3 }
+    // Removal takes precedence in the raw diff classifier, even in tests.
+    // Keep those matches available without promoting them to priority.
+    if f.path.contains("_tests.") || f.path.contains("_test.") || f.path.contains(".test.") ||
+        f.path.starts_with("tests/") || f.path.contains("/tests/") { return 5 }
+    if f.path.contains(".md:") || f.path.starts_with("docs/") { return 6 }
+    if f.path.starts_with("examples/") || f.path.starts_with("site/") { return 7 }
+    match f.kind {
+        "Removed line" | "Deprecation mention" | "Edited line" => 4
+        "Test change" => 5
+        "Documentation" => 6
+        _ => 7
+    }
+}
+
+fn included(s: State,i: u64,filter: u64) -> bool {
+    let group=category(s.data.findings[i])
+    if filter==0 { return group==3 || group==4 }
+    if filter==1 { return true }
+    if filter==2 { return s.choices[i]!=0 }
+    group==filter
+}
+
+fn count(s: State,filter: u64) -> u64 {
+    let n:u64=0
+    for i in 0..s.choices.len() { if included(s,i,filter) { n+=1 } }
+    n
+}
+
+// The feed never changes item on a timer or after a decision. Only explicit
+// navigation changes position. Keep the original finding index for writes.
+fn sequence(mut s: State) {
+    s.steps.clear()
+    for i in 0..s.choices.len() {
+        if included(s,i,s.filter) { s.steps.push(i) }
+    }
+    if s.slot>=s.steps.len() { s.slot=if s.steps.is_empty() { 0 } else { s.steps.len()-1 } }
+    s.evidence=false
+}
+
+fn seek(mut s: State,index: u64) {
+    if index<s.steps.len() {
+        s.slot=index
+        s.evidence=false
+    }
+}
+
+fn filter_by(mut s: State,filter: u64) {
+    let current=if s.steps.is_empty() { s.choices.len() } else { s.steps[s.slot] }
+    s.filter=filter
+    s.slot=0
+    sequence(mut s)
+    for j in 0..s.steps.len() {
+        if s.steps[j]==current { s.slot=j; break }
+    }
+}

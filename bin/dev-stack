@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import {execFileSync} from 'node:child_process'
+import {accessSync, constants} from 'node:fs'
+import {homedir} from 'node:os'
+import {delimiter, join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {parseArgs} from 'node:util'
+import {monitor} from '../lib/monitor.mjs'
+import {inventory,provision} from '../lib/toolchain.mjs'
+import {configs,edit} from '../lib/configs.mjs'
+import {dashboard} from '../lib/dashboard.mjs'
+
+process.umask(0o077)
+const usage = `dev-stack <command> [--json]
+  doctor | status | skills | projects | opportunities
+  configs | edit NAME
+  provision [--apply] | toolchain
+  dashboard [--tab review|projects|upstreams|toolchain|config|integrations] [--focus ID] [--detail] [--text | --render FILE]
+  enroll PATH [--include FILE ...] [--apply]
+  history ID SOURCE COMMITS | unenroll ID [--apply]
+  sync [--project ID] | scan [--project ID]
+  approve SOURCE SHA | rollback SOURCE SHA
+  explain ID | resolve ID | dismiss ID | reopen ID | defer ID --days N`
+
+const planner = fileURLToPath(new URL('../.build/workstation', import.meta.url))
+const localTools = fileURLToPath(new URL('../.build/blood-bin', import.meta.url))
+const toolPath = process.env.BLOOD_SHIM_OFF==='1' ? process.env.PATH : localTools+delimiter+process.env.PATH
+const query = (...args) => execFileSync(planner, args, {encoding:'utf8'}).trimEnd()
+function tools() {
+  return query('tools').split(' ').map(name => ({
+    name,available:toolPath.split(delimiter).some(dir=>{
+      try { accessSync(join(dir,name), constants.X_OK); return true }
+      catch { return false }
+    })
+  }))
+}
+async function doctor() {
+  const {audit} = await import('../core/policy.mjs')
+  const profiles = ['darwin','linux','omarchy'].map(name => {
+    const [, ...rows] = query('links', name).split('\n')
+    const links = rows.map(row => {
+      const [source, target] = row.split('|')
+      return {source, target}
+    })
+    return {name, links}
+  })
+  const report = {version:1,...await audit({profiles,tools:tools()})}
+  if (report.conflicts.length) process.exitCode = 1
+  return report
+}
+
+async function main() {
+  const {values,positionals:[cmd,...args]} = parseArgs({allowPositionals:true,options:{
+    detail:{type:'boolean'},tab:{type:'string'},focus:{type:'string'},include:{type:'string',multiple:true},render:{type:'string'},apply:{type:'boolean'}, json:{type:'boolean'}, text:{type:'boolean'},
+    project:{type:'string'}, days:{type:'string'}, help:{type:'boolean'}
+  }})
+  if (values.help) return console.log(usage)
+  const arity = {configs:0,edit:1,provision:0,toolchain:0,doctor:0,status:0,skills:0,projects:0,opportunities:0,dashboard:0,
+    history:3,enroll:1,unenroll:1,sync:0,scan:0,approve:2,rollback:2,explain:1,
+    resolve:1,dismiss:1,reopen:1,defer:1}
+  const flags = {detail:['dashboard'],tab:['dashboard'],focus:['dashboard'],include:['enroll'],render:['dashboard'],apply:['enroll','unenroll','provision'],days:['defer'],project:['sync','scan'],text:['dashboard']}
+  if (arity[cmd] !== args.length || Object.entries(flags).some(([key,allowed]) =>
+      key in values && !allowed.includes(cmd)) || (cmd==='defer'&&!values.days) ||
+      (cmd==='dashboard'&&(values.json || (values.render && values.text)))) {
+    console.error(usage)
+    process.exitCode = 2
+    return
+  }
+  if (cmd==='configs') return console.log(values.json ? JSON.stringify(configs()) :
+    configs().map(f=>f.title.padEnd(14)+f.badge.padEnd(12)+f.proof).join('\n'))
+  if (cmd==='edit') return edit(args[0])
+  if (cmd==='provision') {
+    const plan = provision(Boolean(values.apply))
+    return console.log(values.json ? JSON.stringify(plan) : (plan.applied?'Applied':'Preview')+' '+plan.command.join(' '))
+  }
+  if (values.apply) args.push('--apply')
+  if (values.include) args[2] = values.include
+  if (values.project) args.push(values.project)
+  if (values.days) args.push(values.days)
+  const result = cmd==='doctor' ? await doctor() : monitor(homedir(),cmd==='toolchain'?'status':cmd,args)
+  if (cmd==='dashboard' || cmd==='toolchain') {
+    const getTools = ()=>inventory(tools(),result.sources,toolPath)
+    if (cmd==='dashboard') return dashboard(result,getTools,values)
+    const rows=getTools()
+    if (values.json) return console.log(JSON.stringify({version:1,tools:rows}))
+    return console.table(rows.map(t=>({tool:t.name,installed:t.version,tap:t.formula,release:t.release,
+      pin:t.pinned,replaces:t.replacement,status:t.status,stale:t.stale})))
+  }
+  if (['sync','scan'].includes(cmd) && result.stale) process.exitCode = 1
+  const field = {projects:'projects',skills:'sources',opportunities:'findings'}[cmd]
+  const output = field ? {version:1,stale:result.stale,[field]:result[field]} : result
+  if (values.json) return console.log(JSON.stringify(output))
+  if (cmd==='doctor') {
+    console.log('Available:', result.available.join(', ') || 'none')
+    console.log('Missing:', result.missing.join(', ') || 'none')
+    console.log('Profile conflicts:', result.conflicts.join(', ') || 'none')
+  } else if ('stale' in output) {
+    if (output.stale) console.log('Snapshot incomplete or stale')
+    for (const s of output.sources || []) {
+      console.log(s.name, s.sha || 'no baseline', s.error || s.synced)
+      if (s.pending) console.log('  Review staged skills:',s.snapshot)
+    }
+    for (const p of output.projects || []) console.log(p.id,p.name,p.error || p.references+' references')
+    for (const f of output.findings || []) console.log(f.id,f.name,f.implementation,f.keyword,'\n ',f.evidence)
+    if (output.findings?.length===0) console.log('No open findings')
+  } else console.log(JSON.stringify(result,null,2))
+}
+main().catch(err=>{
+  console.error('dev-stack:',err.message)
+  process.exitCode = err.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : 1
+})

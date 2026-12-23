@@ -1,0 +1,9 @@
+[package]
+name = "dotfiles-route"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+netwatch = { git = "https://github.com/anomalyco/net-tools", rev = "d97459d1683ef80c19d24b991812a7f45b414f6a" }
+tokio = { version = "1", features = ["macros", "rt"] }

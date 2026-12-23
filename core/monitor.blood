@@ -1,0 +1,127 @@
+namespace workstation
+
+// The worker is pure. The host normalizes Unicode and retains all file paths.
+@derive(std.Json)
+struct Batch {
+    qualified: bool
+    phrases: Vec<str>
+    changes: Vec<str>
+}
+
+@derive(std.Json)
+struct Hit {
+    phrase: u64
+    line: u64
+}
+
+fn matches(batch: Batch) -> Vec<Hit> {
+    let hits = Vec.new<Hit>()
+    for i in 0..batch.phrases.len() {
+        let needle = batch.phrases[i]
+        if needle.is_empty() { continue }
+        for j in 0..batch.changes.len() {
+            if batch.changes[j].contains(needle) && (!batch.qualified || exact_symbol(batch.changes[j], needle)) {
+                hits.push(Hit { phrase: i, line: j })
+                break
+            }
+        }
+    }
+    move hits
+}
+
+fn match_input(text: str) -> str {
+    try {
+        let batch = std.json.decode<Batch>(text)?
+        std.json.encode(matches(batch))
+    } catch { std.json.Bad { .. } => "invalid batch" }
+}
+
+test "literal evidence, one result per phrase" {
+    assert match_input(r#"{"qualified":false,"phrases":["x.y","row",""],"changes":["xay","rows","row"]}"#) == r#"[{"phrase":1,"line":1}]"#
+    assert match_input("bad") == "invalid batch"
+}
+
+// Conservative lexical index. A qualified name is a lead, not proof of use.
+fn token_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+        (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 58
+}
+
+// Qualified references are case sensitive. Do not match ui.run in ui.runner.
+fn exact_symbol(row: str, needle: str) -> bool {
+    let start: u64 = 0
+    for end in 0..=row.len() {
+        if end < row.len() && token_byte(row.byte(end)) { continue }
+        let last = end
+        while last > start && (row.byte(last-1) == 46 || row.byte(last-1) == 58) { last -= 1 }
+        if last > start && row[start..last] == needle { return true }
+        start = end + 1
+    }
+    false
+}
+
+test "distinguish identifiers and allow trailing punctuation" {
+    assert !exact_symbol("std.json.Value.get()", "std.Json")
+    assert !exact_symbol("ui.runner()", "ui.run")
+    assert exact_symbol("Use ui.runner or ui.run.", "ui.run")
+    assert exact_symbol("λ rune::text()", "rune::text")
+}
+
+@derive(std.Json)
+struct Reference { symbol: str, line: u64 }
+
+fn references(language: str, source: str) -> Vec<Reference> {
+    let names = Vec.new<Reference>()
+    let number: u64 = 0
+    let seen = Set.new<str>()
+    for line in source.lines() {
+        number += 1
+        let row = line.trim()
+        if row.starts_with("//") || row.starts_with("*") { continue }
+        let start: u64 = 0
+        let quote: u8 = 0
+        let escaped = false
+        for end in 0..=row.len() {
+            let b = if end < row.len() { row.byte(end) } else { 0u8 }
+            if quote != 0 {
+                if escaped { escaped = false }
+                else if b == 92 { escaped = true }
+                else if b == quote { quote = 0 }
+                start = end+1
+                continue
+            }
+            if token_byte(b) { continue }
+            if start < end && end - start <= 150 {
+                let token = row[start..end]
+                let allowed = match language {
+                    "blood" => token.starts_with("std.") || token.starts_with("ui.")
+                    "rune" => token.starts_with("rune::") || token.starts_with("rune_kit::")
+                    "psychoscript" => token.starts_with("Host.") || token.starts_with("Runtime.")
+                    _ => false
+                }
+                if allowed && !token.ends_with(".") && !token.ends_with(":") && seen.insert(token.clone()) {
+                    names.push(Reference { symbol: token.clone(), line: number })
+                }
+            }
+            if b == 47 && end+1 < row.len() && row.byte(end+1) == 47 { break }
+            if b == 34 || (language == "psychoscript" && (b == 39 || b == 96)) { quote = b }
+            start = end + 1
+        }
+    }
+    move names
+}
+
+test "index only qualified references in the selected ecosystem" {
+    let code = "// ui.Title\nλ ui.Theme.dark() ui.Theme.dark() rune::text()"
+    assert references("blood", code).len() == 1
+    assert references("blood", code)[0].line == 2
+    assert references("rune", code)[0].symbol == "rune::text"
+    assert references("psychoscript", "Host.fn()")[0].symbol == "Host.fn"
+}
+
+
+test "ignore quoted examples and trailing comments" {
+    let refs = references("blood", r#"check("ui.runner", ui.run()) // std.Json"#)
+    assert refs.len() == 1 && refs[0].symbol == "ui.run"
+    assert references("psychoscript", "const example = 'Host.fn()'").is_empty()
+}

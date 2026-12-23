@@ -1,0 +1,86 @@
+#!/bin/zsh
+# Optional desktop tools, separate from the provider-neutral bootstrap.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root="${0:A:h:h}"
+apply=no only=all
+if [[ ${1:-} == --apply ]]; then apply=yes; shift; fi
+if [[ $# == 2 && "$1" == --only && "$2" == (opencode|hex|darkline|darkline-cli) ]]; then only="$2"; shift 2; fi
+(( $#==0 )) || { print -u2 'Usage: workspace apps [--apply] [--only opencode|hex|darkline|darkline-cli]'; exit 2; }
+os="$(uname -s)"
+case "$(uname -m)" in
+  x86_64) arch=x64 ;;
+  arm64|aarch64) arch=arm64 ;;
+  *) print -u2 'Expected x64 or arm64'; exit 1 ;;
+esac
+if [[ "$only" != all ]]; then
+  [[ "$os" == Linux || ( "$os" == Darwin && "$only" != darkline* ) ]] || exit 2
+  print "Selected $only"
+else
+case "$os" in
+  Linux) print 'Linux • OpenCode 2.6.7, Hex 3.9.1, Darkline 1.5.10 in ~/.local/bin'
+         print 'Niri 25.11+ • add this top-level line to your config if desired'
+         print -r -- "include \"$root/config/desktop/niri.kdl\"" ;;
+  Darwin) print 'OpenCode v2 and Hex via Homebrew or pinned Apple Silicon downloads' ;;
+  *) exit 2 ;;
+esac
+fi
+print 'Keep existing commands. No sign-in, model download, autostart or changes to existing settings.'
+[[ "$apply" == yes ]] || exit 0
+if [[ "$os" == Darwin ]] && command -v brew >/dev/null; then
+  if [[ "$only" != hex ]] && ! command -v opencode >/dev/null; then brew install anomalyco/tap/opencode-v2; fi
+  if [[ "$only" != opencode ]] && ! command -v hex >/dev/null; then brew install --cask anomalyco/tap/hex; fi
+  exit 0
+fi
+
+dest="$HOME/.local/bin"
+[[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && "${dest:A}" == "$dest" &&
+   ! -L "$HOME/.local" && ! -L "$dest" ]] || { print -u2 'Unsafe application destination'; exit 1; }
+mkdir -p "$dest"
+work="$(mktemp -d "$dest/.apps.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+if [[ "$os" == Darwin ]]; then
+  [[ "$arch" == arm64 ]] || { print -u2 'Homebrew required on Intel Macs'; exit 1; }
+  if [[ "$only" != hex ]] && ! command -v opencode >/dev/null; then
+    curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip -o "$work/opencode.zip"
+    (cd "$work" && print 'd9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51  opencode.zip' | shasum -a 256 -c -)
+    ditto -x -k "$work/opencode.zip" "$work"
+    ln "$work/opencode" "$dest/opencode"
+  fi
+  if [[ "$only" != opencode ]] && ! command -v hex >/dev/null; then
+    app="$HOME/Applications/Hex.app"
+    if [[ -x /Applications/Hex.app/Contents/MacOS/hex ]]; then app=/Applications/Hex.app; fi
+    if [[ ! -x "$app/Contents/MacOS/hex" ]]; then
+      [[ ! -L "$HOME/Applications" && ! -e "$app" && ! -L "$app" ]] || exit 1
+      curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/anomalyco/hex/releases/download/v3.9.1/hex-3.9.1-macos-arm64.zip -o "$work/hex.zip"
+      (cd "$work" && print '5ff121c1438710d85830904ccf0c7100b607acbdca07272166e6235ff250e277  hex.zip' | shasum -a 256 -c -)
+      ditto -x -k "$work/hex.zip" "$work"
+      mkdir -p "$HOME/Applications"
+      mv -n "$work/Hex.app" "$app"
+    fi
+    ln -s "$app/Contents/MacOS/hex" "$dest/hex"
+  fi
+  exit 0
+fi
+while read -r platform repo release archive digest programs; do
+  [[ "$platform" == "$arch" ]] || continue
+  [[ "$only" == all || "$repo" == "${only%-cli}" ]] || continue
+  if [[ "$only" == darkline-cli ]]; then programs=darkline; fi
+  typeset -a missing
+  missing=()
+  for name in ${=programs}; do
+    if command -v "$name" >/dev/null; then continue; fi
+    [[ ! -e "$dest/$name" && ! -L "$dest/$name" ]] || { print -u2 "Refusing to replace $name"; exit 1; }
+    missing+=("$name")
+  done
+  (( $#missing )) || continue
+  curl -fsSL --proto '=https' --proto-redir '=https' \
+    "https://github.com/anomalyco/$repo/releases/download/$release/$archive" -o "$work/$archive"
+  (cd "$work" && print -r -- "$digest  $archive" | shasum -a 256 -c -)
+  if [[ "$repo" == hex ]]; then mv "$work/$archive" "$work/hex"
+  else tar -xzf "$work/$archive" -C "$work" "${missing[@]}"; fi
+  for name in "${missing[@]}"; do
+    chmod 755 "$work/$name"
+    ln "$work/$name" "$dest/$name"
+  done
+done < "$root/config/desktop/linux-releases.txt"

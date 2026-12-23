@@ -1,0 +1,546 @@
+namespace dashboard
+
+// A cool accent for actions. Warm tones flag problems.
+fn accent() -> ui.Color { rgb(0xb3bcff) }
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn ink() -> ui.Color { rgb(0xf0f1f6) }
+fn muted() -> ui.Color { rgb(0xa0a1a6) }
+fn backdrop() -> ui.Color { rgb(0x101115) }
+fn txt(mut v: ui.View<Msg>, c: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(size, face) })
+}
+fn panel(mut v: ui.View<Msg>, color: ui.Color, x: f32, y: f32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color), pad: ui.Insets.xy(x,y), radius, clip_children: true })
+}
+fn shorten(value: str, n: u64) -> str {
+    if value.len() <= n { return value.clone() }
+    "${value[0..value.floor_char_boundary(n)]}…"
+}
+
+fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(accent()), hover_bg: .Some(rgb(0xcbd1ff)), pressed_bg: .Some(rgb(0xcacacc))
+        radius: 7.0, pad: ui.Insets.xy(20.0, 10.0)
+        color: .Some(backdrop()), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn line(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), w: .Fill, style: panel(mut v, rgb(0x30323b),0.0,0.0,0.0) })
+}
+
+fn button_shell(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if active { rgb(0x252526) } else { ui.Color.clear() })
+        hover_bg: .Some(if active { rgb(0x303031) } else { rgb(0x1b1b1c) })
+        radius: 9.0, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8)
+    })
+}
+
+fn wrap(mut v: ui.View<Msg>, key: str, value: str, st: ui.StyleId) {
+    let w=std.num.min(v.width()-148.0,668.0)
+    paragraph(mut v,key,value,st,std.num.max(16u64,(w/8.2).to_u64()))
+}
+
+fn paragraph(mut v: ui.View<Msg>,key: str,value: str,st: ui.StyleId,limit: u64) {
+    let start: u64 = 0
+    while start < value.len() {
+        let end = value.len()
+        if end - start > limit {
+            end = value.floor_char_boundary(start + limit)
+            let space = end
+            while space > start && value.byte(space) != 32 { space -= 1 }
+            if space > start + limit / 2 { end = space + 1 }
+        }
+        v.text("$key$start", value[start..end], st)
+        start = end
+    }
+}
+
+fn diff_row(mut v: ui.View<Msg>, key: str, text: str, removed: bool) {
+    if text.is_empty() { return }
+    let fg = if removed { rgb(0xffd2c7) } else { rgb(0xd6e7ce) }
+    let bg = if removed { rgb(0x311d19) } else { rgb(0x172419) }
+    let code = txt(mut v, fg, 13.0, ui.FACE_USER)
+    v.row(key, ui.Box { gap: 14.0, style: panel(mut v,bg,15.0,11.0,0.0) }) { mut v =>
+        v.text("sign", if removed { "-" } else { "+" }, code)
+        v.col("line", ui.Box { w: .Fill }) { mut v => wrap(mut v, "code", text, code) }
+    }
+}
+
+fn inventory(items: [Item], mut v: ui.View<Msg>) {
+    let group = panel(mut v,rgb(0x181819),18.0,15.0,10.0)
+    let body = txt(mut v, ink(), 16.0, ui.FACE_SEMIBOLD)
+    let sub = txt(mut v, muted(), 13.0, ui.FACE_REGULAR)
+    let mono = txt(mut v, rgb(0xd1d1d2), 12.0, ui.FACE_USER)
+    if items.is_empty() { v.text("enroll","bin/dev-stack enroll PATH --apply",mono) }
+    for i in 0..items.len() {
+        let item = items[i]
+        v.col_ix(i, ui.Box { style: group, gap: 6.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                v.text("name",shorten(item.title,33),body)
+                v.space()
+                let warn = item.badge == "Skill review" || item.badge == "Missing" || item.badge == "Check sync"
+                v.text("badge",item.badge,txt(mut v,if warn { rgb(0xffb56c) } else { rgb(0xd9d9dc) },13.0,ui.FACE_MEDIUM))
+            }
+            wrap(mut v,"detail",item.detail,sub)
+            if !item.proof.is_empty() {
+                line(mut v,"separator")
+                let idx: u64 = 0
+                for row in item.proof.lines() {
+                    wrap(mut v,"row$idx-",row,mono)
+                    idx += 1
+                }
+            }
+        }
+    }
+}
+
+// Anomaly Rune UI's segmented control uses separate springs for the leading
+// and trailing edges. Layer the selection between focusable keys and labels.
+const GROUPS: [str;4] = ["All tools","Replacements","Review","Missing"]
+
+fn tool_color(t: Tool) -> ui.Color {
+    if t.stale { return rgb(0xffb56c) }
+    match t.status {
+        "Ready" => rgb(0xb9d7b6)
+        "Pinned" => rgb(0xf0f1f6)
+        "Installed" => rgb(0xbfbfc4)
+        "Missing" => muted()
+        _ => rgb(0xffb56c)
+    }
+}
+
+fn differs(t: Tool, other: str) -> bool {
+    other != "—" && t.version != "—" && t.version != other
+}
+
+fn show_tool(t: Tool, group: u64) -> bool {
+    if group == 1 { return t.replaces != "—" }
+    if group == 2 {
+        return t.stale || differs(t,t.release) || differs(t,t.tap) || t.status == "Unverified" ||
+            t.status == "Keep original" || t.status == "Pin mismatch" || t.status == "Preview"
+    }
+    if group == 3 { return t.status == "Missing" }
+    true
+}
+
+fn segments(mut v: ui.View<Msg>, group: u64) {
+    let cell = if v.width()>=1000.0 { 129.0f32 } else if v.width()>=760.0 { 108.0f32 } else { 88.0f32 }
+    let left = v.spring("start",group.to_f32()*cell,ui.motion.LEAD)
+    let end = v.spring("end",(group+1).to_f32()*cell,ui.motion.TRAIL)
+    let track = v.style(ui.Style {border_w: 1.0,border: .Some(rgb(0x383839)),radius: 12.0,pad: ui.Insets.all(3.0)})
+    v.stack("groups",ui.Box { w: .Fixed(4.0*cell+6.0),h: .Fixed(40.0),style: track }) { mut v =>
+        let button = button_shell(mut v,false)
+        v.row("options",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+            for i in 0..4u64 {
+                v.button_box("group$i",GROUPS[i],.Fixed(cell),.Fill,button,.Group(i))
+                v.describe(if group==i { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+            }
+        }
+        v.row("under",ui.Box { h: .Fill,w: .Fill }) { mut v =>
+            v.decorative()
+            v.spacer("space",.Fixed(std.num.max(0.0,left)),.Fill)
+            let st = v.style(ui.Style { radius: 8.0,border_w: 1.0,border: .Some(rgb(0x424244)),bg: .Some(rgb(0x2c2c2e)) })
+            v.rect("pill",ui.Box { w: .Fixed(std.num.max(1.0,end-left)),h: .Fill,style: st })
+        }
+        v.row("labels",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..4u64 {
+                v.row("cell$i",ui.Box { w: .Fixed(cell),h: .Fill,align: .Center,justify: .Center }) { mut v =>
+                    v.text("label",GROUPS[i],txt(mut v,if i==group { ink() } else { rgb(0xafafb4) },13.0,ui.FACE_MEDIUM))
+                }
+            }
+        }
+    }
+}
+
+fn tool_row(mut v: ui.View<Msg>, cells: [str;7], color: ui.Color, head: bool, compact: bool) {
+    let width = v.width()
+    let title = txt(mut v,if head { muted() } else { ink() },if head { 11.0 } else { 14.0 },ui.FACE_SEMIBOLD)
+    let plain = txt(mut v,rgb(0xcbcbcd),13.0,ui.FACE_USER)
+    let dim = txt(mut v,rgb(0x747479),13.0,ui.FACE_USER)
+    let bright = txt(mut v,color,12.5,ui.FACE_MEDIUM)
+    let warn = txt(mut v,rgb(0xffb56c),13.0,ui.FACE_USER)
+    let row_h: f32 = if compact { 30.0 } else { 40.0 }
+    v.row("line",ui.Box { h: .Fixed(row_h),align: .Center,gap: 8.0,style: v.style(ui.Style {pad: ui.Insets.xy(14.0,0.0)}) }) { mut v =>
+        v.rect("signal",ui.Box {w: .Fixed(6.0),h: .Fixed(6.0),style: panel(mut v,color,0.0,0.0,3.0)})
+        for i in 0..7u64 {
+            if (i==4 && width<1050.0) || (i==3 && width<940.0) || (i==2 && width<850.0) || (i==5 && width<760.0) { continue }
+            let style = if head || i==0 { title } else if i==6 { bright } else if cells[i]=="—" { dim }
+                else if i>=2 && i<=4 && cells[i]!=cells[1] && cells[1]!="—" { warn } else { plain }
+            let w: ui.Sizing = if i==0 { .Fill } else if i==6 { .Fixed(106.0) } else if width<1100.0 { .Fixed(75.0) } else { .Fixed(89.0) }
+            v.text_box("col$i",cells[i],w,.Hug,style)
+        }
+    }
+}
+
+fn toolchain(s: State, mut v: ui.View<Msg>) {
+    let n: u64 = 0
+    for t in s.data.tools { if show_tool(t,s.group) { n += 1 } }
+    let sub = txt(mut v,muted(),12.0,ui.FACE_MEDIUM)
+    v.row("filters",ui.Box { align: .Center,gap: 12.0,style: v.style(ui.Style {pad: ui.Insets.xy(32.0,13.0)}) }) { mut v =>
+        segments(mut v,s.group)
+        v.space()
+        if v.width()>=1040.0 { v.text("count","$n shown",sub) }
+        if v.width()>=880.0 {
+            ui.kit.button(mut v,"density",if s.compact { "Roomy" } else { "Compact" },ui.kit.ButtonStyle {},.Dark,.Density)
+        }
+    }
+    v.col("table",ui.Box {h: .Fill,style: v.style(ui.Style {pad: ui.Insets.xy(32.0,0.0)})}) { mut v =>
+        v.col("header",ui.Box {style: panel(mut v,rgb(0x242425),0.0,0.0,6.0)}) { mut v =>
+            tool_row(mut v,["TOOL","LOCAL","PIN","TAP","RELEASE","REPLACES","STATUS"],muted(),true,true)
+        }
+        v.scroll("tools${s.group}",ui.Box {h: .Fill}) { mut v =>
+            if n==0 { v.text("empty","No tools in this group",sub) }
+            for i in 0..s.data.tools.len() {
+                let t = s.data.tools[i]
+                if !show_tool(t,s.group) { continue }
+                let bg = if i%2==0 { rgb(0x0e0e0e) } else { rgb(0x141414) }
+                v.col_ix(i,ui.Box {style: panel(mut v,bg,0.0,0.0,0.0)}) { mut v =>
+                    let state = if t.stale { "Stale data" } else { t.status }
+                    tool_row(mut v,[t.name.clone(),t.version.clone(),t.pin.clone(),t.tap.clone(),t.release.clone(),t.replaces.clone(),state.clone()],tool_color(t),false,s.compact)
+                }
+            }
+        }
+    }
+    v.col("legend",ui.Box {gap: 6.0,style: v.style(ui.Style {pad: ui.Insets.xy(32.0,15.0)})}) { mut v =>
+        wrap(mut v,"help","Amber marks a version difference. Preview tools have limited compatibility.",sub)
+        v.text("action","bin/dev-stack provision    ·    anomalyco/tap",txt(mut v,rgb(0xf0f1f6),12.0,ui.FACE_USER))
+    }
+}
+
+fn mono(mut v: ui.View<Msg>,color: ui.Color,pt: f32) -> ui.StyleId {
+    txt(mut v,color,pt,ui.FACE_USER)
+}
+
+fn keycap(mut v: ui.View<Msg>,key: str,label: str,move msg: Msg) {
+    let st=v.style(ui.Style {color:.Some(ink()),bg:.Some(rgb(0x21232b)),radius:7.0,
+        border:.Some(rgb(0x3a3c47)),border_w:1.0,hover_bg:.Some(rgb(0x343643)),
+        pad:ui.Insets.xy(13.0,9.0),font:ui.Font.sized(14.0,ui.FACE_MEDIUM)})
+    v.button_styled(key,label,st,move msg)
+}
+
+
+fn nav(mut v: ui.View<Msg>,key: str,label: str,active: bool,move msg: Msg) {
+    let style=v.style(ui.Style {bg:.Some(if active { rgb(0x282b35) } else { backdrop() }),
+        color:.Some(if active { ink() } else { rgb(0xb1b2b5) }),hover_bg:.Some(rgb(0x242631)),
+        radius:7.0,pad:ui.Insets.xy(if v.width()<860.0 { 9.0 } else { 14.0 },8.0),
+        font:ui.Font.sized(14.0,ui.FACE_MEDIUM)})
+    v.button_styled(key,label,style,move msg)
+    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },label)
+}
+
+fn header(s: State,mut v: ui.View<Msg>,done: u64) {
+    let narrow=v.width()<990.0 || (done>0 && v.width()<1090.0)
+    let width_is_wide=v.width()>1180.0
+    let name=if s.data.projects.len()==1 { s.data.projects[0].title } else { "Workstation" }
+    v.row("header",ui.Box {h:.Fixed(58.0),align:.Center,gap:6.0}) { mut v =>
+        v.canvas_static("folder",ui.Size {w:30.0,h:24.0}) { mut c =>
+            let pen=ui.canvas.StrokeStyle {width:2.0,ink:accent(),caps:ui.CAP_ROUND}
+            let x=[2.0f32,10.0,13.0,25.0,25.0,2.0,2.0]
+            let y=[3.0f32,3.0,6.0,6.0,21.0,21.0,3.0]
+            for i in 0..6u64 { c.line(ui.canvas.Pt.new(x[i],y[i]),ui.canvas.Pt.new(x[i+1],y[i+1]),pen) }
+            c.line(ui.canvas.Pt.new(2.0,10.0),ui.canvas.Pt.new(25.0,10.0),pen)
+        }
+        v.text("name",shorten(name,15),mono(mut v,ink(),19.0))
+        v.space()
+        if !narrow {
+            for i in 0..TABS.len() { nav(mut v,"tab$i",TABS[i],s.tab==i,.Select(i)) }
+            v.space()
+        }
+        if done>0 { primary(mut v,"save","Save & close ($done)",.Save) }
+        if done==0 || width_is_wide || narrow { keycap(mut v,"index",if narrow { "Menu" } else { "Index    /" },.Jump) }
+    }
+    line(mut v,"header-rule")
+}
+
+fn section(mut v: ui.View<Msg>,key: str,title: str,text: str,limit: u64) {
+    v.col(key,ui.Box {gap:6.0}) { mut v =>
+        v.text("heading",title,txt(mut v,ink(),15.0,ui.FACE_SEMIBOLD))
+        v.col("copy",ui.Box {gap:3.0}) { mut v =>
+            paragraph(mut v,"body",text,txt(mut v,rgb(0xc5c6c7),16.0,ui.FACE_REGULAR),limit)
+        }
+    }
+}
+
+fn location(mut v: ui.View<Msg>,key: str,label: str,path: str,limit: u64) {
+    v.row(key,ui.Box {gap:10.0}) { mut v =>
+        v.text_box("label",label,.Fixed(88.0),.Hug,txt(mut v,muted(),14.0,ui.FACE_MEDIUM))
+        v.col("value",ui.Box {w:.Fill,gap:2.0}) { mut v =>
+            paragraph(mut v,"path",path,mono(mut v,rgb(0xd3d5da),13.5),limit)
+        }
+    }
+}
+
+fn finding(f: Finding,expanded: bool,mut v: ui.View<Msg>,w: f32) {
+    let limit=std.num.max(18u64,(w/8.9).to_u64())
+    let path_len=std.num.max(14u64,((w-135.0)/8.6).to_u64())
+    let size=if w<600.0 { 24.0f32 } else { 29.0f32 }
+    v.row("meta",ui.Box {gap:10.0,align:.Center}) { mut v =>
+        v.row("icon",ui.Box {w:.Fixed(34.0),h:.Fixed(34.0),align:.Center,justify:.Center,
+            style:panel(mut v,rgb(0x30334b),0.0,0.0,10.0)}) { mut v =>
+            v.canvas_static("branch",ui.Size {w:20.0,h:20.0}) { mut c =>
+                let pen=ui.canvas.StrokeStyle {width:1.8,ink:accent(),caps:ui.CAP_ROUND}
+                c.line(ui.canvas.Pt.new(5.0,3.0),ui.canvas.Pt.new(5.0,16.0),pen)
+                c.line(ui.canvas.Pt.new(5.0,13.0),ui.canvas.Pt.new(15.0,7.0),pen)
+                c.line(ui.canvas.Pt.new(15.0,7.0),ui.canvas.Pt.new(15.0,4.0),pen)
+                let dot=ui.canvas.StrokeStyle {width:5.0,ink:accent(),caps:ui.CAP_ROUND}
+                c.line(ui.canvas.Pt.new(5.0,3.0),ui.canvas.Pt.new(5.1,3.0),dot)
+                c.line(ui.canvas.Pt.new(5.0,16.0),ui.canvas.Pt.new(5.1,16.0),dot)
+                c.line(ui.canvas.Pt.new(15.0,4.0),ui.canvas.Pt.new(15.1,4.0),dot)
+            }
+        }
+        v.text("repo",if w<490.0 { f.source } else { "anomalyco/${f.source}" },mono(mut v,accent(),15.0))
+        if w>=490.0 { v.text("kind","·   ${f.kind}",txt(mut v,muted(),14.0,ui.FACE_REGULAR)) }
+        v.space()
+        if f.watched && w>=375.0 { v.text("type","Watched",mono(mut v,muted(),13.0)) }
+    }
+    v.col("heading",ui.Box {gap:8.0}) { mut v =>
+        paragraph(mut v,"title",f.headline,txt(mut v,ink(),size,ui.FACE_SEMIBOLD),
+            std.num.max(12u64,(w/(size*0.54)).to_u64()))
+        paragraph(mut v,"file","${f.project} / ${f.local}   ·   ${f.title}",mono(mut v,rgb(0xb8bdcf),14.0),limit)
+    }
+    if !expanded {
+        let reason=if f.watched { f.reason } else {
+            "This file references ${f.title}. The match alone does not establish a behavior change."
+        }
+        section(mut v,"reason","Why it matters here",reason,limit)
+        if !f.summary.is_empty() {
+            v.col("quote",ui.Box {gap:4.0,style:panel(mut v,rgb(0x13151b),16.0,13.0,9.0)}) { mut v =>
+                paragraph(mut v,"body",f.summary,mono(mut v,rgb(0xd2d6e5),15.0),std.num.max(14u64,((w-32.0)/9.0).to_u64()))
+            }
+        }
+        section(mut v,"review","What to check",f.review,limit)
+    }
+    v.row("source",ui.Box {align:.Center,gap:12.0}) { mut v =>
+        keycap(mut v,"toggle",if expanded { "Hide evidence" } else { "Show evidence" },.Evidence)
+        if w>540.0 { v.text("path",shorten(f.path,path_len),mono(mut v,muted(),13.0)) }
+    }
+    if expanded {
+        v.col("evidence",ui.Box {gap:8.0,style:panel(mut v,rgb(0x191a1b),16.0,14.0,8.0)}) { mut v =>
+            location(mut v,"source","Upstream","anomalyco/${f.source} / ${f.path}",path_len)
+            location(mut v,"range","Revisions","${f.from} → ${f.to}",path_len)
+            diff_row(mut v,"old",f.old,true)
+            diff_row(mut v,"new",f.next,false)
+            location(mut v,"url","Source",f.evidence,path_len)
+            location(mut v,"command","Explain","bin/dev-stack explain ${f.id}",path_len)
+        }
+    }
+}
+
+// Bound the carousel strip even with hundreds of matches.
+fn positions(s: State,mut v: ui.View<Msg>) {
+    let n=s.steps.len()
+    if n<2 { return }
+    let first=if n<=7 || s.slot<=3 { 0u64 } else { std.num.min(n-7,s.slot-3) }
+    v.row("pages",ui.Box {justify:.Center,align:.Center,h:.Fixed(44.0)}) { mut v =>
+        for j in first..std.num.min(n,first+7) {
+            let active=j==s.slot
+            v.row("page$j",ui.Box {w:.Fixed(if active { 34.0 } else { 22.0 }),h:.Fixed(32.0),
+                justify:.Center,align:.Center}) { mut v =>
+                v.on_click(.Seek(j))
+                v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },s.data.findings[s.steps[j]].headline)
+                v.rect("dot",ui.Box {w:.Fixed(if active { 24.0 } else { 7.0 }),h:.Fixed(7.0),
+                    style:panel(mut v,if active { accent() } else { rgb(0x545866) },0.0,0.0,4.0)})
+            }
+        }
+    }
+}
+
+fn feed(s: State,mut v: ui.View<Msg>,done: u64,w: f32) {
+    let n=s.steps.len()
+    let total=s.choices.len()
+    let narrow=w<630.0
+    let priority=count(s,0)
+    let pending=s.filter==2
+    v.row("filters",ui.Box {h:.Fixed(74.0),align:.Center,gap:6.0}) { mut v =>
+        nav(mut v,"priority","Priority  $priority",s.filter==0,.Filter(0))
+        nav(mut v,"all","All  $total",s.filter==1,.Filter(1))
+        if (done>0 || pending) && w>435.0 { nav(mut v,"staged","Staged  $done",pending,.Filter(2)) }
+        if s.filter>2 && w>735.0 { nav(mut v,"filter",FILTERS[s.filter],true,.Jump) }
+        v.space()
+        if n>0 && w>=535.0 {
+            v.text("count","${s.slot+1} / $n",mono(mut v,muted(),14.0))
+        }
+        if n>1 {
+            for dir in 0..2u64 {
+                let forward=dir==1
+                let enabled=if forward { s.slot+1<n } else { s.slot>0 }
+                let arrow=if forward { "→" } else { "←" }
+                if enabled { keycap(mut v,"arrow$dir",arrow,.Step(forward)) }
+                else {
+                    v.row("end$dir",ui.Box {w:.Fixed(41.0),align:.Center,justify:.Center}) { mut v =>
+                        v.text("arrow",arrow,txt(mut v,rgb(0x616575),14.0,ui.FACE_MEDIUM))
+                    }
+                }
+            }
+        }
+    }
+    if n==0 {
+        v.col("empty",ui.Box {h:.Fill,justify:.Center,gap:15.0}) { mut v =>
+            let label=if pending { "No staged decisions" } else if s.data.stale { "Check upstream sync" }
+                else if s.data.projects.is_empty() { "No enrolled projects" }
+                else if total==0 { "No open findings" } else { "No priority findings" }
+            v.text("title",label,txt(mut v,ink(),26.0,ui.FACE_SEMIBOLD))
+            if total>0 { keycap(mut v,"browse","Browse all $total findings",.Filter(1)) }
+            if !pending {
+                let hint=if s.data.projects.is_empty() { "bin/dev-stack enroll PATH --apply" } else { "bin/dev-stack sync" }
+                v.text("sync",hint,mono(mut v,muted(),14.0))
+            }
+        }
+        return
+    }
+    let i=s.steps[s.slot]
+    let choice=s.choices[i]
+    let pad=if narrow { 18.0f32 } else { 32.0f32 }
+    let card=v.style(ui.Style {bg:.Some(rgb(0x1b1d24)),border:.Some(rgb(0x363944)),border_w:1.0,
+        radius:20.0,clip_children:true,pad:ui.Insets.xy(pad,0.0)})
+    v.stack("deck",ui.Box {h:.Fill,max_h:630.0}) { mut v =>
+        if s.slot+1<n {
+            v.col("behind",ui.Box {h:.Fill,pad:ui.Insets {top:22.0,left:18.0,right:18.0}}) { mut v =>
+                v.decorative()
+                v.rect("peek",ui.Box {h:.Fill,style:panel(mut v,rgb(0x292c39),0.0,0.0,19.0)})
+            }
+        }
+        v.col("front",ui.Box {h:.Fill,pad:ui.Insets {bottom:10.0}}) { mut v =>
+            v.col("card",ui.Box {h:.Fill,style:card}) { mut v =>
+                v.scroll("reading$i",ui.Box {h:.Fill}) { mut v =>
+                    v.col("item",ui.Box {gap:19.0,pad:ui.Insets.xy(0.0,25.0)}) { mut v =>
+                        finding(s.data.findings[i],s.evidence,mut v,w-2.0*pad)
+                    }
+                }
+                line(mut v,"bottom")
+                v.row("actions",ui.Box {h:.Fixed(74.0),gap:10.0,align:.Center}) { mut v =>
+                    if choice==0 {
+                        keycap(mut v,"defer","Defer 7 days",.Decide(1))
+                        keycap(mut v,"dismiss","Dismiss",.Decide(2))
+                        v.space()
+                        primary(mut v,"resolve","Resolve",.Decide(3))
+                    } else {
+                        v.text("staged","Staged · ${LABELS[choice]}",txt(mut v,ink(),15.0,ui.FACE_MEDIUM))
+                        keycap(mut v,"undo","Undo",.Decide(0))
+                        v.space()
+                        if !narrow { v.text("tip","Close without saving to discard",txt(mut v,muted(),13.0,ui.FACE_REGULAR)) }
+                    }
+                }
+            }
+        }
+    }
+    positions(s,mut v)
+}
+
+fn index(s: State,mut v: ui.View<Msg>,w: f32) {
+    v.key(.Escape,ui.Mods {},.Jump)
+    v.key(.Up,ui.Mods {},.Highlight((s.highlight+TABS.len()-1)%TABS.len()))
+    v.key(.Down,ui.Mods {},.Highlight((s.highlight+1)%TABS.len()))
+    v.key(.Enter,ui.Mods {},.Select(s.highlight))
+    v.col("jump",ui.Box {h:.Fill,gap:12.0,pad:ui.Insets.xy(0.0,18.0)}) { mut v =>
+        v.row("top",ui.Box {align:.Center}) { mut v =>
+            v.text("title","Index",txt(mut v,ink(),26.0,ui.FACE_SEMIBOLD))
+            v.space()
+            keycap(mut v,"close","Close   Esc",.Jump)
+        }
+        v.row("links",ui.Box {gap:6.0}) { mut v =>
+            for i in 0..(if w<620.0 { 3u64 } else { TABS.len() }) { nav(mut v,"tab$i",TABS[i],i==s.highlight,.Select(i)) }
+        }
+        if w<620.0 {
+            v.row("more-links",ui.Box {gap:6.0}) { mut v =>
+                for i in 3u64..TABS.len() { nav(mut v,"tab$i",TABS[i],i==s.highlight,.Select(i)) }
+            }
+        }
+        line(mut v,"division")
+        v.row("groups",ui.Box {gap:4.0}) { mut v =>
+            for k in 0..8u64 {
+                if count(s,k)==0 || (w<700.0 && k>2) { continue }
+                nav(mut v,"group$k",FILTERS[k],k==s.filter,.Filter(k))
+            }
+        }
+        if s.steps.is_empty() { v.text("empty","No findings in this view",mono(mut v,muted(),13.0)) }
+        v.scroll("list${s.filter}",ui.Box {h:.Fill,gap:3.0}) { mut v =>
+            for j in 0..s.steps.len() {
+                let i=s.steps[j]
+                let f=s.data.findings[i]
+                let active=s.slot==j
+                v.col("row$j",ui.Box {gap:5.0,pad:ui.Insets.xy(12.0,9.0),style:button_shell(mut v,active)}) { mut v =>
+                    v.on_click(.Seek(j))
+                    v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE },f.headline)
+                    v.row("name",ui.Box {align:.Center}) { mut v =>
+                        v.text("title",shorten(f.headline,(std.num.max(80.0f32,w-155.0)/8.0).to_u64()),txt(mut v,ink(),15.0,ui.FACE_MEDIUM))
+                        v.space()
+                        let label=if s.choices[i]>0 { LABELS[s.choices[i]] } else { f.kind }
+                        v.text("status",label,txt(mut v,muted(),12.0,ui.FACE_REGULAR))
+                    }
+                    let context="${f.project} / ${f.file}    ←    ${f.source} / ${f.path}"
+                    v.text("context",shorten(context,((w-40.0)/7.6).to_u64()),mono(mut v,muted(),12.0))
+                }
+            }
+        }
+    }
+}
+
+fn configs(s: State,mut v: ui.View<Msg>,done: u64) {
+    let hint=if done>0 { "Save or undo staged decisions before editing." }
+        else { "Edit closes this window and opens the source file in your editor." }
+    wrap(mut v,"hint",hint,txt(mut v,muted(),14.0,ui.FACE_REGULAR))
+    for i in 0..s.data.configs.len() {
+        let file=s.data.configs[i]
+        v.row("config$i",ui.Box {align:.Center,gap:12.0,style:panel(mut v,rgb(0x1b1d24),18.0,14.0,12.0)}) { mut v =>
+            v.col("file",ui.Box {w:.Fill,gap:5.0}) { mut v =>
+                v.text("name",file.detail,txt(mut v,ink(),15.0,ui.FACE_MEDIUM))
+                v.text("path",file.proof,mono(mut v,muted(),13.0))
+            }
+            if v.width()>620.0 { v.text("state",file.badge,mono(mut v,accent(),13.0)) }
+            if done==0 { keycap(mut v,"edit","Edit",.Edit(i)) }
+        }
+    }
+}
+
+fn draw(s: State,mut v: ui.View<Msg>) {
+    let done=count(s,2)
+    let width=v.width()
+    let margin=std.num.max(18.0,(width-800.0)*0.5)
+    let w=width-2.0*margin
+    v.col("root",ui.Box {h:.Fill,style:panel(mut v,backdrop(),0.0,0.0,0.0)}) { mut v =>
+        v.key(.Char {ch:107},ui.Mods {ctrl:true},.Jump)
+        v.key(.Char {ch:107},ui.Mods {cmd:true},.Jump)
+        v.key(.Char {ch:47},ui.Mods {},.Jump)
+        v.col("mast",ui.Box {pad:ui.Insets.xy(if width>850.0 { 36.0 } else { 18.0 },0.0)}) { mut v =>
+            header(s,mut v,done)
+        }
+        if !s.jump && s.tab==3 { toolchain(s,mut v) }
+        else {
+            v.col("main",ui.Box {h:.Fill,pad:ui.Insets.xy(margin,0.0)}) { mut v =>
+                if s.jump { index(s,mut v,w) }
+                else if s.tab==5 { integrations(s,mut v,done,w) }
+                else if s.tab==0 {
+                    v.key(.Left,ui.Mods {},.Step(false))
+                    v.key(.Right,ui.Mods {},.Step(true))
+                    v.key(.Up,ui.Mods {},.Step(false))
+                    v.key(.Down,ui.Mods {},.Step(true))
+                    v.key(.Enter,ui.Mods {},.Evidence)
+                    if s.evidence { v.key(.Escape,ui.Mods {},.Evidence) }
+                    feed(s,mut v,done,w)
+                } else {
+                    v.scroll("items${s.tab}",ui.Box {h:.Fill}) { mut v =>
+                        v.col("inventory",ui.Box {gap:14.0,pad:ui.Insets.xy(2.0,22.0)}) { mut v =>
+                            v.text("title",TABS[s.tab],txt(mut v,ink(),26.0,ui.FACE_SEMIBOLD))
+                            if s.tab==1 { inventory(s.data.projects,mut v) }
+                            else if s.tab==4 { configs(s,mut v,done) }
+                            else { inventory(s.data.sources,mut v) }
+                        }
+                    }
+                }
+            }
+        }
+        v.row("status",ui.Box {h:.Fixed(42.0),gap:10.0,align:.Center,style:panel(mut v,rgb(0x101115),24.0,0.0,0.0)}) { mut v =>
+            let style=txt(mut v,muted(),12.5,ui.FACE_REGULAR)
+            let stale=s.data.stale || s.data.schedule=="Sync overdue"
+            v.rect("state",ui.Box {w:.Fixed(7.0),h:.Fixed(7.0),style:panel(mut v,if stale { rgb(0xffb56c) } else { rgb(0x88b99a) },0.0,0.0,4.0)})
+            v.text("last",if stale { "Check sync    ${s.data.stamp}" } else { "Synced    ${s.data.stamp}" },style)
+            v.space()
+            if width>710.0 { v.text("next",s.data.schedule,style) }
+        }
+    }
+}
