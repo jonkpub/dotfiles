@@ -18,9 +18,8 @@ PROGRAM="$0:t"
 MODE="check"
 MERGE_EXISTING=0
 MARKER_PREFIX='<!-- managed-by: workstation-agent-adapter-v1; adapter: '
-STATE_ROOT="${XDG_STATE_HOME:-}"
-[[ -n "$STATE_ROOT" ]] || STATE_ROOT="$HOME/.local/state"
-STATE_ROOT="$STATE_ROOT/workstation/agent-adapters"
+STATE_BASE="${XDG_STATE_HOME:-}"
+[[ -n "$STATE_BASE" ]] || STATE_BASE="$HOME/.local/state"
 
 usage() {
   cat <<EOF
@@ -169,17 +168,187 @@ create_adapter() {
   print -- "CREATE  [$id adapter] $adapter_file"
 }
 
+secure_backup() {
+  local adapter_file="$1" id="$2"
+  # Keep path validation, exclusive creation, and copying in one process so
+  # adapter bytes never pass through a destination reopened by pathname.
+  /usr/bin/perl - "$STATE_BASE" "$adapter_file" "$id" <<'PERL'
+use strict;
+use warnings;
+
+use Errno qw(EEXIST EINTR ENOENT);
+use Fcntl qw(O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_WRONLY S_ISDIR S_ISREG);
+use POSIX qw(strftime);
+
+my ($state_base, $source, $id) = @ARGV;
+my $uid = $<;
+umask 0077;
+
+$id =~ /\A(?:claude|gemini|hermes)\z/
+  or die "unsupported adapter id\n";
+$state_base =~ m{\A/}
+  or die "state directory must be absolute\n";
+$state_base ne "/"
+  or die "state directory must not be the filesystem root\n";
+$state_base !~ m{//|/\z}
+  or die "state directory must use a canonical path\n";
+
+my @state_parts = split m{/}, substr($state_base, 1);
+if (grep { $_ eq "." || $_ eq ".." || $_ eq "" } @state_parts) {
+  die "state directory must use a canonical path\n";
+}
+
+sub inspect_directory {
+  my ($path) = @_;
+  my @stat = lstat($path);
+  return @stat if @stat;
+  return if $!{ENOENT};
+  die "cannot inspect state path $path: $!\n";
+}
+
+sub verify_private_directory {
+  my ($path) = @_;
+  my @stat = inspect_directory($path);
+  @stat && S_ISDIR($stat[2])
+    or die "state path is not a directory: $path\n";
+  $stat[4] == $uid
+    or die "state directory is not owned by the current user: $path\n";
+  ($stat[2] & 0022) == 0
+    or die "state directory is writable by another principal: $path\n";
+  chmod 0700, $path
+    or die "cannot secure state directory $path: $!\n";
+  @stat = inspect_directory($path);
+  @stat && S_ISDIR($stat[2]) && $stat[4] == $uid && ($stat[2] & 07777) == 0700
+    or die "state directory did not retain private ownership and mode: $path\n";
+}
+
+sub create_private_directory {
+  my ($path) = @_;
+  mkdir $path, 0700
+    or die "cannot create state directory $path: $!\n";
+  verify_private_directory($path);
+}
+
+sub verify_protected_ancestor {
+  my ($path, @stat) = @_;
+  S_ISDIR($stat[2])
+    or die "state path contains a symlink or non-directory: $path\n";
+  ($stat[4] == 0 || $stat[4] == $uid)
+    or die "state path is controlled by another principal: $path\n";
+  return if ($stat[2] & 0022) == 0;
+  # Root- or user-owned sticky directories protect existing child entries,
+  # allowing canonical temporary homes without trusting another principal.
+  return if ($stat[2] & 01000) != 0 && ($stat[4] == 0 || $stat[4] == $uid);
+  die "state path is replaceable by another principal: $path\n";
+}
+
+my $current = "";
+for my $index (0 .. $#state_parts) {
+  $current .= "/$state_parts[$index]";
+  my @stat = inspect_directory($current);
+  if (@stat) {
+    if ($index == $#state_parts) {
+      verify_private_directory($current);
+    } else {
+      verify_protected_ancestor($current, @stat);
+    }
+  } else {
+    create_private_directory($current);
+  }
+}
+
+for my $component ("workstation", "agent-adapters", "backups") {
+  $current .= "/$component";
+  my @stat = inspect_directory($current);
+  @stat ? verify_private_directory($current) : create_private_directory($current);
+}
+my $backup_dir = $current;
+
+sysopen(my $input, $source, O_RDONLY)
+  or die "cannot open adapter for backup: $!\n";
+binmode $input;
+
+sysopen(my $random, "/dev/urandom", O_RDONLY | O_NOFOLLOW)
+  or die "cannot open secure random source: $!\n";
+binmode $random;
+
+sub random_hex {
+  my ($handle) = @_;
+  my $bytes = "";
+  while (length($bytes) < 16) {
+    my $read = sysread($handle, $bytes, 16 - length($bytes), length($bytes));
+    next if !defined($read) && $!{EINTR};
+    defined($read) && $read > 0
+      or die "cannot read secure random source: $!\n";
+  }
+  return unpack "H*", $bytes;
+}
+
+my $stamp = strftime("%Y%m%dT%H%M%SZ", gmtime);
+my ($backup, $output);
+for (1 .. 128) {
+  my $candidate = "$backup_dir/$id-$stamp-" . random_hex($random) . ".md";
+  if (sysopen($output, $candidate, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) {
+    $backup = $candidate;
+    last;
+  }
+  next if $!{EEXIST};
+  die "cannot create private adapter backup: $!\n";
+}
+defined($backup)
+  or die "cannot allocate a unique private adapter backup\n";
+binmode $output;
+
+my $copy_error;
+eval {
+  while (1) {
+    my $buffer;
+    my $read = sysread($input, $buffer, 65536);
+    next if !defined($read) && $!{EINTR};
+    defined($read)
+      or die "cannot read adapter for backup: $!\n";
+    last if $read == 0;
+    my $offset = 0;
+    while ($offset < $read) {
+      my $written = syswrite($output, $buffer, $read - $offset, $offset);
+      next if !defined($written) && $!{EINTR};
+      defined($written) && $written > 0
+        or die "cannot write private adapter backup: $!\n";
+      $offset += $written;
+    }
+  }
+  my @stat = stat($output);
+  @stat && S_ISREG($stat[2]) && ($stat[2] & 07777) == 0600
+    or die "adapter backup did not retain private mode\n";
+  close $output
+    or die "cannot close private adapter backup: $!\n";
+  close $input
+    or die "cannot close adapter after backup: $!\n";
+  1;
+} or $copy_error = $@ || "cannot complete private adapter backup\n";
+
+if (defined $copy_error) {
+  unlink $backup
+    or warn "cannot remove incomplete adapter backup $backup: $!\n";
+  die $copy_error;
+}
+
+close $random
+  or die "cannot close secure random source: $!\n";
+print "$backup\n";
+PERL
+}
+
 backup_and_append() {
-  local id="$1" adapter_file backup_dir backup
+  local id="$1" adapter_file backup
   adapter_file="$(adapter_path "$id")"
-  backup_dir="$STATE_ROOT/backups"
-  mkdir -p -- "$backup_dir"
-  chmod 700 "$STATE_ROOT:h:h" "$STATE_ROOT:h" "$STATE_ROOT" "$backup_dir" 2>/dev/null || true
-  backup="$backup_dir/$id-$(date -u '+%Y%m%dT%H%M%SZ').md"
-  cp -p -- "$adapter_file" "$backup"
+  if ! backup="$(secure_backup "$adapter_file" "$id")"; then
+    print -u2 -- "$PROGRAM: refusing to merge $id without a secure backup"
+    return 1
+  fi
   print >>"$adapter_file"
   adapter_contents "$id" >>"$adapter_file"
-  chmod 600 "$adapter_file" "$backup"
+  chmod 600 "$adapter_file"
   print -- "MERGED  [$id adapter] $adapter_file (backup: $backup)"
 }
 
@@ -191,7 +360,11 @@ apply_adapter() {
     managed) print -- "KEEP    [$id adapter] $(adapter_path "$id")" ;;
     missing) create_adapter "$id" ;;
     user-owned)
-      (( MERGE_EXISTING )) && backup_and_append "$id" || print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      if (( MERGE_EXISTING )); then
+        backup_and_append "$id"
+      else
+        print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      fi
       ;;
   esac
 }
