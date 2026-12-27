@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 1 && ( $1 == headless || $1 == agent ) ]] || exit 2
+export PATH="$HOME/.local/bin:$PATH"
+[[ $(blood --version) == 'blood 0.0.20 '* ]]
+[[ $(thorn --version) == 'thorn 0.3.12' ]]
+[[ $(casket --version) == 'casket 0.1.0' ]]
+[[ $(node --version) == v24.22.3 ]]
+for tool in blood thorn casket node npm blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm; do command -v "$tool"; "$tool" --version; done
+[[ $(printf 'x\ny\n' | bgrep -n '^y$') == '2:y' ]]
+[[ $(printf '{"v":[2,3]}\n' | bjq -r '.v | add') == 5 ]]
+if [[ $1 == agent ]]; then
+  version=$(XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}" opencode --version)
+  printf '%s\n' "$version"
+  [[ "$version" == 'opencode v2.6.7' ]]
+  [[ -f "$HOME/AGENTS.md" && -f "$HOME/.agents/skills/anomaly-stack/SKILL.md" && -f "$HOME/.local/share/workstation/SYSTEM_MAP.md" ]]
+fi

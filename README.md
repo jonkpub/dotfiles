@@ -5,6 +5,10 @@ and one Omarchy Linux workstation. It establishes the shared floor that native
 agents and ordinary shells can rely on without trying to turn every AI product,
 cloud service, desktop preference, or private credential into dotfiles.
 
+## Development environment profiles
+
+See [the environment guide](environments/README.md) for separate desktop, headless VM and agent setup targets, including `.cursor/environment.json` for cloud agents. The workstation bootstrap below remains unchanged.
+
 ## Start on a fresh machine
 
 Run this from your normal account with Bash and curl. The command uses the
