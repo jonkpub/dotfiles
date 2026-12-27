@@ -1,9 +1,9 @@
 name: Headless environment profiles
 on:
   push:
-    paths: ['environments/**', '.cursor/environment.json', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
+    paths: ['environments/**', '.agent', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
   pull_request:
-    paths: ['environments/**', '.cursor/environment.json', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
+    paths: ['environments/**', '.agent', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,8 @@ jobs:
       - name: Check profile boundary and config
         run: |
           for f in environments/*.sh; do bash -n "$f"; done
-          python3 -m json.tool .cursor/environment.json >/dev/null
+          python3 -m json.tool .agent >/dev/null
+          python3 -m unittest discover -s environments -p 'test_*.py'
           bash environments/setup.sh headless
           bash environments/setup.sh agent
       - name: Install and verify clean home

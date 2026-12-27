@@ -20,8 +20,35 @@ bash environments/verify.sh agent
 
 Use `headless` in place of `agent` for only CLI tools. Use `desktop` for the existing interactive bootstrap. The new headless targets require glibc Linux x86-64, an apt-based system with root or noninteractive sudo, and outbound access to artifact and package repositories. Use `--skip-packages` when prerequisites are already present. The CLI target deliberately does not require nested namespaces to build tools; Casket execution itself still requires its runtime capabilities. ARM64 is not claimed: Thorn 0.3.12 has no pinned Linux ARM64 binary. Project-specific dependency versions (Rust, Python environments, Rune, etc.) remain the project's responsibility. No desktop or provider auth, key, service, shell-profile change, MCP auto-enrollment, or source-repository enrollment occurs. Existing regular files or foreign links are preserved. If the agent harness does not include `~/.local/bin` on PATH, export it in its terminal or project environment, not just in the install process.
 
-## Cloud agent config as code
+## One portable `.agent` contract
 
-In the environment setup picker, select `jonkpub/dotfiles` and enter `.cursor/environment.json` (default branch), then save. This config clones the public tools to a canonical `~/dotfiles` checkout independent of which project repository launches first, runs the agent target, and verifies the commands. It does not grant any additional repository/MCP permissions. Add project-specific install tasks and secrets separately as appropriate. A saved environment must actually select this repo/file; check the active Build succeeds. A failed Build can retain an earlier environment. See [Grok Build configuration](https://docs.grok.com/build/agents-window/cloud-agent/configuration-in-code).
+The root [`.agent`](../.agent) file is the source of truth for cloud-agent
+bootstrap. It contains the shared install command, not model settings, secrets,
+provider permissions, or instructions. `AGENTS.md` remains the shared context.
+The install command is identical for every harness. Do not assume each provider
+natively discovers this filename: the small projection command below prints the
+format it actually accepts and does not modify any provider settings.
+
+```bash
+python3 environments/agentctl.py install          # preview the contract
+python3 environments/agentctl.py install --apply  # execute deliberately
+python3 environments/agentctl.py render shell      # copy the setup command
+```
+
+| Harness | How to use the same contract |
+|---|---|
+| Grok Build / Cursor | Select `jonkpub/dotfiles` and enter `.agent` in the explicit config-as-code path picker. If the service rejects the custom filename, render `cursor` to a provider-owned config in the consuming project. No `.cursor` file is maintained in dotfiles. |
+| Antigravity | Run `python3 environments/agentctl.py render antigravity` and use the JSON as the project's `.agents/environment.json`, or paste the `shell` projection in Project Settings → Environment → Setup script. |
+| Codex / OpenAI | Paste `python3 environments/agentctl.py render codex` output, i.e. the printed shell command, into the environment's setup script. `AGENTS.md` is the context file; `.agent` is not auto-discovered. |
+| OpenCode | Run the `opencode` projection as a shell setup command before starting OpenCode in the project. It uses the same underlying `AGENTS.md`. |
+| Other CLI / CI | Run the `shell` projection, or explicitly invoke the local contract with `agentctl.py install --apply`. |
+
+If a consuming project's setup already exists, integrate the printed command
+rather than overwriting its existing fields or grants. For a cloud setup, use
+the platform's actual install field and confirm the active build succeeds. The
+script clones the public tool repository into a canonical `~/dotfiles` checkout,
+installs the agent profile, and verifies the tools. No credentials or service
+access is granted. `~/.local/bin` needs to be on the execution shell's PATH;
+install-time exports alone do not persist. See [Grok Build configuration](https://docs.grok.com/build/agents-window/cloud-agent/configuration-in-code), [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/), [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environment), and [OpenCode instructions](https://opencode.ai/docs/instructions/).
 
 Native binaries are built locally with verified pinned releases. Keep the checkout in place; links resolve to its cached tools. `dev-stack doctor --json` lists the installed tools; use the monitor's explicit enrollment command only for the project you want to watch. Run `workspace code` to launch OpenCode using the repo's CLI settings, and separately configure provider credentials. Direct `opencode` uses its normal configuration. Neither profile copies your personal machine map, secrets or private data.

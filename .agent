@@ -1,7 +1,4 @@
 {
-  "name": "anomaly-agent-linux",
-  "platform": "ubuntu",
   "install": "set -eu; if [ ! -e \"$HOME/dotfiles\" ]; then git clone --branch main https://github.com/jonkpub/dotfiles.git \"$HOME/dotfiles\"; fi; test ! -L \"$HOME/dotfiles\"; test \"$(git -C \"$HOME/dotfiles\" remote get-url origin)\" = https://github.com/jonkpub/dotfiles.git; bash \"$HOME/dotfiles/environments/cloud-install.sh\"",
-  "start": "export PATH=\"$HOME/.local/bin:$PATH\"; bash \"$HOME/dotfiles/environments/verify.sh\" agent",
   "terminals": []
 }

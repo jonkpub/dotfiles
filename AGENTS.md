@@ -19,6 +19,10 @@ machine state.
 Then read the nearest repository `AGENTS.md` or equivalent project guidance.
 Project instructions refine this context; they do not replace its safety rules.
 
+For portable development environment setup, read `~/dotfiles/.agent` and
+`~/dotfiles/environments/README.md`. The contract is not an instruction to
+install anything automatically; apply a specific target only when requested.
+
 ## Core rules
 
 - `~/dotfiles` is the source of truth for tracked shell, Git, terminal, and

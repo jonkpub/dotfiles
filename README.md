@@ -7,7 +7,7 @@ cloud service, desktop preference, or private credential into dotfiles.
 
 ## Development environment profiles
 
-See [the environment guide](environments/README.md) for separate desktop, headless VM and agent setup targets, including `.cursor/environment.json` for cloud agents. The workstation bootstrap below remains unchanged.
+See [the environment guide](environments/README.md) for separate desktop, headless VM and agent setup targets, with `.agent` as the provider-neutral cloud environment contract. The workstation bootstrap below remains unchanged.
 
 ## Start on a fresh machine
 
