@@ -35,13 +35,18 @@ jobs:
           test ! -e "$HOME/.zshrc"
           test ! -e "$HOME/.gitconfig"
           bash environments/verify.sh headless
-          bash environments/setup.sh agent --apply --skip-packages
+          bash environments/setup.sh agent --apply --skip-packages --provider codex
           bash environments/verify.sh agent
+          test -L "$HOME/.codex/AGENTS.md"
           test -L "$HOME/AGENTS.md"
           test -L "$HOME/.agents/skills/anomaly-stack"
           test ! -e "$HOME/.zshrc"
           test ! -e "$HOME/.gitconfig"
-          bash environments/setup.sh agent --apply --skip-packages
+          printf "%s\n" "user-owned provider guidance" > "$HOME/.codex/AGENTS.md.preserve"
+          rm "$HOME/.codex/AGENTS.md"
+          mv "$HOME/.codex/AGENTS.md.preserve" "$HOME/.codex/AGENTS.md"
+          bash environments/setup.sh agent --apply --skip-packages --provider codex
+          grep -Fxq "user-owned provider guidance" "$HOME/.codex/AGENTS.md"
           bash environments/verify.sh agent
           export PATH="$HOME/.local/bin:$PATH"
           dev-stack doctor --json

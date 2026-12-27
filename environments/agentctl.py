@@ -29,8 +29,12 @@ def main():
     r.add_argument('provider', choices=['cursor', 'antigravity', 'codex', 'opencode', 'shell'])
     i = sub.add_parser('install', help='preview the local trusted contract, or explicitly execute it')
     i.add_argument('--apply', action='store_true')
+    d = sub.add_parser('detect', help='inspect capabilities without changing anything')
+    d.add_argument('--provider', choices=['auto','unknown','cursor','antigravity','codex','opencode'], default='auto')
     args = p.parse_args()
     data = manifest()
+    if args.action == 'detect':
+        return subprocess.run(['python3', str(ROOT/'environments/provider.py'), 'guide', '--provider', args.provider], check=False).returncode
     if args.action == 'render':
         print(render(args.provider, data), end='')
     elif not args.apply:

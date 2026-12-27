@@ -22,6 +22,8 @@ Project instructions refine this context; they do not replace its safety rules.
 For portable development environment setup, read `~/dotfiles/.agent` and
 `~/dotfiles/environments/README.md`. The contract is not an instruction to
 install anything automatically; apply a specific target only when requested.
+Run `python3 ~/dotfiles/environments/agentctl.py detect` for capabilities and
+provider-specific setup guidance; explicitly select the provider only when known.
 
 ## Core rules
 

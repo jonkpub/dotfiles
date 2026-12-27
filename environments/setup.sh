@@ -4,35 +4,60 @@ set -Eeuo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 die(){ printf 'environment: %s\n' "$*" >&2; exit 1; }
-usage(){ printf '%s\n' 'Usage: bash environments/setup.sh desktop|headless|agent [--apply] [--skip-packages]' 'Default: preview only. headless installs the CLI stack; agent adds local context and OpenCode.'; }
+usage(){ printf '%s\n' 'Usage: bash environments/setup.sh desktop|headless|agent [--apply] [--skip-packages] [--provider auto|cursor|codex|opencode|antigravity]' 'Default: preview only. headless installs the CLI stack; agent adds local context and OpenCode.'; }
 [[ $# -ge 1 ]] || { usage; exit 2; }
 profile=$1; shift
 case "$profile" in desktop|headless|agent);; *) usage; exit 2;; esac
-apply=no; packages=yes
-for arg in "$@"; do case "$arg" in --apply) apply=yes;; --skip-packages) packages=no;; *) usage; exit 2;; esac; done
+apply=no; packages=auto; provider=${ANOMALY_AGENT_PROVIDER:-auto}
+while (( $# )); do case "$1" in --apply) apply=yes;; --skip-packages) packages=no;; --provider) shift; [[ $# -gt 0 ]] || die "missing provider"; provider=$1;; *) usage; exit 2;; esac; shift; done
+case "$provider" in auto|unknown|cursor|codex|opencode|antigravity);; *) die "unknown provider";; esac
 if [[ "$profile" == desktop ]]; then
-  [[ "$packages" == yes ]] || die 'desktop manages its own prerequisites'
+  [[ "$packages" == auto ]] || die 'desktop manages its own prerequisites'
   if [[ "$apply" == yes ]]; then exec bash "$root/bootstrap.sh" --local; fi
   exec bash "$root/bootstrap.sh" --preview
 fi
+# Read-only report before installing OpenCode (otherwise its presence skews detection).
+if command -v python3 >/dev/null; then
+  python3 "$root/environments/provider.py" guide --provider "$provider"
+fi
 [[ $(uname -s) == Linux ]] || die 'headless and agent currently support glibc Linux; use desktop on macOS'
+if command -v getconf >/dev/null; then getconf GNU_LIBC_VERSION >/dev/null 2>&1 || die "requires glibc; use a compatible provider image"; fi
 [[ $(uname -m) == x86_64 ]] || die 'headless stack currently verified/pinned for Linux x86_64 (Thorn has no ARM64 pin)'
 [[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && $(cd "$HOME" && pwd -P) == "$HOME" ]] || die 'HOME must be a canonical absolute directory'
 printf 'Profile: %s. CLI packages, pinned Blood/Thorn/Casket, Node 24, locked PsychoScript, 11 Blood tools, headless planner.\n' "$profile"
 [[ "$profile" == agent ]] && printf 'Add OpenCode, a local canonical context pointer and anomaly-stack skill.\n'
 printf 'No desktop UI, provider credentials, shell replacement, service startup, or upstream enrollment.\n'
 [[ "$apply" == yes ]] || exit 0
+# Reuse an already provisioned container. If tools are absent, install only
+# through an available authorized package manager or give the agent a handoff.
+if [[ "$packages" == auto ]]; then
+  packages=no
+  for command in git curl zsh shasum tar clang cc python3; do
+    if ! command -v "$command" >/dev/null; then packages=yes; break; fi
+  done
+fi
 if [[ "$profile" == agent && "$root" != "$HOME/dotfiles" ]]; then die 'agent context requires a canonical checkout at ~/dotfiles'; fi
 safe_dir(){ local p=$1; [[ ! -L "$p" && ( ! -e "$p" || -d "$p" ) ]] || die "unsafe directory: $p"; mkdir -p -- "$p"; }
 for p in "$root/.build" "$root/.build/runtime" "$root/.build/blood-bin" "$HOME/.local" "$HOME/.local/bin"; do safe_dir "$p"; done
 store="$root/.build/runtime"; dest="$HOME/.local/bin"
 if [[ "$packages" == yes ]]; then
-  command -v apt-get >/dev/null || die 'install dependencies manually and use --skip-packages on non-apt Linux'
-  elevate=(); if (( EUID != 0 )); then command -v sudo >/dev/null || die 'sudo is required for packages; use --skip-packages if already installed'; elevate=(sudo -n); fi
-  "${elevate[@]}" apt-get update
-  "${elevate[@]}" apt-get install -y --no-install-recommends git curl ca-certificates zsh perl tar gzip unzip build-essential clang lld pkg-config python3 ripgrep jq
+  elevate=()
+  if (( EUID != 0 )); then
+    command -v sudo >/dev/null && sudo -n true || die 'missing prerequisites; install via provider image/setup with authorized package permissions'
+    elevate=(sudo -n)
+  fi
+  if command -v apt-get >/dev/null; then
+    "${elevate[@]}" apt-get update
+    "${elevate[@]}" apt-get install -y --no-install-recommends git curl ca-certificates zsh perl tar gzip unzip build-essential clang lld pkg-config python3 ripgrep jq
+  elif command -v dnf >/dev/null; then
+    "${elevate[@]}" dnf install -y git curl ca-certificates zsh perl-Digest-SHA tar gzip unzip gcc clang lld make pkgconf-pkg-config python3 ripgrep jq
+  elif command -v pacman >/dev/null; then
+    "${elevate[@]}" pacman -S --needed --noconfirm git curl ca-certificates zsh perl tar gzip unzip base-devel clang lld pkgconf python ripgrep jq
+  else
+    die 'missing prerequisites; install them in the provider image, then retry --skip-packages'
+  fi
 fi
-for command in git curl zsh shasum tar clang cc; do command -v "$command" >/dev/null || die "missing prerequisite: $command"; done
+for command in git curl zsh shasum tar clang cc python3; do command -v "$command" >/dev/null || die "missing prerequisite: $command"; done
 work=$(mktemp -d "$store/.headless.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
 fetch(){ local url=$1 sha=$2; curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$work/archive"; (cd "$work" && printf '%s  archive\n' "$sha" | shasum -a 256 -c -); }
 install_archive(){ local name=$1 url=$2 hash=$3 strip=$4; [[ ! -L "$store/$name" ]] || die "redirected runtime: $name"; if [[ ! -d "$store/$name" ]]; then fetch "$url" "$hash"; mkdir -- "$work/$name"; tar -xzf "$work/archive" --strip-components="$strip" -C "$work/$name"; mv -T -- "$work/$name" "$store/$name"; fi; }
@@ -66,10 +91,11 @@ if [[ "$profile" == agent ]]; then
   safe_dir "$HOME/.agents"; safe_dir "$HOME/.agents/skills"
   link "$root/skills/anomaly-stack" "$HOME/.agents/skills/anomaly-stack"
   link "$root/AGENTS.md" "$HOME/AGENTS.md"
-  [[ -L "$HOME/AGENTS.md" && $(readlink "$HOME/AGENTS.md") == "$root/AGENTS.md" ]] || die 'existing agent context preserved; review and merge manually'
-  [[ -L "$HOME/.agents/skills/anomaly-stack" && $(readlink "$HOME/.agents/skills/anomaly-stack") == "$root/skills/anomaly-stack" ]] || die 'existing anomaly-stack skill preserved; review manually'
+  [[ -L "$HOME/AGENTS.md" && $(readlink "$HOME/AGENTS.md") == "$root/AGENTS.md" ]] || printf 'Existing AGENTS.md preserved; agent must read ~/dotfiles/AGENTS.md explicitly until merged.\n'
+  [[ -L "$HOME/.agents/skills/anomaly-stack" && $(readlink "$HOME/.agents/skills/anomaly-stack") == "$root/skills/anomaly-stack" ]] || printf 'Existing skill preserved; compare with ~/dotfiles/skills/anomaly-stack/SKILL.md.\n'
   # Generated from this environment only. The existing generator refuses unowned maps.
-  bin/refresh-system-map --apply
+  if ! bin/refresh-system-map --apply; then printf 'System map preserved or unavailable; agent must review it manually.\n'; fi
+  python3 "$root/environments/provider.py" bridge --provider "$provider" || printf 'Provider bridge unavailable; follow the printed manual guidance.\n'
   XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}" opencode --version
 fi
 bash "$root/environments/verify.sh" "$profile"

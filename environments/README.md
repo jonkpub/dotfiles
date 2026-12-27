@@ -18,7 +18,33 @@ export PATH="$HOME/.local/bin:$PATH"
 bash environments/verify.sh agent
 ```
 
-Use `headless` in place of `agent` for only CLI tools. Use `desktop` for the existing interactive bootstrap. The new headless targets require glibc Linux x86-64, an apt-based system with root or noninteractive sudo, and outbound access to artifact and package repositories. Use `--skip-packages` when prerequisites are already present. The CLI target deliberately does not require nested namespaces to build tools; Casket execution itself still requires its runtime capabilities. ARM64 is not claimed: Thorn 0.3.12 has no pinned Linux ARM64 binary. Project-specific dependency versions (Rust, Python environments, Rune, etc.) remain the project's responsibility. No desktop or provider auth, key, service, shell-profile change, MCP auto-enrollment, or source-repository enrollment occurs. Existing regular files or foreign links are preserved. If the agent harness does not include `~/.local/bin` on PATH, export it in its terminal or project environment, not just in the install process.
+Use `headless` in place of `agent` for only CLI tools. Use `desktop` for the existing interactive bootstrap. The new headless targets require glibc Linux x86-64, a provisioned compiler environment, or an apt-based system with root or noninteractive sudo (dnf/pacman package paths are supported but not yet CI-verified), and outbound access to artifact and package repositories. Use `--skip-packages` when prerequisites are already present. The CLI target deliberately does not require nested namespaces to build tools; Casket execution itself still requires its runtime capabilities. ARM64 is not claimed: Thorn 0.3.12 has no pinned Linux ARM64 binary. Project-specific dependency versions (Rust, Python environments, Rune, etc.) remain the project's responsibility. No desktop or provider auth, key, service, shell-profile change, MCP auto-enrollment, or source-repository enrollment occurs. Existing regular files or foreign links are preserved. If the agent harness does not include `~/.local/bin` on PATH, export it in its terminal or project environment, not just in the install process.
+
+## Adaptive provider setup
+
+The agent target inspects the OS, architecture, glibc, package manager,
+noninteractive package permissions, compiler prerequisites and installed agent
+CLIs before installation. If the minimum build tools already exist it skips
+system packages; otherwise it uses apt, dnf or pacman when available and
+authorized. Unsupported hosts receive instructions, not incompatible downloads.
+Installation still verifies the pinned tool versions and full tool suite.
+
+```bash
+python3 environments/agentctl.py detect
+bash environments/setup.sh agent --apply --provider codex
+# Or set ANOMALY_AGENT_PROVIDER=antigravity in the cloud setup environment.
+```
+
+A detected CLI is only a hint. An installed OpenCode binary does not prove
+the current harness is OpenCode. Ambiguous or unconfirmed detection prints
+the available provider guides, never writes provider-specific files.
+With an explicit provider choice, setup can create a missing context bridge
+for Codex, OpenCode or Antigravity; existing files and redirected directories
+remain untouched. Cursor and unknown providers receive instructions for
+their native setup. A conflict must be resolved by the agent without replacing
+existing policy or credentials. Project-level environment files are not
+automatically created. Confirm actual context loading and tool availability
+in a fresh provider session; setup cannot prove that from a local executable.
 
 ## One portable `.agent` contract
 
