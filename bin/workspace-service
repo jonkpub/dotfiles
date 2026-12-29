@@ -1,0 +1,80 @@
+#!/bin/zsh
+# The API stays resident. The existing daily timer invokes the same binary in one-shot mode.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root="${0:A:h:h}"
+mode="${1:---check}"
+label=org.jonkpub.workspace
+state="$HOME/.local/share/workstation/service"
+search="$root/.build/blood-bin:$root/.build/runtime/blood:$root/.build/runtime/thorn:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+for value in "$HOME" "$root"; do
+  [[ "$value" =~ '^/[-a-zA-Z0-9_./ ]+$' ]] || { print -u2 'Unsupported service path'; exit 1; }
+done
+[[ $# -le 1 && "$mode" == (--check|--apply|--remove|--status|--run) ]] || exit 2
+if [[ "$mode" == --status ]]; then exec "$root/bin/workspace-query" summary; fi
+if [[ "$mode" == --run ]]; then
+  export PATH="$search"
+  exec "$root/.build/workstation" serve "$root" "$state/key"
+fi
+os="$(uname -s)"
+case "$os" in
+  Darwin)
+    file="$HOME/Library/LaunchAgents/$label.plist"
+    body="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>$root/bin/workspace-service</string><string>--run</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>$search</string></dict>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>15</integer>
+</dict></plist>" ;;
+  Linux)
+    file="$HOME/.config/systemd/user/$label.service"
+    body="[Unit]
+Description=Dotfiles Blood service
+[Service]
+Type=simple
+Environment=\"PATH=$search\"
+ExecStart=\"$root/bin/workspace-service\" --run
+Restart=on-failure
+RestartSec=10
+UMask=0077
+[Install]
+WantedBy=default.target" ;;
+  *) exit 2 ;;
+esac
+if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) || "${file:h:A}" != "${file:h}" ]]; then
+  print -u2 "Unsafe service destination: $file"; exit 1
+fi
+if [[ -f "$file" && "$(<"$file")" != "$body" ]]; then print -u2 "Keeping modified service: $file"; exit 1; fi
+if [[ "$mode" == --check ]]; then print -r -- "$file"; print -r -- "$body"; exit 0; fi
+if [[ "$mode" == --remove ]]; then
+  [[ -f "$file" ]] || exit 0
+  if [[ "$os" == Darwin ]]; then
+    if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then launchctl bootout "gui/$UID/$label"; fi
+  else
+    systemctl --user disable --now "$label.service"
+  fi
+  rm -- "$file"
+  if [[ "$os" == Linux ]]; then systemctl --user daemon-reload; fi
+  exit 0
+fi
+[[ -x "$root/.build/workstation" ]] || { print -u2 'Build the Blood core first.'; exit 1; }
+"$root/bin/workspace-pair"
+mkdir -p "${file:h}"
+setopt noclobber
+if [[ ! -e "$file" ]]; then print -r -- "$body" > "$file"; fi
+if [[ "$os" == Darwin ]]; then
+  plutil -lint "$file"
+  if launchctl print "gui/$UID/$label" >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$UID/$label"
+  else
+    launchctl bootstrap "gui/$UID" "$file"
+  fi
+else
+  systemctl --user daemon-reload
+  systemctl --user enable "$label.service"
+  systemctl --user restart "$label.service"
+fi
+"$root/bin/workspace-query" summary --wait

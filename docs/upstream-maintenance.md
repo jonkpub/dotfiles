@@ -3,9 +3,8 @@
 **Implementation update.** Start with the [current operator guide](dev-stack.md).
 The original planning checklist below records proposed milestones. Its task
 numbers and examples are historical. The shipped monitor uses Blood for
-reference indexing and matching, a Node host with SQLite, and a Blood UI
-dashboard. Thorn and Casket build the binaries. The dashboard replaces the
-proposed Rune viewer. Official skill Markdown is staged for explicit approval.
+Git, SQLite, reference indexing and matching. Switchblade presents the dashboard.
+Thorn and Casket build the binaries. Official skill Markdown is staged for explicit approval.
 A separate Python reference engine, dependency pin analysis, Tree-sitter
 parsing and semantic ranking remain future work.
 

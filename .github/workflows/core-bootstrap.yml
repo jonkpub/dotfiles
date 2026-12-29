@@ -10,15 +10,12 @@ on:
       - 'AGENTS.md'
       - 'bin/**'
       - 'core/**'
+      - 'native/**'
       - 'build/**'
-      - 'dashboard/**'
-      - 'lib/**'
-      - 'dashboard.js'
       - 'bootstrap.sh'
       - 'tools.js'
       - 'project.js'
       - 'thorn.lock'
-      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
       - 'config/desktop/**'
@@ -33,15 +30,12 @@ on:
       - 'AGENTS.md'
       - 'bin/**'
       - 'core/**'
+      - 'native/**'
       - 'build/**'
-      - 'dashboard/**'
-      - 'lib/**'
-      - 'dashboard.js'
       - 'bootstrap.sh'
       - 'tools.js'
       - 'project.js'
       - 'thorn.lock'
-      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
       - 'config/desktop/**'
@@ -70,21 +64,34 @@ jobs:
           persist-credentials: false
 
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang
+        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang lld sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation
       - name: Build and test Blood planner
         run: bin/build-core --fetch
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
+      - name: Build the Switchblade plugin and test the local service
+        run: |
+          bin/build-switchblade
+          export HOME="$(mktemp -d)"
+          bin/workspace-pair
+          bin/workspace-service --run &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          bin/workspace-query summary --wait
+          bin/workspace-query config | grep -q "zsh"
+          for page in files screenshots processes startup maintenance workspaces power dictation; do
+            printf 'X-Workspace-Key: %s\n' "$(cat "$HOME/.local/share/workstation/service/key")" |
+              curl -q --noproxy '*' -fsS --header @- "http://127.0.0.1:47651/v1/$page" |
+              awk -F '\t' 'NR == 1 && NF != 2 {exit 1} NR > 1 && NF != 6 {exit 1} END {if (NR < 2) exit 1}'
+          done
+          kill -0 "$pid"
       - name: Audit workstation policy
-        run: npm ci --ignore-scripts && npm test
+        run: bin/dev-stack doctor --json
 
       - name: Validate and test the portable core
         run: |
           export TMPDIR="${TMPDIR:-/tmp}"
           for script in bin/* tests/*.zsh; do
-            if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
+            zsh -n "$script"
           done
           bash -n bootstrap.sh
           bash -n profiles/common/bash/workflow.bash

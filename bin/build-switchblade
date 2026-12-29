@@ -1,0 +1,85 @@
+#!/bin/zsh
+# Build a portable template once. Pair the local copy once at install time.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+cd "${0:A:h:h}"
+mkdir -p .build
+stage="$(mktemp -d "$PWD/.build/switchblade.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+if ! command -v wasm-ld >/dev/null; then
+  for linker in "$PWD"/.build/runtime/rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld(N); do
+    export PATH="${linker:h}:$PATH"
+    break
+  done
+fi
+command -v wasm-ld >/dev/null || { print -u2 'Switchblade needs wasm-ld (LLVM LLD) to build.'; exit 1; }
+source bin/switchblade-release.zsh
+mode="${1:---plugin}"
+[[ $# -le 1 && "$mode" == (--plugin|--linux-arm64) ]] || exit 2
+if [[ "$mode" == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64) ]]; then
+  print -u2 'Build the Linux ARM64 launcher inside ARM64 Linux.'
+  exit 1
+fi
+tag="$(switchblade_latest "$stage/release.json")"
+print "Building Switchblade $tag ($mode)"
+url=https://github.com/anomalyco/switchblade.git
+sdk="$stage/sdk"
+git clone -q --depth 1 --branch "$tag" "${SWITCHBLADE_SDK:-$url}" "$sdk"
+revision="$(git -C "$sdk" rev-parse HEAD)"
+expected="$(git ls-remote --exit-code "$url" "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }')"
+[[ "$revision" == "$expected" ]] || { print -u2 'Switchblade release revision mismatch.'; exit 1; }
+unset SWITCHBLADE_BLOOD BLOOD_STD_STORE
+bash "$sdk/scripts/install-toolchain.sh"
+if [[ "$mode" == --linux-arm64 ]]; then
+  # Follow the SDK's graphics ABI. Stop if the upstream workflow changes.
+  gpu="$(perl -ne 'if (m{gfx-rs/wgpu-native/releases/download/(v[0-9.]+)/wgpu-linux-x86_64-release[.]zip}) {print $1; exit}' "$sdk/.github/workflows/release.yml")"
+  [[ -n "$gpu" ]] || { print -u2 'Check the upstream Linux wgpu dependency.'; exit 1; }
+  switchblade_metadata gfx-rs/wgpu-native "tags/$gpu" > "$stage/gpu.json"
+  switchblade_download gfx-rs/wgpu-native "$gpu" wgpu-linux-aarch64-release.zip "$stage/gpu.json" "$stage/wgpu.zip"
+  unzip -qo "$stage/wgpu.zip" -d "$stage/wgpu"
+  # Keep the simulated manifests, signed payloads and expected target in sync.
+  sed -i 's/linux-x64/linux-arm64/g' "$sdk/scripts/write-build-info.sh" "$sdk/src/updater/updater_tests.blood"
+  # The clipboard failure tests require an unavailable desktop clipboard.
+  unset WAYLAND_DISPLAY DISPLAY
+  if [[ "${SWITCHBLADE_RUN_TESTS:-}" == (1|batch) || "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ]]; then
+    # Liberation Sans gives W identical advances at both weights. The SDK
+    # uses W to test that switching to bold changes the measured width.
+    export FONTCONFIG_FILE="$stage/test-fonts.conf"
+    cat > "$FONTCONFIG_FILE" <<'XML'
+<fontconfig>
+  <include>/etc/fonts/fonts.conf</include>
+  <match target="pattern">
+    <test name="family"><string>Inter</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Noto Sans</string></edit>
+  </match>
+</fontconfig>
+XML
+  fi
+  WGPU_NATIVE_PREFIX="$stage/wgpu" SWITCHBLADE_VERSION="${tag#v}" SWITCHBLADE_BUILD_CHANNEL=local bash "$sdk/scripts/build-linux.sh" --release
+  grep -q 'SWITCHBLADE_LINUX_TARGET.*"linux-arm64"' "$sdk/src/build_info.blood"
+  if [[ "${SWITCHBLADE_RUN_TESTS:-}" == batch ]]; then
+    # Same test inputs as the upstream Linux build, sized for the live VM.
+    (cd "$sdk" && bash -eu <<'BASH'
+ROOT=$PWD
+source scripts/toolchain.sh
+ensure_std_store
+mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
+tests+=(libs/ui{,_*}/*_tests.blood)
+for ((i=0; i<${#tests[@]}; i+=32)); do
+  "$BLOOD" --db .blood/store test "${tests[@]:i:32}"
+  rm -rf .blood/store/k2-tests
+done
+BASH
+    )
+  fi
+fi
+mkdir "$stage/guest"
+cp integrations/switchblade/*.blood "$stage/guest/"
+printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
+bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
+mv "$stage/guest/plugin.wasm" .build/switchblade-template.wasm
+if [[ "$mode" == --linux-arm64 ]]; then
+  mv "$sdk/.build/switchblade" .build/switchblade-linux-arm64
+  print "Built .build/switchblade-linux-arm64 from $tag ($revision)"
+fi

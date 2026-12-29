@@ -1,0 +1,269 @@
+#!/bin/zsh
+# OS bridges for detached desktop launches and scoped sleep inhibition.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+zmodload zsh/datetime
+state=$HOME/.local/share/workstation/service
+case $1 in
+  copy)
+    if [[ $OSTYPE == darwin* ]]; then print -rn -- "$2" | /usr/bin/pbcopy
+    elif [[ -n ${WAYLAND_DISPLAY:-} ]] && (( $+commands[wl-copy] )); then print -rn -- "$2" | wl-copy
+    else print -rn -- "$2" | xclip -selection clipboard; fi
+    exit ;;
+  open)
+    [[ -f $2 && ${2:A} == $2 ]] || exit 1
+    if [[ $OSTYPE == darwin* ]]; then
+      exec /usr/bin/open -t "$2"
+    fi
+    command -v xdg-open >/dev/null
+    xdg-open "$2" </dev/null >/dev/null 2>&1 &!
+    exit ;;
+  until)
+    [[ $2 =~ '^[0-2][0-9][0-5][0-9]$' ]] || exit 2
+    clock="${2[1,2]}:${2[3,4]}:00"
+    if [[ $OSTYPE == darwin* ]]; then
+      stamp=$(date -j -f %T "$clock" +%s)
+      if (( stamp <= EPOCHSECONDS )); then stamp=$(date -j -v+1d -f %T "$clock" +%s); fi
+    else
+      stamp=$(date -d "$clock" +%s)
+      if (( stamp <= EPOCHSECONDS )); then stamp=$(date -d "tomorrow $clock" +%s); fi
+    fi
+    print "$stamp"; exit ;;
+  cpu)
+    # Linux guest time is already counted in user and nice.
+    read -r name usr nice kernel idle io irq soft steal rest < /proc/stat
+    busy=$((usr + nice + kernel + irq + soft + steal))
+    print "$((busy + idle + io)) $busy"; exit ;;
+  focus)
+    [[ -n $2 ]] || exit 2
+    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && (( $+commands[hyprctl] && $+commands[jq] )); then
+      hyprctl activewindow -j | jq -e --arg app "$2" '.class == $app' >/dev/null
+    elif [[ -n ${SWAYSOCK:-} ]] && (( $+commands[swaymsg] && $+commands[jq] )); then
+      swaymsg -t get_tree | jq -e --arg app "$2" 'any(.. | objects; .focused == true and (.app_id // .window_properties.class) == $app)' >/dev/null
+    elif [[ -n ${NIRI_SOCKET:-} ]] && (( $+commands[niri] && $+commands[jq] )); then
+      niri msg --json focused-window | jq -e --arg app "$2" '.app_id == $app' >/dev/null
+    elif [[ -z ${WAYLAND_DISPLAY:-} && -n ${DISPLAY:-} ]] && (( $+commands[xprop] )); then
+      active=$(xprop -root _NET_ACTIVE_WINDOW) || exit 1
+      window=${active##* }
+      [[ $window =~ '^0x[0-9a-fA-F]+$' && $window != 0x0 ]] || exit 1
+      class=$(xprop -id "$window" WM_CLASS) || exit 1
+      [[ $class == 'WM_CLASS(STRING) = '* && ${class##*, } == "\"$2\"" ]]
+    else exit 1; fi
+    exit ;;
+  interface)
+    [[ $2 =~ '^[a-zA-Z0-9_.-]{1,15}$' && $2 != (.|..) ]] || exit 2
+    [[ -r /sys/class/net/$2/operstate ]] || exit 1
+    # Virtual tunnel devices often have "unknown" operstate but valid IPs.
+    [[ $(<"/sys/class/net/$2/operstate") == (up|unknown) ]] || exit 1
+    ip -o address show up dev "$2" | awk '$3 == "inet" || $3 == "inet6" {found=1} END {exit !found}'
+    exit ;;
+  idle)
+    if [[ -n ${WAYLAND_DISPLAY:-} ]] && (( $+commands[gdbus] )); then
+      value=$(gdbus call --session --timeout 2 --dest org.gnome.Mutter.IdleMonitor \
+        --object-path /org/gnome/Mutter/IdleMonitor/Core --method org.gnome.Mutter.IdleMonitor.GetIdletime) || exit 1
+      [[ $value =~ '^\(uint64 ([0-9]+),\)$' ]] || exit 1
+      ms=$match[1]
+    elif [[ -n ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]] && (( $+commands[xprintidle] )); then
+      ms=$(xprintidle) || exit 1
+    else exit 1; fi
+    [[ $ms == <-> ]] || exit 1
+    print "$((ms / 1000))"; exit ;;
+  external)
+    for display in /sys/class/drm/card*-*/status(N); do
+      [[ $display == *-eDP-* || $display == *-LVDS-* || $display == *-DSI-* ]] && continue
+      if [[ $(<"$display") == connected && -r ${display:h}/enabled && $(<"${display:h}/enabled") == enabled ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  usb)
+    for item in /sys/bus/usb/devices/*/product(N); do
+      if [[ -r $item && $(<"$item") == "$2" ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  volume)
+    [[ -n $2 && $2 != */* && $2 != (.|..) ]] || exit 2
+    for volume in "/run/media/$USER/$2" "/media/$USER/$2" "/media/$2" "/mnt/$2"; do
+      if mountpoint -q -- "$volume"; then exit 0; fi
+    done
+    exit 1 ;;
+  audio)
+    command -v pactl >/dev/null || exit 1
+    LC_ALL=C pactl list short sinks | awk '$NF == "RUNNING" { found = 1 } END { exit !found }'
+    exit ;;
+  battery)
+    if [[ $OSTYPE == darwin* ]]; then
+      /usr/bin/pmset -g batt | awk -F'[%]' '/[0-9]%/ {sub(/^.*[[:space:]]/, "", $1); print $1; exit}'
+    else
+      for source in /sys/class/power_supply/BAT*(N); do
+        if [[ -r $source/capacity ]]; then cat "$source/capacity"; exit 0; fi
+      done
+      exit 1
+    fi
+    exit ;;
+  ac)
+    if [[ $OSTYPE == darwin* ]]; then
+      /usr/bin/pmset -g batt | grep -F 'AC Power' >/dev/null
+    else
+      for source in /sys/class/power_supply/*(N); do
+        if [[ -r $source/online && $(<"$source/online") == 1 ]]; then exit 0; fi
+      done
+      exit 1
+    fi
+    exit ;;
+  rpc|owner|stop|list|remaining) ;;
+  *) exit 2 ;;
+esac
+zmodload zsh/system
+dir=$state/power
+[[ ${dir:A} == $dir && ! -L $dir ]] || exit 1
+if [[ ! -d $dir && $1 == (list|stop|remaining) ]]; then
+  case $1 in list) print '[]';; remaining) print 0;; esac
+  exit 0
+fi
+mkdir -p "$dir"
+[[ -O $dir && ${dir:A} == $dir ]] || exit 1
+for f in lock request owner ready reply sessions remaining signal; do
+  [[ ! -L $dir/$f ]] || exit 1
+done
+touch "$dir/lock" "$dir/owner"
+owner_alive() {
+  local probe
+  if zsystem flock -t 0 -f probe "$dir/owner" 2>/dev/null; then
+    zsystem flock -u "$probe"
+    return 1
+  fi
+  [[ -f $dir/ready ]]
+}
+if [[ $1 == (list|remaining) ]]; then
+  if owner_alive && [[ -f $dir/sessions ]]; then
+    if [[ $1 == list ]]; then cat "$dir/sessions"
+    else cat "$dir/remaining"; fi
+  elif [[ $1 == list ]]; then print '[]'
+  else print 0; fi
+  exit 0
+fi
+if [[ $1 != owner ]]; then
+  zsystem flock -t 4 -f lock "$dir/lock"
+  if [[ $1 == stop ]]; then action=stop
+  else action=$3; fi
+  [[ $action =~ '^[a-z0-9-]+$' && ${#action} -le 256 ]] || exit 1
+  if ! owner_alive; then
+    if [[ $action == stop ]]; then exit 0; fi
+    [[ $action == (awake|display)-* && -x $2 ]] || exit 1
+    rm -f "$dir/ready" "$dir/request" "$dir/reply"
+    "$0" owner "$2" </dev/null >/dev/null 2>&1 &!
+    for _ in {1..40}; do
+      if owner_alive; then break; fi
+      sleep 0.05
+    done
+    owner_alive || exit 1
+  fi
+  rm -f "$dir/reply"
+  print -r -- "$action" > "$dir/request.tmp.$$"
+  mv "$dir/request.tmp.$$" "$dir/request"
+  # Read/write open also succeeds if an owner exits during a deadline race.
+  [[ -p $dir/signal ]] || exit 1
+  exec 8<>"$dir/signal"
+  print -u8 'x'
+  for _ in {1..100}; do
+    if [[ -s $dir/reply ]]; then
+      [[ $(<"$dir/reply") == ok ]] || exit 1
+      exit 0
+    fi
+    sleep 0.05
+  done
+  exit 1
+fi
+
+# One short-lived owner per active collection. On a fresh start discard
+# stale requests instead of reviving manual assertions after a crash.
+zsystem flock -t 0 -f guard "$dir/owner"
+ws=$2
+root=${0:A:h:h}
+rm -f "$dir/sessions" "$dir/signal" "$dir/remaining"
+mkfifo "$dir/signal"
+exec 8<>"$dir/signal"
+child=''
+scope=off
+release_power() {
+  if [[ -n $child ]]; then
+    exec 9>&-
+    wait "$child" 2>/dev/null || true
+    child=''
+  fi
+}
+shutdown_power() {
+  rm -f "$dir/ready"
+  release_power
+  rm -f "$dir/signal" "$dir/sessions" "$dir/remaining"
+}
+trap shutdown_power EXIT
+trap 'exit 1' HUP TERM INT
+touch "$dir/ready"
+delay=6
+count=0
+while true; do
+  # A killed assertion helper cannot hold a session. Check the child without
+  # spawning a command or rerunning sensors while a long session is active.
+  while true; do
+    timeout=$delay
+    if [[ -n $child ]] && (( timeout > 5 )); then timeout=5; fi
+    if sysread -i 8 -t "$timeout" signal; then break; fi
+    if [[ -n $child ]] && ! kill -0 "$child" 2>/dev/null; then exit 1; fi
+    (( delay > timeout )) || break
+    (( delay -= timeout ))
+  done
+  if [[ -n $child ]] && ! kill -0 "$child" 2>/dev/null; then
+    if [[ -f $dir/request ]]; then print failed > "$dir/reply"; fi
+    exit 1
+  fi
+  action=tick
+  if [[ -f $dir/request ]]; then
+    action=$(<"$dir/request")
+    unlink "$dir/request"
+  fi
+  if ! result=$("$ws" power-state "$root" "$action"); then
+    if [[ $action == tick ]]; then exit 1; fi
+    print failed > "$dir/reply"
+    if (( ! count )); then exit 1; fi
+    action=tick
+    result=$("$ws" power-state "$root" tick)
+  fi
+  read -r desired delay count <<<"$result"
+  [[ $desired == (off|awake|display) && $delay == <-> && $count == <-> ]] || exit 1
+  if [[ $desired != $scope ]]; then
+    if [[ $desired == off ]]; then release_power
+    else
+      # Feed one write end to this owner only. EOF revokes the inhibitor
+      # even after SIGKILL. Acquire the next mode before releasing the old one.
+      rm -f "$dir/lease"
+      mkfifo "$dir/lease"
+      if [[ $OSTYPE == darwin* ]]; then
+        if [[ -x ${ws:h}/workspace-assertion ]]; then
+          "${ws:h}/workspace-assertion" "$desired" 9>&- < "$dir/lease" &
+        else
+          flags=-i
+          if [[ $desired == display ]]; then flags=-di; fi
+          /usr/bin/caffeinate "$flags" /bin/cat 9>&- < "$dir/lease" &
+        fi
+      else
+        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Workstation sessions' /bin/cat 9>&- < "$dir/lease" &
+      fi
+      next=$!
+      exec 7>"$dir/lease"
+      unlink "$dir/lease"
+      sleep 0.2
+      if ! kill -0 "$next" 2>/dev/null; then print failed > "$dir/reply"; exit 1; fi
+      release_power
+      exec 9>&7
+      exec 7>&-
+      child=$next
+    fi
+    scope=$desired
+  fi
+  if [[ $scope == off ]]; then print 0 > "$dir/remaining"
+  else print "$delay" > "$dir/remaining"; fi
+  if (( ! count )); then rm -f "$dir/ready"; fi
+  if [[ $action != tick ]]; then print ok > "$dir/reply"; fi
+  if (( ! count )); then exit 0; fi
+done

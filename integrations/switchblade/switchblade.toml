@@ -1,0 +1,102 @@
+schema = 2
+abi = 1
+slug = "dotfiles"
+title = "Dotfiles"
+version = "0.4.0"
+icon = "terminal"
+tint = "teal"
+wasm = "plugin.wasm"
+
+[capabilities]
+sensitive = true
+http = ["http://127.0.0.1:47651"]
+notify = true
+
+[[commands]]
+name = "status"
+title = "Dotfiles Status"
+mode = "view"
+keywords = ["workspace", "updates", "toolchain", "configs", "integrations"]
+
+[[widgets]]
+name = "summary"
+title = "Dotfiles"
+refresh_s = 60
+
+[[commands]]
+name = "review"
+title = "Dotfiles Review"
+mode = "view"
+
+[[commands]]
+name = "projects"
+title = "Dotfiles Projects"
+mode = "view"
+
+[[commands]]
+name = "upstreams"
+title = "Dotfiles Upstreams"
+mode = "view"
+
+[[commands]]
+name = "config"
+title = "Dotfiles Config"
+mode = "view"
+
+[[commands]]
+name = "integrations"
+title = "Dotfiles Integrations"
+mode = "view"
+
+[[commands]]
+name = "toolchain"
+title = "Dotfiles Toolchain"
+mode = "view"
+
+[[commands]]
+name = "files"
+title = "Dotfiles Files"
+mode = "view"
+keywords = ["browse", "search", "screenshots", "rename", "folders", "preview"]
+
+[[commands]]
+name = "processes"
+title = "Dotfiles Processes"
+mode = "view"
+keywords = ["cpu and memory"]
+
+[[commands]]
+name = "workspaces"
+title = "Dotfiles Workspaces"
+mode = "view"
+keywords = ["switch desktop and focus windows"]
+
+[[commands]]
+name = "power"
+title = "Dotfiles Power"
+mode = "view"
+keywords = ["awake", "display", "sleep", "timer", "power"]
+
+[[commands]]
+name = "maintenance"
+title = "Dotfiles Maintenance"
+mode = "view"
+keywords = ["cache usage and scheduled sync"]
+
+[[commands]]
+name = "startup"
+title = "Dotfiles Startup"
+mode = "view"
+keywords = ["services and startup items"]
+
+[[commands]]
+name = "dictation"
+title = "Dotfiles Dictation"
+mode = "view"
+keywords = ["hex voice controls"]
+
+[[commands]]
+name = "screenshots"
+title = "Dotfiles Screenshots"
+mode = "view"
+keywords = ["capture", "screenshot", "indexed images"]

@@ -1,0 +1,17 @@
+#!/bin/zsh
+# Use staged outputs so a rebuild never truncates an active helper.
+emulate -LR zsh
+setopt errexit nounset pipefail
+cd "${0:A:h:h}"
+[[ ! -L .build ]] || exit 1
+mkdir -p .build
+stage=$(mktemp -d .build/adapters.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+"${CC:-cc}" -O2 -Wall -Wextra native/workspace-file-io.c -o "$stage/workspace-file-io"
+if [[ $OSTYPE == darwin* ]]; then
+  "${CC:-cc}" -O2 -Wall -Wextra -x objective-c native/workspace-assertion.c -o "$stage/workspace-assertion" \
+    -framework IOKit -framework CoreFoundation -framework CoreGraphics -framework CoreAudio -framework AppKit
+fi
+bin/build-search-watch
+bin/build-search-extract
+for helper in "$stage"/*; do mv "$helper" ".build/${helper:t}"; done

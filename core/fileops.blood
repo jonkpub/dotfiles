@@ -1,0 +1,198 @@
+namespace workstation
+
+fn file_state(write: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = home_dir()
+    if !dir.starts_with("/") || dir == "/" { fail problem("Missing home") }
+    for name in [".local","share","workstation","file-ops"] {
+        dir.push("/$name")
+        if write { real_dir(dir)? }
+        if !directory(dir) {
+            if !write && !exists(dir) { return "" }
+            fail problem("Invalid journal")
+        }
+    }
+    if (std.sys.Fs.lstat(dir)?.mode & 63) != 0 { fail problem("Expected private journal") }
+    dir
+}
+fn file_note(path: str) -> str needs { std.sys.Fs } {
+    if !regular(path) { return "" }
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) {
+        if st.len <= 1100 { return (try read_file(path)).ok() ?? "" }
+    }
+    ""
+}
+fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let journal = file_state(false)?
+    if journal.is_empty() { return }
+    for e in std.sys.Fs.list(journal)? {
+        if e.name.starts_with("pin-") {
+            let path = file_note("$journal/${e.name}")
+            if (try browse_path(root,path)).is_ok() { row(mut out,"browse-0-${wire(path)}",path,"Favorite","","","go") }
+        }
+        if e.name.ends_with(".log") && e.name.len() == 36 {
+            let data = file_note("$journal/${e.name}").split("\n")
+            if data.len() < 3 || !visible_path(data[0]) { continue }
+            let mode = if data[1].is_empty() { "Restore from workspace Trash" } else { "Undo move from ${data[1]}" }
+            row(mut out,"fileundo-${e.name[0..32]}",mode,data[0],"Recover","Existing files are never replaced","control")
+        }
+    }
+}
+// Bind a pending confirmation to the file currently shown. Includes change
+// time so an in-place edit is detected as well as a replaced inode.
+fn file_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    file_version(std.sys.Fs.lstat(path)?)
+}
+fn file_version(st: std.sys.Stat) -> str {
+    let hash = sha(search_signature(st))
+    hash[0..20].clone()
+}
+// Never move a location root, a package, or hidden descendants that the
+// user could not inspect in Files. Native code checks emptiness again.
+fn local_folder(rel: str) -> bool {
+    if !(rel.starts_with("Projects/") || rel.starts_with("Downloads/")) { return false }
+    for part in std.text.lower(rel).split("/") {
+        if part.ends_with(".app") || part.ends_with(".bundle") || part.ends_with(".framework") || part.ends_with(".photoslibrary") { return false }
+    }
+    true
+}
+fn file_conflict(mut out: str,name: str) {
+    row(mut out,"info","Name already in use",name,"No overwrite","Choose another destination or name.","")
+}
+fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !regular("$root/.build/workspace-file-io") || rel.len()>218 || rel.split("/")[0]=="dotfiles" { return }
+    let token = wire(rel)
+    let journal = file_state(false)?
+    let pinned = !journal.is_empty() && file_note("$journal/pin-${sha(rel)}") == rel
+    row(mut out,"filepin-$token",if pinned { "Remove favorite" } else { "Add favorite" },rel,"","","control")
+    if is_dir {
+        let folder = browse_path(root,rel)?
+        row(mut out,"browse-m-$token","New folder",rel,"","","go")
+        if empty && local_folder(rel) {
+            let version = file_stamp(folder)?
+            row(mut out,"browse-n-$token","Rename empty folder",rel,"","","go")
+            row(mut out,"filecut-$token-v$version","Select empty folder for move",rel,"","Choose Move here from a folder","control")
+            row(mut out,"filetrash-$token-v$version","Move empty folder to workspace Trash",rel,"Recoverable","Restore from Locations","control")
+        }
+        if !journal.is_empty() {
+            let clip = file_note("$journal/clipboard").split("\n")
+            if clip.len()==3 && (clip[0]=="move" || clip[0]=="paste") && (try browse_path(root,clip[1])).is_ok() {
+                let src = browse_path(root,clip[1])?
+                if file_stamp(src)? != clip[2] || src==folder { return }
+                let names = clip[1].split("/")
+                let leaf = names[names.len()-1].clone()
+                if directory(src) && !local_folder("$rel/$leaf") { return }
+                if exists("$folder/$leaf") { file_conflict(mut out,leaf); return }
+                let action = "file${clip[0]}-${wire(clip[1])}-$token-v${clip[2]}"
+                if action.len()<=470 {
+                    row(mut out,action,if clip[0]=="move" { "Move here" } else { "Paste a copy" },"${clip[1]} → $rel","No overwrite","","control")
+                }
+            }
+        }
+        return
+    }
+    row(mut out,"browse-n-$token","Rename",rel,"","","go")
+    let stamp = file_stamp(browse_path(root,rel)?)?
+    row(mut out,"fileduplicate-$token-v$stamp","Duplicate",rel,"No overwrite","","control")
+    if rel.ends_with(".gz") { row(mut out,"fileexpand-$token-v$stamp","Expand gzip",rel,"No overwrite","Keep the original archive","control") }
+    else { row(mut out,"filegzip-$token-v$stamp","Compress with gzip",rel,"No overwrite","Keep the original file","control") }
+    row(mut out,"filestage-$token-v$stamp","Copy to workspace clipboard",rel,"","","control")
+    row(mut out,"filecut-$token-v$stamp","Select for move",rel,"","Choose Move here from a folder","control")
+    if rel.starts_with("Projects/") || rel.starts_with("Downloads/") {
+        row(mut out,"filetrash-$token-v$stamp","Move to workspace Trash",rel,"Recoverable","Restore from Locations","control")
+    }
+}
+fn file_name_page(root: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let rel = unwire(parts[2])?
+    let path = browse_path(root,rel)?
+    let title = if parts[1]=="m" { "Create folder" } else if directory(path) { "Rename empty folder" } else { "Rename file" }
+    let op = if parts[1]=="m" { "filemkdir" } else { "filerename" }
+    let out = "$title\tType a new name"
+    if parts.len()==4 {
+        let name = unwire(parts[3])?
+        let id = "$op-${parts[2]}-${parts[3]}-v${file_stamp(path)?}"
+        if visible_path(name) && !name.contains("/") && id.len()<=470 {
+            let names = rel.split("/")
+            let leaf = names[names.len()-1].clone()
+            let folder = if parts[1]=="m" { path.clone() } else { path[0..path.len()-leaf.len()-1].clone() }
+            let dest = "$folder/$name"
+            let same_case_fold = parts[1]=="n" && name!=leaf && std.text.lower(name)==std.text.lower(leaf)
+            if exists(dest) && !same_case_fold { file_conflict(mut out,name) }
+            else { row(mut out,id,"$title • $name",rel,"No overwrite","","control") }
+        }
+    }
+    row(mut out,"browse-0-${parts[2]}","Cancel",rel,"","","go")
+    out
+}
+fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let args = action.split("-")
+    let op = args[0].clone()
+    let pair = op=="filemkdir" || op=="filerename" || op=="filemove" || op=="filepaste"
+    let count = if pair { 3u64 } else { 2u64 }
+    if args.len()!=count && args.len()!=count+1 { fail problem("Invalid action") }
+    let helper = "$root/.build/workspace-file-io"
+    let dir = file_state(true)?
+    if op=="fileundo" {
+        if args[1].len()!=32 || !slug("x${args[1]}") { fail problem("Invalid entry") }
+        let _ = process(helper,["restore",args[1].clone(),""])?;
+        return "Restored"
+    }
+    let rel = unwire(args[1])?
+    let source = browse_path(root,rel)?
+    let seen = std.sys.Fs.lstat(source)?
+    if args.len()==count+1 && args[count]!="v${file_version(seen)}" { fail problem("File changed since confirmation") }
+    // Bind native descriptor checks to the same snapshot that was confirmed.
+    let identity = "${seen.dev}:${seen.inode}:${seen.changed.ns}"
+    let levels = rel.split("/")
+    if levels[0]=="dotfiles" { fail problem("Read only") }
+    if op=="filepin" {
+        let pin = "$dir/pin-${sha(rel)}"
+        if file_note(pin)==rel { save_file(pin,"")?; return "Favorite removed" }
+        save_file(pin,rel)?
+        return "Favorite added"
+    }
+    if op=="filemkdir" {
+        let name = unwire(args[2])?
+        let path = "$rel/$name"
+        if name.contains("/") || !visible_path(path) || !directory(source) { fail problem("Invalid name") }
+        let _ = process(helper,["mkdir","",path.clone(),identity.clone()])?
+        return "Created folder"
+    }
+    let is_folder = seen.kind is .Dir
+    if is_folder {
+        if !(op=="filecut" || op=="filemove" || op=="filerename" || op=="filetrash") || !local_folder(rel) || !std.sys.Fs.list(source)?.is_empty() {
+            fail problem("Only empty local folders can be moved")
+        }
+    } else if !regular(source) { fail problem("Expected file") }
+    if op=="filecut" || op=="filestage" {
+        let method = if op=="filecut" { "move" } else { "paste" }
+        save_file("$dir/clipboard","$method\n$rel\n${file_version(seen)}")?
+        return "Choose a destination folder"
+    }
+    if op=="filetrash" {
+        if !(rel.starts_with("Projects/") || rel.starts_with("Downloads/")) { fail problem("Trash restricted to local roots") }
+        let _ = process(helper,[if is_folder { "trashdir" } else { "trash" },rel.clone(),"",identity.clone()])?
+        return "Recover from Locations"
+    }
+    let leaf = levels[levels.len()-1].clone()
+    let folder = rel[0..rel.len()-leaf.len()-1].clone()
+    let name = "Copy of $leaf"
+    if op=="filegzip" { name = "$leaf.gz" }
+    else if op=="fileexpand" && leaf.ends_with(".gz") { name = leaf[0..leaf.len()-3].clone() }
+    else if op=="filerename" {
+        name = unwire(args[2])?
+    } else if op=="filemove" || op=="filepaste" {
+        folder = unwire(args[2])?
+        if !directory(browse_path(root,folder)?) { fail problem("Invalid folder") }
+        name = leaf.clone()
+    } else if op!="fileduplicate" { fail problem("Unknown file operation") }
+    let dst = "$folder/$name"
+    if is_folder && !local_folder(dst) { fail problem("Expected a local folder destination") }
+    if name.contains("/") || !visible_path(dst) || folder.split("/")[0]=="dotfiles" { fail problem("Invalid destination") }
+    let move_file = op=="filemove" || op=="filerename"
+    let method = if is_folder { "movedir" } else if move_file { "move" } else if op=="filegzip" { "gzip" } else if op=="fileexpand" { "expand" } else { "duplicate" }
+    let _ = process(helper,[method.clone(),rel.clone(),dst.clone(),identity.clone()])?
+    if move_file { return "Moved • undo available in Locations" }
+    if op=="filegzip" { return "Compressed" }
+    if op=="fileexpand" { return "Expanded" }
+    "Copied"
+}

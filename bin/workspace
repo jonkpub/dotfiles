@@ -5,14 +5,24 @@ setopt errexit nounset pipefail
 root="${0:A:h:h}"
 bin="$root/bin"
 export DOTFILES_SOURCE_DIR="$root"
-export PATH="$root/.build/runtime/node/bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$root/.build/blood-bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+arm_cli=no
+if [[ $OSTYPE == linux* && $(uname -m) == (aarch64|arm64) ]] && ! (( $+commands[switchblade] )); then
+  arm_cli=yes
+fi
 command_name="${1:-setup}"
 if (( $# )); then shift; fi
 usage() {
   cat <<'USAGE'
-workspace setup [--apply] [--daily] [--host] [--no-sync]
+workspace setup [--apply] [--daily] [--host] [--no-sync] [--no-switchblade]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
-workspace configs | edit NAME
+workspace service [--check | --apply | --status | --remove]
+workspace power --start RULE | --stop | --end ID | --extend ID | --pause ID
+workspace feature files|search|power [on|off|status]
+workspace screenshots [NAME] [--text]
+workspace search [status|add|add-text|add-docs|remove|watch|refresh|repair|clear] [LOCATION]
+workspace files [NAME] | processes | power [DURATION] | workspaces | maintenance | startup | dictation [--text]
+workspace configs | edit NAME | switchblade [--apply | --refresh]
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
 workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
@@ -20,12 +30,39 @@ USAGE
 }
 case "$command_name" in
   help|--help|-h) usage; exit 0 ;;
-  integrations)
-    if [[ $# == 0 && "$(uname -s)" == Linux && -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
-      exec node "$root/lib/picker.mjs"
+  feature) [[ $# -ge 1 && $# -le 2 ]] || exit 2; exec "$root/.build/workstation" feature "$1" "${2:-status}" ;;
+  search) exec "$bin/workspace-search" "$@" ;;
+  files|screenshots|processes|workspaces|power|maintenance|startup|dictation)
+    if [[ $command_name == power && $# -gt 0 ]]; then
+      case "$1" in
+        --start) [[ $# == 2 ]] || exit 2; exec "$root/.build/workstation" power-start "$root" "$2" ;;
+        --stop) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" control "$root" stop ;;
+        --end|--pause|--extend)
+          [[ $# == 2 && $2 == <-> ]] || exit 2
+          exec "$root/.build/workstation" control "$root" "${1#--}-$2" ;;
+      esac
     fi
+    if [[ $# == 0 && $arm_cli == no && ( $(uname) == Darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ) ]]; then
+      exec "$bin/workspace-switchblade" --open "$command_name"
+    fi
+    if [[ $# -gt 0 && $1 == --text ]]; then shift; fi
+    if [[ $# -gt 0 && $argv[-1] == --text ]]; then shift -p; fi
+    (( $# == 0 )) || [[ $command_name == (files|screenshots|power) && $# == 1 ]] || exit 2
+    exec "$root/.build/workstation" monitor "$root" "$command_name" no no "$@" ;;
+  service) exec "$bin/workspace-service" "$@" ;;
+  switchblade) exec "$bin/workspace-switchblade" "$@" ;;
+  integrations)
+    if [[ $# == 0 && ( $arm_cli == yes || ( "$(uname -s)" == Linux && -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ) ) ]]; then
+      exec "$bin/workspace-action" picker
+    fi
+    if (( $# == 0 )); then exec "$bin/workspace-switchblade" --open integrations; fi
     exec "$bin/dev-stack" dashboard --tab integrations "$@" ;;
-  dashboard|configs|edit) exec "$bin/dev-stack" "$command_name" "$@" ;;
+  dashboard)
+    if [[ $arm_cli == yes ]]; then exec "$bin/dev-stack" dashboard --text "$@"; fi
+    if (( $# == 0 )); then exec "$bin/workspace-switchblade" --open status; fi
+    if [[ $# == 2 && "$1" == --tab ]]; then exec "$bin/workspace-switchblade" --open "$2"; fi
+    exec "$bin/dev-stack" dashboard "$@" ;;
+  configs|edit) exec "$bin/dev-stack" "$command_name" "$@" ;;
   updates) exec "$bin/dev-stack" dashboard --text "$@" ;;
   sync) (( $# == 0 )) || exit 2; exec "$bin/schedule-stack" --run ;;
   branches) exec python3 "$root/environments/branch_policy.py" "$@" ;;
@@ -55,11 +92,14 @@ case "$command_name" in
   *) usage >&2; exit 2 ;;
 esac
 
-apply=no daily=no host=no skip_sync=no first_run=no
+apply=no daily=no host=no skip_sync=no first_run=no switchblade=yes
+if [[ $arm_cli == yes ]]; then host=yes; switchblade=no; fi
 for arg in "$@"; do
   case "$arg" in
     --apply) apply=yes ;;
     --daily) daily=yes ;;
+    --switchblade) switchblade=yes ;;
+    --no-switchblade) switchblade=no ;;
     --first-run) first_run=yes ;;
     --host) host=yes ;;
     --no-sync) skip_sync=yes ;;
@@ -71,10 +111,18 @@ if [[ "$daily" == yes && "$skip_sync" == yes ]]; then
 fi
 cd "$root"
 if [[ "$host" == yes || -z "${commands[thorn]:-}" ]]; then builder=host; else builder=Thorn; fi
-print "Build the Blood planner and dashboard ($builder), install locked Node dependencies."
+if [[ "$builder" == Thorn && "$(uname -s)" == Darwin &&
+      ! -e /Library/Apple/System/Library/Receipts/com.apple.pkg.CLTools_Executables.bom &&
+      ! -e /var/db/receipts/com.apple.pkg.CLTools_Executables.bom ]]; then
+  print -u2 'Apple Command Line Tools receipt is missing; using the host Blood build instead of Thorn.'
+  print -u2 'Reinstall the Command Line Tools to restore Thorn builds: xcode-select --install'
+  builder=host
+fi
+print "Build the Blood service and planner ($builder) with Git and SQLite."
 print "Link missing profile files, keep local settings, install ~/.local/bin/workspace and refresh the system map."
 if [[ "$skip_sync" == no ]]; then print "Enroll this checkout and sync public upstream metadata."; fi
 if [[ "$daily" == yes ]]; then print "Enable the daily user job."; fi
+if [[ "$switchblade" == yes ]]; then print "Install Switchblade if missing, pair the plugin and enable the local service."; fi
 target="$HOME/.local/bin/workspace"
 [[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && "${HOME:A}" == "$HOME" ]] || exit 1
 for dir in "$HOME/.local" "$HOME/.local/bin"; do
@@ -88,37 +136,33 @@ if [[ "$apply" != yes ]]; then
   if [[ -x .build/workstation ]]; then bin/install-core --keep-local --dry-run; fi
   exit 0
 fi
-node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node 24+ is required")'
+for dir in "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/share" "$HOME/.local/state"; do
+  probe="$dir"
+  while [[ ! -e "$probe" && "$probe" != "$HOME" ]]; do probe="${probe:h}"; done
+  if [[ ! -w "$probe" ]]; then
+    print -u2 "Cannot write $dir because $probe is not writable by $(id -un)."
+    print -u2 "Fix ownership with: sudo chown -R $(id -un):$(id -gn) \"$HOME/.local\""
+    exit 1
+  fi
+done
+for tool in git sqlite3 perl curl; do command -v "$tool" >/dev/null || { print -u2 "Missing $tool"; exit 1; }; done
 if [[ "$builder" == Thorn ]]; then
   bin/build-stack core
 else
   bin/with-blood bin/build-core
 fi
 bin/install-core --keep-local --dry-run
-npm ci --ignore-scripts --no-audit --no-fund
-if [[ "$builder" == Thorn ]]; then
-  bin/with-blood bin/build-stack dashboard
-else
-  bin/with-blood bin/build-dashboard
-fi
 bin/install-core --keep-local --apply
 mkdir -p "$HOME/.local/bin"
 if [[ ! -L "$target" ]]; then ln -s "$bin/workspace" "$target"; fi
 if [[ "$skip_sync" == no ]]; then
   umask 077
-  node --input-type=module <<'JS'
-import {homedir} from 'node:os'
-import {monitor} from './lib/monitor.mjs'
-import {enroll} from './lib/projects.mjs'
-const root=process.cwd()
-const id=enroll(root).id
-if (!monitor(homedir(),'projects').projects.some(project=>project.id===id))
-  monitor(homedir(),'enroll',[root,'--apply'])
-JS
+  .build/workstation monitor "$root" ensure no yes "$root" >/dev/null
   if ! bin/schedule-stack --run; then
     [[ "$first_run" == yes ]] || exit 1
     print -u2 'Upstream sync is incomplete. Retry with workspace sync.'
   fi
 fi
+if [[ "$switchblade" == yes ]]; then bin/workspace-switchblade --apply; fi
 if [[ "$daily" == yes ]]; then bin/schedule-stack --apply; fi
 print 'Ready. Try workspace updates, workspace dashboard or workspace configs.'

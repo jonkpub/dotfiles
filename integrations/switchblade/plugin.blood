@@ -1,0 +1,154 @@
+namespace dotfiles
+
+pub struct State {
+    pub widget: bool = false
+    pub page: str = "status"
+    pub data: str = ""
+    pub history: Vec<str> = []
+    pub return_home: bool = false
+    pub pending: Option<plugin.ReqId> = .None
+    pub saving: bool = false
+    pub error: str = ""
+}
+
+priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http } {
+    if s.saving { return }
+    if s.pending is .Some(old) { plugin.Http.cancel(old) }
+    s.pending = .None
+    s.error = ""
+    if !write {
+        s.page = path.clone()
+        s.data = ""
+    }
+    let req = plugin.HttpRequest {
+        method: if write { "POST" } else { "GET" },
+        url: "http://127.0.0.1:47651/v1/$path",
+        headers: [plugin.Header { name: "X-Workspace-Key", value: local_key() }],
+        timeout_ms: 15000,
+    }
+    match try plugin.Http.send(req) {
+        .Ok(id) => { s.pending = .Some(id); s.saving = write }
+        .Err(_) => s.error = "Check Dotfiles extension permissions",
+    }
+}
+
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
+    match ev {
+        .Launch { trigger, .. } => {
+            s.history = []
+            s.widget = trigger is .Widget { .. }
+            let page = match trigger { .Command { name, .. } => name.clone(), _ => "summary" }
+            request(mut s, page, false)
+        }
+        .Back => {
+            let previous = (try s.history.pop()).ok() ?? if s.page.starts_with("browse-") || s.page.starts_with("find-") { "files" } else { "status" }
+            request(mut s,previous,false)
+        }
+        .Query { text, composing } => {
+            if composing || s.saving { return }
+            let q = text.trim()
+            let token = std.enc.hex_str(std.bytes.of_str(q))
+            let valid = !q.is_empty() && q.len() <= 120
+            if naming(s.page) {
+                let parts = s.page.split("-")
+                if parts.len() < 3 { return }
+                let base = "browse-${parts[1]}-${parts[2]}"
+                let path = if valid { "$base-$token" } else { base.clone() }
+                if s.page != path { request(mut s,path,false) }
+            } else if power_page(s.page) {
+                let path = if valid { "power-$token" } else { "power" }
+                if s.page != path { request(mut s,path,false) }
+            } else if shots_page(s.page) {
+                let path = if valid && q.len() <= 114 { "shots-$token" } else { "screenshots" }
+                if s.page != path { request(mut s,path,false) }
+            } else if s.page == "files" || s.page.starts_with("find-") {
+                let path = if valid && q.len() >= 2 { "find-$token" } else { "files" }
+                if s.page != path { request(mut s,path,false) }
+            }
+        }
+        .Refresh { .. } => { let page = s.page.clone(); request(mut s, page, false) }
+        .Action { id, item_id } => {
+            if s.saving { return }
+            s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetrash-") || item_id.starts_with("filerename-") || naming(s.page))
+            if id == "go" {
+                if s.history.len() >= 32 { s.history = [] }
+                s.history.push(s.page.clone())
+                request(mut s, item_id, false)
+            }
+            else if id == "sync" { request(mut s, "sync", true) }
+            else if id == "refresh" { let page = s.page.clone(); request(mut s, page, false) }
+            else { request(mut s, "$id/$item_id", true) }
+        }
+        .HttpDone { id, result } => {
+            if s.pending != .Some(id) { return }
+            s.pending = .None
+            let saved = s.saving
+            s.saving = false
+            match result {
+                .Ok(r) => {
+                    if r.status != 200 { s.error = "Workspace request failed (${r.status}). Refresh and retry."; return }
+                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
+                    if saved {
+                        plugin.Notify.toast(std.text.trim(body))
+                        if s.return_home { s.history = []; s.page = "files"; s.return_home = false }
+                        if s.page.starts_with("power-") { s.page = "power" }
+                        let page = s.page.clone()
+                        request(mut s, page, false)
+                    } else { s.data = body.clone() }
+                }
+                .Err(_) => s.error = "Workspace offline. Run workspace service --apply.",
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn actions(kind: str, title: str, mode: str) -> Vec<plugin.Action> {
+    if kind == "control" { return [plugin.action("control",title,confirm: "$title? $mode")] }
+    if kind == "go" { return [plugin.action("go","Open")] }
+    if kind == "edit" { return [plugin.action("edit","Open in editor",confirm: "Open $title in your editor?")] }
+    if kind == "install" { return [plugin.action("install","Apply integration",confirm: "Apply $title $mode? This can install software or change settings.")] }
+    if kind == "sync" { return [plugin.action("sync","Sync now",confirm: "Fetch upstream changes for enrolled projects?")] }
+    if kind == "review" {
+        return [
+            plugin.action("resolve","Resolve",confirm: "Mark this finding resolved?"),
+            plugin.action("defer","Defer seven days",confirm: "Hide this finding for seven days?"),
+            plugin.action("dismiss","Dismiss",confirm: "Dismiss this finding?",destructive: true),
+        ]
+    }
+    []
+}
+
+priv fn shots_page(page: str) -> bool { page == "screenshots" || page.starts_with("shots-") }
+priv fn naming(page: str) -> bool { page.starts_with("browse-n-") || page.starts_with("browse-m-") }
+priv fn power_page(page: str) -> bool { page == "power" || page.starts_with("power-") }
+
+pub fn draw(s: State) -> plugin.View {
+    let loading = s.pending is .Some(_)
+    let lines = std.text.split(s.data, "\n")
+    let heading = if lines.is_empty() { "" } else { lines[0].clone() }
+    let header = std.text.split(heading, "\t")
+    let title = if header.len() == 2 { header[0].clone() } else { "Dotfiles" }
+    let detail = if header.len() == 2 { header[1].clone() } else { "" }
+    if s.widget {
+        return plugin.widget("Dotfiles", value: title, detail: detail, icon: "terminal", command: "status",
+            loading: loading, error: s.error.clone())
+    }
+    let items: Vec<plugin.ListItem> = []
+    for line in lines {
+        let f = std.text.split(line,"\t")
+        if f.len() != 6 { continue }
+        items.push(plugin.item(f[0],f[1],subtitle: f[2].clone(), accessory: f[3].clone(),
+            icon: "terminal", tint: "teal", detail: f[4].clone(), actions: actions(f[5],f[1],f[2])))
+    }
+    let overview = s.page == "status"
+    let files = s.page == "files" || s.page.starts_with("find-")
+    let prompt = if naming(s.page) { "Enter a new name…" }
+        else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }
+        else if shots_page(s.page) { "Search screenshots in indexed folders…" }
+        else if files { "Filename, text:words, index:name, kind:ext, shots:…" }
+        else { "Search dotfiles…" }
+    plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { .Host }, loading: loading, error: s.error.clone(),
+        sections: [plugin.section("$detail · $title",items)], detail: !overview, can_go_back: !overview,
+        actions: [plugin.action("refresh","Refresh")])
+}

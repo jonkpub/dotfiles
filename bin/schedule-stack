@@ -37,21 +37,21 @@ case "$mode" in
     done
     exit 0 ;;
   --run)
+    export PATH="$root/.build/blood-bin:$PATH"
     rc=0
-    "$root/bin/dev-stack" sync || rc=$?
+    result="$("$root/.build/workstation" scheduled "$root")" || rc=$?
+    if [[ "$result" != current ]]; then print -u2 'Sync incomplete. Check bin/dev-stack status.'; rc=1; fi
     "$root/bin/refresh-system-map" --apply
     exit "$rc" ;;
   --check|--apply|--remove) ;;
   *) print -u2 'Usage: schedule-stack [--check|--apply|--remove|--run] [--portable]'; exit 2 ;;
 esac
-node_dir="$(command -v node)"
-node_dir="${node_dir:h}"
 # Avoid injecting shell, systemd or XML directives into generated jobs.
-for value in "$root" "$node_dir" "$HOME"; do
+for value in "$root" "$HOME"; do
   [[ "$value" =~ '^/[-a-zA-Z0-9_./ ]+$' ]] || { print -u2 'Unsupported path for schedule'; exit 1; }
 done
 typeset -a files contents
-search="$node_dir:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+search="/opt/homebrew/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 if [[ "$os" == Linux && ( "${2:-}" == --portable || -e "$autostart" ) ]]; then
   os=Portable
 fi
@@ -116,7 +116,7 @@ if [[ "$mode" == --apply ]]; then
     if [[ ! -e "$files[i]" ]]; then print -r -- "$contents[i]" > "$files[i]"; fi
   done
   if [[ "$os" == Portable ]]; then
-    PATH="$search" setsid -f "$root/bin/schedule-stack" --watch </dev/null >/dev/null 2>&1
+    PATH="$search" "$commands[setsid]" -f "$root/bin/schedule-stack" --watch </dev/null >/dev/null 2>&1
   elif [[ "$os" == Linux ]]; then
     systemctl --user daemon-reload
     systemctl --user enable --now "$label.timer"

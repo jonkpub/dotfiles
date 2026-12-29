@@ -1,0 +1,160 @@
+namespace workstation
+
+fn activate(mut db: Monitor,op: str,name: str,rev: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let next = if op == "approve" { db.sources.get_cloned(name) } else { db.previous.get_cloned(name) }
+    let src = next ?? fail problem("Missing revision")
+    let old = db.active.get_cloned(name) ?? Map.new()
+    let snapshot = val(src,"snapshot")
+    if !allowed_name(name) || rev.len() != 40 || !std.enc.is_lower_hex(rev) || rev != val(src,"sha") ||
+        !val(src,"error").is_empty() || rev == val(old,"sha") || snapshot != "${dbdir()}/snapshots/$name/$rev" ||
+        tree_hash(snapshot)? != val(src,"hash") { fail problem("Review the exact unmodified revision first") }
+    let skills = (try std.json.decode<Vec<str>>(field(src,"skills").encode())).ok() ?? []
+    if skills.is_empty() { fail problem("No skills") }
+    let base = "${home_dir()}/.agents"
+    real_dir(base)?
+    real_dir("$base/skills")?
+    let links = Map.new<str,str>()
+    for skill in skills {
+        if !slug(skill) { fail problem("Unexpected skill") }
+        let title = if skill == name { name.clone() } else { "$name-$skill" }
+        let link = "$base/skills/$title"
+        if exists(link) && (old.is_empty() || std.sys.Fs.read_link(link)? != "${val(old,"snapshot")}/skills/$skill") {
+            fail problem("User-owned skill")
+        }
+        links.insert(link.clone(),"$snapshot/skills/$skill")
+    }
+    for (link,target) in links.entries() {
+        let tmp = "$link.next-${std.sys.Clock.now()}"
+        std.sys.Fs.symlink(target,tmp)?
+        std.sys.Fs.rename(tmp,link)?
+    }
+    if !old.is_empty() { db.previous.insert(name.clone(),move old) }
+    db.active.insert(name.clone(),move src)
+}
+
+fn doctor() -> str needs { std.sys.Fs, std.sys.Env } {
+    let found: Vec<str> = []
+    let missing: Vec<str> = []
+    let errors: Vec<str> = []
+    for name in tools().split(" ") {
+        if available(name) { found.push(name.clone()) } else { missing.push(name.clone()) }
+    }
+    for os in ["darwin","linux","omarchy"] {
+        let used = Set.new<str>()
+        for line in links(os).lines() {
+            let f = line.split("|")
+            if f.len() != 3 { continue }
+            let dest = f[1].clone()
+            if !clean_path(f[0]) || !clean_path(dest) || !used.insert(dest.clone()) || dest == ".gitconfig" || dest == ".bashrc" ||
+                (os == "omarchy" && (dest.starts_with(".zsh") || dest.starts_with(".config/hypr/") || dest == ".config/starship.toml")) {
+                errors.push("Conflicting $os profile entry")
+            }
+        }
+        if !used.contains("AGENTS.md") { errors.push("Missing agent context in $os") }
+    }
+    "{\"version\":1,\"available\":${std.json.encode(found)},\"missing\":${std.json.encode(missing)},\"conflicts\":${std.json.encode(errors)}}"
+}
+
+fn monitor_command(root: str,op: str,args: Vec<str>,json: bool,apply: bool,strict: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let id = if args.is_empty() { "" } else { args[0].clone() }
+    if panel(op) {
+        if op == "screenshots" || op.starts_with("shots-") {
+            let term = if op == "screenshots" { id.clone() } else { unwire(op[6..op.len()])? }
+            return search_files(root,"shots:$term")?
+        }
+        if (op == "files" && id.is_empty() || op.starts_with("browse-")) && feature_off("files") { return feature_disabled("files") }
+        if (op == "power" || op.starts_with("power-")) && feature_off("power") {
+            let out = feature_disabled("power")
+            row(mut out,"stop","End workstation sessions","Other applications keep their assertions","","","control")
+            return out
+        }
+        if op == "files" && !id.is_empty() { return search_files(root,id)? }
+        if op == "power" && !id.is_empty() {
+            if id.len() > 120 { fail problem("Power query too long") }
+            return system_panel(root,"power-${wire(id)}")?
+        }
+        return system_panel(root,op)?
+    }
+    if op == "doctor" { return doctor() }
+    if op == "configs" { return std.json.encode(configs(root,platform())) }
+    if op == "config-file" {
+        for c in configs(root,platform()) {
+            if c.title == id && plain_file(root,c.proof) { return "$root/${c.proof}" }
+        }
+        fail problem("Unknown or redirected configuration")
+    }
+    let write = op == "sync" || op == "scan" || op == "scheduled" || op == "history" || op == "approve" || op == "rollback" ||
+        op == "resolve" || op == "dismiss" || op == "defer" || op == "reopen" || op == "ensure" ||
+        ((op == "enroll" || op == "unenroll") && apply)
+    check_store(write)?
+    if !write {
+        let db = load_state()?
+        let r = report(db,millis_now())
+        if op == "enroll" { return enroll(mut db,id,extra_files(args),false)? }
+        if op == "unenroll" { return unenroll(mut db,id)? }
+        if op == "explain" {
+            for f in db.findings { if val(f,"id") == id { return std.json.encode(f) } }
+            fail problem("Unknown finding")
+        }
+        if op == "toolchain" && json { return "{\"version\":1,\"tools\":${std.json.encode(inventory(root,db)?)}}" }
+        if op == "status" && json { return std.json.encode(r) }
+        if op == "projects" || op == "skills" || op == "opportunities" {
+            if json {
+                let key = if op == "projects" { "projects" } else if op == "skills" { "sources" } else { "findings" }
+                let data = if op == "projects" { std.json.encode(r.projects) } else if op == "skills" { std.json.encode(r.sources) } else { std.json.encode(r.findings) }
+                return "{\"version\":1,\"stale\":${r.stale},\"$key\":$data}"
+            }
+            if op == "skills" { return view_page(root,"upstreams",db,r)? }
+        }
+        if op == "opportunities" || op == "updates" {
+            let output = "${r.findings.len()} open"
+            for f in r.findings {
+                if !id.is_empty() && id != val(f,"id") { continue }
+                output.push("\n${val(f,"id")} ${val(f,"name")} ${val(f,"implementation")} ${val(f,"keyword")}")
+                if args.len() > 1 || op == "opportunities" { output.push("\n  ${val(f,"review")}\n  ${val(f,"evidence")}") }
+            }
+            return output
+        }
+        return view_page(root,op,db,r)?
+    }
+    // All writers take the same process lock across the read/modify/commit cycle.
+    let fd = std.sys.Fs.open("${dbdir()}/monitor.lock",.ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if !(std.sys.Fs.stat_fd(fd)?.kind is .File) { fail problem("Invalid monitor lock") }
+    std.sys.Fs.lock(fd,if strict { .ExclusiveNonBlocking } else { .Exclusive })?
+    let db = load_state()?
+    let result = ""
+    if op == "sync" || op == "scan" || op == "scheduled" {
+        synchronize(mut db,id)?
+        let r = report(db,millis_now())
+        result = if json { std.json.encode(r) } else if r.stale { "stale" } else { "current" }
+    } else if op == "enroll" || op == "ensure" {
+        result = enroll(mut db,id,extra_files(args),op == "ensure")?
+    } else if op == "unenroll" { result = unenroll(mut db,id)? }
+    else if op == "history" && args.len() == 3 { result = history(mut db,id,args[1],as_num(args[2]))? }
+    else if (op == "approve" || op == "rollback") && args.len() == 2 {
+        activate(mut db,op,id,args[1])?
+        result = "{\"source\":${std.json.encode(id)},\"active\":${std.json.encode(args[1])}}"
+    } else {
+        result = decide(mut db,op,id,if args.len() > 1 { as_num(args[1]) } else { 7 },strict,millis_now())?
+    }
+    persist(db)?
+    result
+}
+
+fn extra_files(args: Vec<str>) -> Vec<str> {
+    let files: Vec<str> = []
+    for i in 1..args.len() { files.push(args[i].clone()) }
+    move files
+}
+
+fn unenroll(mut db: Monitor,id: str) -> str fails { std.sys.IoError } {
+    let projects: Vec<Map<str, std.json.Value>> = []
+    let rows: Vec<Map<str, std.json.Value>> = []
+    for p in db.projects { if val(p,"id") != id { projects.push(p.clone()) } }
+    if projects.len() == db.projects.len() { fail problem("Unknown project") }
+    for f in db.findings { if val(f,"project") != id { rows.push(f.clone()) } }
+    db.projects = move projects
+    db.findings = move rows
+    "{\"id\":${std.json.encode(id)}}"
+}

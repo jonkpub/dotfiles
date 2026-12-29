@@ -3,6 +3,7 @@ emulate -LR zsh
 setopt errexit nounset pipefail
 cd "${0:A:h:h}"
 sandbox="$(mktemp -d "${TMPDIR:-/tmp}/workstation.XXXXXXXX")"
+sandbox="${sandbox:A}"
 trap 'rm -rf -- "$sandbox"' EXIT
 export HOME="$sandbox/home with spaces"
 mkdir -p "$HOME/.agents/skills/anomaly-stack"

@@ -1,0 +1,123 @@
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+cd "${0:A:h:h}"
+mode="${1:---preview}"
+[[ ( $# -le 1 && "$mode" == (--preview|--apply|--refresh) ) || ( "$mode" == --open && $# == 2 ) ]] || exit 2
+host="${commands[switchblade]:-}"
+for app in "$HOME/Applications/Switchblade.app" /Applications/Switchblade.app; do
+  if [[ -z "$host" && -x "$app/Contents/MacOS/switchblade" ]]; then host="$app/Contents/MacOS/switchblade"; fi
+done
+config="$HOME/.config/switchblade"
+if [[ -n "${SWITCHBLADE_HOME:-}" ]]; then config="$SWITCHBLADE_HOME/config"; fi
+dest="$config/extensions/dotfiles"
+if [[ "$mode" == --refresh ]]; then exec bin/workspace-query status; fi
+if [[ "$mode" == --open ]]; then
+  tab="$2"
+  [[ "$tab" == (files|screenshots|processes|workspaces|power|maintenance|startup|dictation|status|review|projects|upstreams|config|integrations|toolchain) ]] || exit 2
+  [[ -x "$host" && -f "$dest/plugin.wasm" ]] || { print -u2 'Run workspace switchblade --apply first.'; exit 1; }
+  if ! "$host" ctl status 2>/dev/null | grep -q '"running":true'; then
+    if [[ "$host" == *.app/Contents/MacOS/switchblade ]]; then
+      open -gj "${host:h:h:h}" --args --hidden
+    else
+      "$host" --hidden </dev/null >/dev/null 2>&1 &!
+    fi
+  fi
+  # ctl run falls back to a web search for an unknown URI. Check the live catalog first.
+  for attempt in {1..30}; do
+    if "$host" ctl search "Dotfiles ${(C)tab}" 2>/dev/null | grep -F "\"key\":\"ext:dotfiles/$tab\"" >/dev/null; then
+      exec "$host" ctl run "ext:dotfiles/$tab" --reveal
+    fi
+    sleep 0.15
+  done
+  exec "$host" ctl open "switchblade://search?q=Dotfiles%20${(C)tab}"
+fi
+[[ ! -L .build && ! -L .build/switchblade ]] || exit 1
+mkdir -p .build
+for input in integrations/switchblade/*.blood bin/build-switchblade bin/switchblade-release.zsh; do
+  if [[ ! -f .build/switchblade-template.wasm || "$input" -nt .build/switchblade-template.wasm ]]; then
+    bin/build-switchblade
+    break
+  fi
+done
+stage="$(mktemp -d "$PWD/.build/plugin.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/pack"
+cp integrations/switchblade/switchblade.toml "$stage/pack/"
+if [[ "$mode" == --preview ]]; then
+  bin/workspace-pair "$stage/pack" "$stage/service"
+  if [[ -x "$host" ]]; then "$host" ext validate "$stage/pack"; fi
+  print 'Preview only. Apply installs Switchblade if missing, pairs the plugin and enables the loopback service.'
+  exit 0
+fi
+if [[ -z "$host" ]]; then
+  source bin/switchblade-release.zsh
+  tag="$(switchblade_latest "$stage/release.json")"
+  case "$(uname -sm)" in
+    'Darwin arm64')
+      asset=Switchblade-${tag#v}-macos-arm64.zip
+      target="$HOME/Applications/Switchblade.app" ;;
+    'Linux x86_64')
+      asset=switchblade-${tag#v}-linux-x64
+      target="$HOME/.local/bin/switchblade" ;;
+    *) print -u2 'For Linux ARM64, build and install the launcher first. See docs/omarchy-mac.md.'; exit 1 ;;
+  esac
+  [[ ! -e "$target" && ! -L "$target" && "${target:h:A}" == "${target:h}" ]] || exit 1
+  switchblade_download anomalyco/switchblade "$tag" "$asset" "$stage/release.json" "$stage/archive"
+  mkdir -p "${target:h}"
+  if [[ "$target" == *.app ]]; then
+    ditto -x -k "$stage/archive" "$stage/unpacked"
+    codesign --verify --deep --strict "$stage/unpacked/Switchblade.app"
+    mv -n "$stage/unpacked/Switchblade.app" "$target"
+    host="$target/Contents/MacOS/switchblade"
+  else
+    chmod 755 "$stage/archive"
+    mv -n "$stage/archive" "$target"
+    host="$target"
+  fi
+fi
+bin/workspace-pair "$stage/pack"
+"$host" ext validate "$stage/pack"
+# Upgrade only an exact, locally paired copy. Hash the unpaired module so the
+# known release digest is portable and never includes a user's credential.
+state="$HOME/.local/share/workstation/service"
+receipt="$state/plugin.sha256"
+fingerprint() {
+  perl -0777 -MDigest::SHA=sha256_hex -e '
+    my $key=<>;
+    my $data=<>;
+    my $manifest=<>;
+    my $marker="DOTFILES_LOCAL_KEY_V1";
+    $marker.="~" x (64-length $marker);
+    die "Pairing mismatch" unless $key =~ /\A[a-f0-9]{64}\z/ && ($data =~ s/\Q$key\E/$marker/g)==1;
+    print sha256_hex($data)," ",sha256_hex($manifest);
+  ' "$state/key" "$1/plugin.wasm" "$1/switchblade.toml"
+}
+[[ ! -L "$receipt" && ( ! -e "$receipt" || -f "$receipt" ) ]] || exit 1
+next="$(fingerprint "$stage/pack")"
+if [[ -e "$dest" || -L "$dest" ]]; then
+  [[ "${dest:A}" == "$dest" && -d "$dest" ]] || exit 1
+  for name in plugin.wasm switchblade.toml; do
+    [[ -f "$dest/$name" && ! -L "$dest/$name" ]] || exit 1
+  done
+  current="$(fingerprint "$dest")"
+  if [[ "$current" != "$next" ]]; then
+    known='62b12b14364a0c413632657cdbc9ed8bf620c37189534531eac6453fa50e18cd 43259a91a5eb26555665d181d54617ef99f9494a8683b8edd6fe9a91bd02b15f'
+    if [[ -f "$receipt" ]]; then known="$(<"$receipt")"; fi
+    [[ "$known" == "$current" ]] || { print -u2 "Keeping modified plugin at $dest"; exit 1; }
+    backup="$(mktemp -d "$state/plugin.XXXXXXXX")"
+    cp "$dest/"{plugin.wasm,switchblade.toml} "$backup/"
+    if ! "$host" ext install "$stage/pack" --yes || [[ "$(fingerprint "$dest")" != "$next" ]]; then
+      cp "$backup/"{plugin.wasm,switchblade.toml} "$dest/"
+      exit 1
+    fi
+  fi
+else
+  "$host" ext install "$stage/pack" --yes
+fi
+[[ "$(fingerprint "$dest")" == "$next" ]] || exit 1
+tmp="$(mktemp "$state/receipt.XXXXXXXX")"
+print -r -- "$next" > "$tmp"
+mv "$tmp" "$receipt"
+bin/workspace-service --apply

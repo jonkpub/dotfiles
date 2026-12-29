@@ -14,9 +14,10 @@ if [[ -z "${BLOOD_SOURCE:-}" ]]; then
   git clone --quiet --depth=1 --branch v0.0.26 https://github.com/anomalyco/blood.git "$repo"
 fi
 [[ "$(git -C "$repo" rev-parse HEAD)" == "$rev" ]] || { print -u2 'Unexpected Blood source revision'; exit 1; }
-apps=(blood-tools bgrep bfd bdu bjq bawk2 bdiff bsort bcsv btoml bpm bhash bwc bsed blood-sd blood-loc bbat)
-git -C "$repo" archive "$rev" apps/{blood-tools,bgrep,bfd,bdu,bjq,bawk2,bdiff,bsort,bcsv,btoml,bpm,bhash,bwc,bsed,blood-sd,blood-loc,bbat} \
-  pkg/{terminal,walk,regex,verify,ansi,ui/tokens,ui/doc,fuzzy,tui,toml,csv,diff,git} | tar -xf - -C "$work"
+apps=(blood-tools bgrep bfd bdu bjq bawk2 bdiff bsort bcsv btoml bpm bbat bfzf bsed bwc bmd bhash bbench bsqlite blood-sd blood-loc)
+archive_paths=()
+for app in "${apps[@]}"; do archive_paths+=("apps/$app"); done
+git -C "$repo" archive "$rev" "${archive_paths[@]}" pkg | tar -xf - -C "$work"
 if [[ ${1:-} == --stack ]]; then
   cd "$root"
   mkdir -p .build/inputs
@@ -42,7 +43,9 @@ print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.26" }' >worksp
 for app in "${apps[@]}"; do
   name="$app"
   if [[ "$app" == bawk2 ]]; then name=bawk; fi
-  blood build "${app//-/_}.main" --opt 0 -o "$work/$name"
+  entry="${app//-/_}"
+  [[ "$app" != bsqlite ]] || entry=bsqlitecli
+  blood build "$entry.main" --opt 0 -o "$work/$name"
   "$work/$name" --version
 done
 PATH="$work:$PATH" bash "$root/environments/verify-blood-cli.sh"

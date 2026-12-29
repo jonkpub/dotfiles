@@ -1,0 +1,149 @@
+// Tiny macOS API adapter. Blood owns policy. The only lifetime token is stdin,
+// a private pipe held by the session owner. Owner death always releases it.
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreAudio/CoreAudio.h>
+#include <IOKit/IOKitLib.h>
+#include <mach/mach.h>
+#include <stdio.h>
+#include <sys/mount.h>
+#import <AppKit/AppKit.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/socket.h>
+
+// Sensor requests are independent from assertions. Only return a match bit
+// or aggregate counters. Device lists and volume paths stay in-process.
+static int frontmost(const char *wanted) {
+    @autoreleasepool {
+        NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+        NSString *name = [NSString stringWithUTF8String:wanted];
+        return !name.length || !([app.localizedName isEqualToString:name] ||
+                                 [app.bundleIdentifier isEqualToString:name]);
+    }
+}
+
+static int interface_active(const char *name) {
+    struct ifaddrs *addresses = NULL;
+    if (getifaddrs(&addresses)) return 1;
+    int match = 0;
+    for (struct ifaddrs *entry = addresses; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || strcmp(name, entry->ifa_name)) continue;
+        const unsigned required = IFF_UP | IFF_RUNNING;
+        if ((entry->ifa_flags & required) != required) continue;
+        if (entry->ifa_addr->sa_family == AF_INET || entry->ifa_addr->sa_family == AF_INET6) {
+            match = 1;
+            break;
+        }
+    }
+    freeifaddrs(addresses);
+    return !match;
+}
+
+static int idle_seconds(void) {
+    double seconds = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,
+                                                           kCGAnyInputEventType);
+    if (!(seconds >= 0 && seconds < 4294967295.0)) return 1;
+    printf("%u\n", (unsigned)seconds);
+    return 0;
+}
+
+static int display_matches(int mirror) {
+    CGDirectDisplayID displays[64];
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(64, displays, &count)) return 1;
+    for (uint32_t i = 0; i < count; i++) {
+        if (mirror ? CGDisplayIsInMirrorSet(displays[i]) :
+                (!CGDisplayIsBuiltin(displays[i]) && CGDisplayIsActive(displays[i]))) return 0;
+    }
+    return 1;
+}
+
+static int playing_audio(void) {
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 bytes = sizeof device, active = 0;
+    AudioObjectPropertyAddress property = { kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &property, 0, NULL, &bytes, &device)) return 1;
+    property.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere;
+    bytes = sizeof active;
+    return AudioObjectGetPropertyData(device, &property, 0, NULL, &bytes, &active) || !active;
+}
+
+static int mounted(const char *name) {
+    struct statfs *entries;
+    int count = getmntinfo(&entries, MNT_NOWAIT);
+    for (int i = 0; i < count; i++) {
+        const char *path = entries[i].f_mntonname;
+        if (!strncmp(path, "/Volumes/", 9) && !strcmp(path + 9, name)) return 0;
+    }
+    return 1;
+}
+
+static int usb_present(const char *product) {
+    io_iterator_t devices = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"),
+            &devices) != KERN_SUCCESS) return 1;
+    int found = 0;
+    io_object_t device;
+    while (!found && (device = IOIteratorNext(devices))) {
+        CFTypeRef value = IORegistryEntryCreateCFProperty(device, CFSTR("USB Product Name"),
+                kCFAllocatorDefault, 0);
+        char name[512];
+        found = value && CFGetTypeID(value) == CFStringGetTypeID() &&
+            CFStringGetCString((CFStringRef)value, name, sizeof name, kCFStringEncodingUTF8) &&
+            !strcmp(name, product);
+        if (value) CFRelease(value);
+        IOObjectRelease(device);
+    }
+    IOObjectRelease(devices);
+    return !found;
+}
+
+static int cpu_ticks(void) {
+    host_cpu_load_info_data_t cpu;
+    mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
+    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&cpu, &n)) return 1;
+    unsigned long long busy = (unsigned long long)cpu.cpu_ticks[CPU_STATE_USER] +
+        cpu.cpu_ticks[CPU_STATE_NICE] + cpu.cpu_ticks[CPU_STATE_SYSTEM];
+    printf("%llu %llu\n", busy + cpu.cpu_ticks[CPU_STATE_IDLE], busy);
+    return 0;
+}
+
+static int acquire(CFStringRef type, IOPMAssertionID *id) {
+    return IOPMAssertionCreateWithName(type, kIOPMAssertionLevelOn,
+        CFSTR("Dotfiles Blood keep awake"), id) == kIOReturnSuccess;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "idle")) return idle_seconds();
+    if (argc == 3 && !strcmp(argv[1], "focus")) return frontmost(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "interface")) return interface_active(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "cpu")) return cpu_ticks();
+    if (argc == 2 && !strcmp(argv[1], "external")) return display_matches(0);
+    if (argc == 2 && !strcmp(argv[1], "mirror")) return display_matches(1);
+    if (argc == 2 && !strcmp(argv[1], "audio")) return playing_audio();
+    if (argc == 3 && !strcmp(argv[1], "usb")) return usb_present(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "volume")) return mounted(argv[2]);
+    if (argc != 2 || (strcmp(argv[1], "awake") && strcmp(argv[1], "display"))) return 2;
+    IOPMAssertionID system = kIOPMNullAssertionID, display = kIOPMNullAssertionID;
+    if (!acquire(kIOPMAssertionTypePreventUserIdleSystemSleep, &system)) return 1;
+    if (!strcmp(argv[1], "display") &&
+            !acquire(kIOPMAssertionTypePreventUserIdleDisplaySleep, &display)) {
+        IOPMAssertionRelease(system);
+        return 1;
+    }
+    char buf[64];
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, buf, sizeof buf);
+    } while (n > 0 || (n == -1 && errno == EINTR));
+    if (display != kIOPMNullAssertionID) IOPMAssertionRelease(display);
+    IOPMAssertionRelease(system);
+    return n < 0;
+}

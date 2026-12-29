@@ -1,0 +1,24 @@
+#!/bin/zsh
+# No implicit home crawl. Each location must be approved separately.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root=${0:A:h:h}
+ws=${WS:-$root/.build/workstation}
+case ${1:-status} in
+  add|add-text|add-docs|remove) [[ $# == 2 ]] || exit 2 ;;
+  refresh) [[ $# -le 2 ]] || exit 2 ;;
+  clear|repair|status) [[ $# -le 1 ]] || exit 2 ;;
+  watch)
+    [[ $# == 2 ]] || exit 2
+    folder=$("$ws" search-index "$root" watch-path "$2")
+    [[ -d $folder && ${folder:A} == $folder ]] || exit 1
+    [[ -x $root/.build/search-watch ]] || { print -u2 'Run bin/build-search-watch first'; exit 1; }
+    exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" ;;
+  *)
+    print 'workspace-search add|add-text|add-docs|remove|watch LOCATION | refresh [LOCATION] | status | repair | clear'
+    print 'add indexes filenames. add-text also stores small txt, md, blood and rs files locally in SQLite. Choose trusted local folders only.'
+    print 'add-docs also stores PDF and image text. Run bin/build-search-extract to prepare local extraction.'
+    exit 2 ;;
+esac
+exec "$ws" search-index "$root" "${1:-status}" "${2:-}"

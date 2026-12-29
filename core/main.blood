@@ -84,7 +84,7 @@ fn plan(a: Vec<str>) -> str {
         if a[0] == "contexts" { return contexts() }
         if a[0] == "tools" { return tools() }
         if a[0] == "agents" {
-            return "codex|-\nclaude|.claude/CLAUDE.md\ngemini|.gemini/GEMINI.md\nopencode|-\nhermes|.hermes/SOUL.md"
+            return "codex|-\ngemini|.gemini/GEMINI.md\nopencode|-\nhermes|.hermes/SOUL.md"
         }
     }
     if a.len() == 2 {
@@ -105,14 +105,70 @@ fn plan(a: Vec<str>) -> str {
     ""
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
-    if (args.len() == 1 && args[0] == "match") || (args.len() == 2 && args[0] == "index") {
+    if args.len() == 3 && args[0] == "feature" {
+        let result = feature_command(args[1],args[2])?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
+    if args.len() == 3 && args[0] == "power-start" {
+        let action = power_request(args[2])
+        if action.is_empty() { fail problem("Invalid power request") }
+        let result = perform_control(args[1],action)?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
+    if args.len() == 3 && args[0] == "power-state" {
+        std.sys.Stdio.write_out(power_state(args[1],args[2])?)?
+        return
+    }
+    if (args.len() == 3 || args.len() == 4) && args[0] == "search-index" {
+        let location = if args.len() == 4 { args[3].clone() } else { "" }
+        if feature_off("search") && args[2] != "clear" && args[2] != "remove" && args[2] != "status" { fail problem("Indexing disabled") }
+        let result = search_manage(args[1],args[2],location)?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
+    if args.len() == 2 && args[0] == "local-map" {
+        std.sys.Stdio.write_out("${local_map(args[1])?}\n")?
+        return
+    }
+    if args.len() == 3 && args[0] == "job" {
+        std.sys.Stdio.write_out(run_job(args[1],args[2])?)?
+        return
+    }
+    if args.len() == 3 && args[0] == "control" {
+        std.sys.Stdio.write_out("${perform_control(args[1],args[2])?}\n")?
+        return
+    }
+    if args.len() >= 5 && args[0] == "monitor" {
+        let params: Vec<str> = []
+        for i in 5..args.len() { params.push(args[i].clone()) }
+        let result = monitor_command(args[1],args[2],params,args[3]=="yes",args[4]=="yes",false)?
+        std.sys.Stdio.write_out("$result\n")?
+        if args[2]=="doctor" && !result.contains(r#""conflicts":[]"#) { std.sys.Process.exit(1) }
+        if (args[2]=="scan" || args[2]=="sync") && (result=="stale" || result.starts_with(r#"{"version":1,"stale":true"#)) {
+            std.sys.Process.exit(1)
+        }
+        return
+    }
+    if args.len() == 3 && args[0] == "serve" { serve(args[1],args[2])?; return }
+    if args.len() == 2 && args[0] == "scheduled" {
+        std.sys.Stdio.write_out(monitor_command(args[1],"scheduled",[],false,true,false)?)?
+        return
+    }
+    if (args.len() == 1 && (args[0] == "match" || args[0] == "patch" || args[0] == "index-batch")) ||
+        (args.len() == 2 && args[0] == "index") {
         let input = std.bytes.Bytes.new()
         while std.sys.Stdio.read_in(mut input)? > 0 {}
         let text = try { input.to_str()? } catch { std.Malformed { .. } => "" }
         if args[0] == "index" {
             std.sys.Stdio.write_out(std.json.encode(references(args[1], text)))?
+        } else if args[0] == "index-batch" {
+            std.sys.Stdio.write_out(index_batch(text))?
+        } else if args[0] == "patch" {
+            std.sys.Stdio.write_out(patch_input(text))?
         } else {
             std.sys.Stdio.write_out(match_input(text))?
         }

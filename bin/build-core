@@ -15,4 +15,5 @@ fi
 }
 blood check
 blood test
+../bin/build-desktop-adapters
 blood build -o ../.build/workstation
