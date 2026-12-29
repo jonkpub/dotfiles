@@ -189,7 +189,9 @@ for dir in "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/share" "$HOME/.local/
     exit 1
   fi
 done
-for tool in git sqlite3 perl curl; do command -v "$tool" >/dev/null || { print -u2 "Missing $tool"; exit 1; }; done
+required=(git sqlite3 perl curl)
+if [[ "$switchblade" == yes ]]; then required+=(python3); fi
+for tool in "${required[@]}"; do command -v "$tool" >/dev/null || { print -u2 "Missing $tool"; exit 1; }; done
 if [[ "$builder" == Thorn ]]; then
   bin/build-stack core
 else

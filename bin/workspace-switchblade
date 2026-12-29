@@ -6,6 +6,10 @@ cd "${0:A:h:h}"
 mode="${1:---preview}"
 [[ ( $# -le 1 && "$mode" == (--preview|--apply|--refresh|--start|--show) ) || ( "$mode" == --open && $# == 2 ) ]] || exit 2
 if [[ $mode == --refresh ]]; then exec bin/workspace-query status; fi
+if [[ $mode != --preview ]] && ! command -v python3 >/dev/null; then
+  print -u2 'Missing python3 for Switchblade.'
+  exit 1
+fi
 for value in "$HOME" "${SWITCHBLADE_HOME:-$HOME}"; do
   [[ $value == /* && $value != / && $value == ${value:A} && $value != *\\* &&
      $value != [[:space:]]* && $value != *[[:space:]] && $value != *[[:cntrl:]]* ]] ||

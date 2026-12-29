@@ -38,8 +38,9 @@ for package manager permissions and the terminal fallback.
 ## Set up a workspace manually
 
 Start in the checkout with Zsh, Git, sqlite3, Perl, curl and the
-[build prerequisites](docs/dev-stack.md#build). No AI provider or account
-is required. Preview first, then apply the same setup.
+[build prerequisites](docs/dev-stack.md#build). Switchblade setup and
+launch require Python 3. No AI provider or account is required.
+Preview first, then apply the same setup.
 
 ```sh
 bin/workspace setup

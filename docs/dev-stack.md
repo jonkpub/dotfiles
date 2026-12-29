@@ -21,8 +21,9 @@ applies it. The remote command in the README clones the main branch into
 `~/dotfiles`. Set `DOTFILES_DIR` to choose a different absolute path.
 Repeat runs reuse the expected origin without pulling over changes.
 
-- Linux uses sudo for packages through apt, pacman or dnf. These include
-  Git, sqlite3, Perl, Zsh, build tools, certificates and desktop runtime libraries. Casket
+- The x86-64 Linux installer uses sudo for packages through apt, pacman or dnf.
+  These include Python 3 for Switchblade, Git, sqlite3, Perl, Zsh, build tools,
+  certificates and desktop runtime libraries. Casket
   supplies the pinned compiler and development headers. The Linux build
   targets glibc 2.38+ and needs a Vulkan driver for the window.
 - On macOS, accept Apple's Command Line Tools dialog if prompted. Keep

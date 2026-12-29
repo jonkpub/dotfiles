@@ -30,7 +30,7 @@ system_packages() {
     return
   fi
   if have apt-get; then
-    for p in git sqlite3 fd-find xdg-utils wl-clipboard xclip curl ca-certificates zsh perl tar gzip unzip build-essential lld libwayland-client0 libxkbcommon0 \
+    for p in git sqlite3 fd-find xdg-utils wl-clipboard xclip curl ca-certificates zsh python3 perl tar gzip unzip build-essential lld libwayland-client0 libxkbcommon0 \
       libxcb1 libxcb-randr0 libfontconfig1 libfreetype6 libharfbuzz0b libvulkan1 pkg-config libglib2.0-dev libglib2.0-bin; do
       [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || :) == installed ]] || missing+=("$p")
     done
@@ -39,10 +39,10 @@ system_packages() {
       sudo apt-get install -y --no-install-recommends "${missing[@]}"
     fi
   elif have pacman; then
-    sudo pacman -S --needed --noconfirm git sqlite fd xdg-utils wl-clipboard xclip curl ca-certificates zsh perl tar gzip unzip \
+    sudo pacman -S --needed --noconfirm git sqlite fd xdg-utils wl-clipboard xclip curl ca-certificates zsh python perl tar gzip unzip \
       base-devel lld wayland libxkbcommon libxcb fontconfig freetype2 harfbuzz vulkan-icd-loader pkgconf glib2
   elif have dnf; then
-    sudo dnf install -y git sqlite fd-find xdg-utils wl-clipboard xclip perl-Unicode-Normalize perl-JSON-PP curl ca-certificates zsh perl-Digest-SHA tar gzip unzip gcc gcc-c++ make lld \
+    sudo dnf install -y git sqlite fd-find xdg-utils wl-clipboard xclip perl-Unicode-Normalize perl-JSON-PP curl ca-certificates zsh python3 perl-Digest-SHA tar gzip unzip gcc gcc-c++ make lld \
       wayland-libs libxkbcommon libxcb fontconfig freetype harfbuzz vulkan-loader pkgconf-pkg-config glib2-devel
   else
     die 'Supported Linux package managers are apt, pacman and dnf.'

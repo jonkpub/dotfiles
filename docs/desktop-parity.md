@@ -81,10 +81,14 @@ scope of a check, not approval to retire an OS service. The extension is
 
 ### Integration evidence
 
-Last verified Switchblade release: **v0.1.10**,
-[`8f85e6a`](https://github.com/anomalyco/switchblade/commit/8f85e6ad6618a763453615b97bc6b0a04fd09fd4).
-Each new build resolves the current stable release. The macOS test used
-the signed, notarized Apple Silicon app and an isolated profile. The
+Each new build resolves the current stable Switchblade release. The last
+verified versions are **v0.1.11** on macOS
+([`181b3a0`](https://github.com/anomalyco/switchblade/commit/181b3a0a352d9614a3cd1efe458cc9d212c9bcdc))
+and **v0.1.10** on Omarchy ARM64
+([`8f85e6a`](https://github.com/anomalyco/switchblade/commit/8f85e6ad6618a763453615b97bc6b0a04fd09fd4)).
+The macOS tests used signed, notarized Apple Silicon apps on both versions.
+With an isolated profile, all 17 commands, empty-index rescans, settings
+rollback and recovery after a failed plugin activation passed on both. The
 [Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
 ran under Apple Virtualization with Hyprland 0.57.2, software Vulkan and
 a volatile overlay. Both launcher and extension were built in that guest.
