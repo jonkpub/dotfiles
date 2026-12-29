@@ -5,15 +5,21 @@ setopt errexit nounset pipefail
 root="${0:A:h:h}"
 bin="$root/bin"
 export DOTFILES_SOURCE_DIR="$root"
-export PATH="$root/.build/runtime/node/bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 command_name="${1:-setup}"
 if (( $# )); then shift; fi
+# Stage-one storage diagnostics use the original host Python, not checkout builds.
+if [[ "$command_name" == (storage|cache) ]]; then
+  exec python3 -I "$root/lib/workspace_storage.py" "$command_name" "$@"
+fi
+export PATH="$root/.build/runtime/node/bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 usage() {
   cat <<'USAGE'
 workspace setup [--apply] [--daily] [--host] [--no-sync]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
 workspace configs | edit NAME
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
+workspace storage [status|plan] [--profile desktop|headless|agent] [--json]
+workspace cache status | cache gc --plan [--profile desktop|headless|agent] [--json]
 workspace apps [--apply] [--only TOOL]
 workspace apps [--apply] --only transfuse [--accept-license]
 workspace apps [--apply] --only bleed [--backend native|docker] [--cli-only]
