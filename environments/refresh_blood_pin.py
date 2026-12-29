@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Refresh release metadata in an isolated checkout; never install or publish.
+
+Fetch the stable release only, verify release digests and exact tag commit,
+then update the compiler consumers and resolve/migrate the dashboard in CI.
+"""
+import json
+import re
+import subprocess
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = 'https://github.com/anomalyco/blood'
+FILES = ('README.md', 'bin/build-blood-tools', 'bin/build-core', 'bin/stage-dashboard', 'bin/with-blood', 'bootstrap.sh', 'build/blood.js', 'core/map.blood', 'docs/dev-stack.md', 'environments/README.md', 'environments/setup.sh', 'environments/verify.sh', 'lib/toolchain.mjs', 'tests/toolchain.test.mjs')
+PLATFORMS = ('linux-x86_64', 'linux-arm64', 'macos-arm64')
+
+def version(text):
+    if not re.fullmatch(r'\d+\.\d+\.\d+', text):
+        raise ValueError('not a stable numeric release')
+    return tuple(map(int, text.split('.')))
+
+def release_metadata(release, current, old_hashes, refs, sums):
+    tag = release['tag_name']
+    if release.get('draft') or release.get('prerelease') or not tag.startswith('v'):
+        raise ValueError('not a stable release')
+    new = tag[1:]
+    if version(new) <= version(current):
+        return None
+    expected = {f'blood-{new}-{p}.tar.gz' for p in PLATFORMS}
+    assets = [a for a in release['assets'] if a['name'] in expected]
+    if len(assets) != len(expected) or {a['name'] for a in assets} != expected:
+        raise ValueError('release missing a supported platform')
+    hashes = {}
+    for asset in assets:
+        name = asset['name']; digest = asset.get('digest', '')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest or '') or sums.get(name) != digest[7:]:
+            raise ValueError('missing or inconsistent release digest: ' + name)
+        if asset['browser_download_url'] != f'{REPO}/releases/download/{tag}/{name}':
+            raise ValueError('unexpected asset URL')
+        platform = name.removeprefix(f'blood-{new}-').removesuffix('.tar.gz')
+        hashes[old_hashes[platform]] = digest[7:]
+    commit = refs.get('refs/tags/'+tag+'^{}', refs.get('refs/tags/'+tag,''))
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('missing tag commit')
+    return new, hashes, commit
+
+def fetch(url):
+    with urlopen(Request(url, headers={'User-Agent':'dotfiles-blood-pin-refresh'}), timeout=30) as response:
+        return response.read(2_000_000)
+
+def main():
+    sumsfile = ROOT/'core/SHA256SUMS'
+    current = re.search(r'blood-(\d+\.\d+\.\d+)-linux-x86_64', sumsfile.read_text())[1]
+    release = json.loads(fetch('https://api.github.com/repos/anomalyco/blood/releases/latest'))
+    new = release['tag_name'].removeprefix('v')
+    if version(new) <= version(current):
+        print('Already on latest stable Blood:', current); return
+    refs = dict((ref, sha) for sha, ref in (line.split() for line in subprocess.check_output(['git','ls-remote',REPO+'.git','refs/tags/'+release['tag_name'],'refs/tags/'+release['tag_name']+'^{}'],text=True).splitlines()))
+    old_hashes = {p: re.search(r'([0-9a-f]{64})  blood-'+re.escape(current)+'-'+re.escape(p)+r'\.tar\.gz',sumsfile.read_text())[1] for p in PLATFORMS}
+    sums = dict((name, sha) for sha,name in (line.split() for line in fetch(f'{REPO}/releases/download/v{new}/SHA256SUMS.txt').decode().splitlines() if line.strip()))
+    result = release_metadata(release,current,old_hashes,refs,sums)
+    if result is None: return
+    new, hashes, commit = result
+    oldrev = re.search(r'^rev=([0-9a-f]{40})$',(ROOT/'bin/build-blood-tools').read_text(),re.M)[1]
+    for filename in (*FILES, 'core/SHA256SUMS'):
+        p=ROOT/filename; text=p.read_text().replace(current,new).replace(oldrev,commit)
+        for old,newhash in hashes.items(): text=text.replace(old,newhash)
+        p.write_text(text)
+    print(f'Blood {current} -> {new}, {commit}; run migration and tests before publishing')
+
+if __name__ == '__main__': main()

@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $# == 1 && ( $1 == headless || $1 == agent ) ]] || exit 2
 export PATH="$HOME/.local/bin:$PATH"
-[[ $(blood --version) == 'blood 0.0.20 '* ]]
+[[ $(blood --version) == 'blood 0.0.26 '* ]]
 [[ $(thorn --version) == 'thorn 0.3.12' ]]
 [[ $(casket --version) == 'casket 0.1.0' ]]
 [[ $(node --version) == v24.22.3 ]]

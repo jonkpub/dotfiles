@@ -18,7 +18,7 @@ Repeat runs reuse the expected origin without pulling over changes.
   supplies the pinned compiler and development headers. The Linux build
   targets glibc 2.38+ and needs a Vulkan driver for the window.
 - On macOS, accept Apple's Command Line Tools dialog if prompted.
-- Compatible Node 24+ with npm, Blood 0.0.20 and Thorn 0.3.12 are reused.
+- Compatible Node 24+ with npm, Blood 0.0.26 and Thorn 0.3.12 are reused.
   Missing versions are downloaded into the checkout's ignored
   `.build/runtime` and verified against pinned SHA-256 hashes. The workspace
   launcher adds them to its own PATH. No system Node or developer toolchain
@@ -50,7 +50,7 @@ leaves its installation alone. If a step fails, retry it independently.
 Install [Thorn 0.3.12](https://github.com/anomalyco/thorn/releases/tag/v0.3.12)
 and use a host that supports Casket. Linux amd64 requires unprivileged user
 namespaces and nested mounts. For dashboard package resolution also install
-[Blood 0.0.20](https://github.com/anomalyco/blood/releases/tag/v0.0.20)
+[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 and Clang 19+. Apple Silicon needs Apple's developer tools. Thorn currently
 requires macOS 26+ there. The tested build platform is Linux amd64.
 
@@ -75,7 +75,7 @@ compilation through Casket. The build never switches your Thorn user profile.
 Linux GUI execution needs Vulkan, Wayland or X11, XKB, Fontconfig, FreeType and
 HarfBuzz. The Casket build puts wgpu-native beside the binary. If namespaces
 are unavailable, use `bin/build-core` and `bin/build-dashboard` for host builds
-with the [Blood UI dependencies](https://github.com/anomalyco/blood/tree/v0.0.20/pkg/ui)
+with the [Blood UI dependencies](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/ui)
 installed locally. A Linux build without the native development headers can
 only display terminal output. Use a fresh build if changing build methods.
 
@@ -84,7 +84,7 @@ only display terminal output. Use a fresh build if changing build methods.
 `bin/workspace setup` previews the workspace. Add `--apply` to build and
 install. The script uses Thorn when available. With `--host` or without
 Thorn it uses the host compiler and UI libraries. If needed it fetches a
-temporary Blood 0.0.20 release verified against `core/SHA256SUMS`. It runs
+temporary Blood 0.0.26 release verified against `core/SHA256SUMS`. It runs
 `npm ci --ignore-scripts`, so the checkout's node_modules will be rebuilt.
 Even with `--no-sync`, a build may fetch dependencies. The underlying
 `install-core` command stays strict unless given `--keep-local`.
@@ -131,8 +131,8 @@ cargo install --locked --path integrations/netwatch
 
 ## Blood utilities and Homebrew
 
-Run `bin/build-blood-tools` with Blood 0.0.20 to compile the eleven official
-[Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.20/apps)
+Run `bin/build-blood-tools` with Blood 0.0.26 to compile the eleven official
+[Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.26/apps)
 into `.build/blood-bin`. The host build checks the exact release commit and
 archives its package sources. Set `BLOOD_SOURCE` to reuse a matching Git checkout.
 

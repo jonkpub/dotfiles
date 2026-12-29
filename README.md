@@ -134,7 +134,7 @@ stay in their native formats.
 
 Each checkout needs a native planner. On Linux use Clang 16+, Git, Zsh,
 curl, tar and shasum. On Apple Silicon use macOS 15+ and Xcode Command Line
-Tools. Blood 0.0.20 has no pinned Intel macOS release here.
+Tools. Blood 0.0.26 has no pinned Intel macOS release here.
 
 ```sh
 cd ~/dotfiles
@@ -145,7 +145,7 @@ bin/install-core
 The explicit fetch downloads a temporary compiler, checks it against
 [the release hashes](core/SHA256SUMS), runs Blood checks and tests, and
 builds `.build/workstation`. Run `bin/build-core` without the flag when
-Blood 0.0.20 is already on PATH. Rebuild after changing the Blood sources.
+Blood 0.0.26 is already on PATH. Rebuild after changing the Blood sources.
 Normal use of the five workstation commands needs no compiler or network.
 The installer defaults to an installation preview. The map refresher
 defaults to writing the private map.
@@ -158,7 +158,7 @@ profile links and command availability flags. It checks duplicate and unsafe
 targets and desktop ownership. Missing optional tools are informational.
 Use `npm test` for the audit fixtures.
 
-On Linux amd64, `bin/pack-core` uses Node 24, Blood 0.0.20, Clang, static libc and
+On Linux amd64, `bin/pack-core` uses Node 24, Blood 0.0.26, Clang, static libc and
 [bpack](https://github.com/anomalyco/bpack/tree/1b916d47e8befbac98a46b037a7fa7971597f119)
 on PATH. Build that bpack revision separately with Blood 0.0.19 and its
 upstream build.sh. The command compares all three static and native link
@@ -235,7 +235,7 @@ Git repositories. Existing targets are always refused.
 
 See the [development stack guide](docs/dev-stack.md) for prerequisites,
 project watchpoints, staged skill updates and rollback. With Thorn 0.3.12,
-Blood 0.0.20, Node 24 and the native development tools installed, run:
+Blood 0.0.26, Node 24 and the native development tools installed, run:
 
 ```sh
 npm ci --ignore-scripts

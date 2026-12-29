@@ -62,13 +62,20 @@ work=$(mktemp -d "$store/.headless.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
 fetch(){ local url=$1 sha=$2; curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$work/archive"; (cd "$work" && printf '%s  archive\n' "$sha" | shasum -a 256 -c -); }
 install_archive(){ local name=$1 url=$2 hash=$3 strip=$4; [[ ! -L "$store/$name" ]] || die "redirected runtime: $name"; if [[ ! -d "$store/$name" ]]; then fetch "$url" "$hash"; mkdir -- "$work/$name"; tar -xzf "$work/archive" --strip-components="$strip" -C "$work/$name"; mv -T -- "$work/$name" "$store/$name"; fi; }
 install_archive node https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.gz 061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2 1
-install_archive blood https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-linux-x86_64.tar.gz 84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 0
+[[ ! -L "$store/blood" && ( ! -e "$store/blood" || -d "$store/blood" ) ]] || die 'unsafe blood runtime'
+if [[ $("$store/blood/blood" --version 2>/dev/null || :) != 'blood 0.0.26 '* ]]; then
+  fetch https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+  mkdir "$work/blood"; tar -xzf "$work/archive" -C "$work/blood"
+  [[ $("$work/blood/blood" --version) == 'blood 0.0.26 '* ]] || die 'Blood archive version mismatch'
+  if [[ -d "$store/blood" ]]; then mv "$store/blood" "$(mktemp -d "$store/blood.previous.XXXXXXXX")/blood"; fi
+  mv -T "$work/blood" "$store/blood"
+fi
 [[ ! -L "$store/thorn" ]] || die 'redirected thorn runtime'
 if [[ ! -d "$store/thorn" ]]; then fetch https://github.com/anomalyco/thorn/releases/download/v0.3.12/thorn-linux-x64 1e649a819ae299f69cac0bd3bbdff0af6b02d38dd8f34481c8883407724870cd; mkdir "$work/thorn"; chmod 755 "$work/archive"; mv "$work/archive" "$work/thorn/thorn"; mv -T "$work/thorn" "$store/thorn"; fi
 install_archive casket https://github.com/anomalyco/casket/releases/download/v0.1.0/casket-0.1.0-linux-x64.tar.gz e516ec7fc9d4675de8ebc45266118bdedaaf3a9a6165f8f57dcf52bb4039727b 0
 export PATH="$store/node/bin:$store/blood:$store/thorn:$store/casket:$root/.build/blood-bin:$dest:$PATH"
 [[ $(node --version) == v24.22.3 ]] || die 'node pin mismatch'
-[[ $(blood --version) == 'blood 0.0.20 '* ]] || die 'blood pin mismatch'
+[[ $(blood --version) == 'blood 0.0.26 '* ]] || die 'blood pin mismatch'
 [[ $(thorn --version) == 'thorn 0.3.12' ]] || die 'thorn pin mismatch'
 [[ $(casket --version) == 'casket 0.1.0' ]] || die 'casket pin mismatch'
 blood --version; thorn --version; node --version
@@ -76,7 +83,7 @@ cd "$root"; npm ci --ignore-scripts --no-audit --no-fund
 bin/build-core
 # Rebuild all utilities, not only if one is missing, on a partial previous install.
 missing=no; for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm; do if [[ ! -x "$root/.build/blood-bin/$tool" ]] || ! "$root/.build/blood-bin/$tool" --version >/dev/null; then missing=yes; fi; done
-[[ "$missing" == no ]] || bin/build-blood-tools
+[[ "$missing" == no && -f "$root/.build/blood-bin/.blood-version" && $(cat "$root/.build/blood-bin/.blood-version") == 0.0.26 ]] || bin/build-blood-tools
 # Safe persistent links, not shell startup edits. Do not replace user files.
 link(){ local source=$1 target=$2; if [[ -L "$target" && $(readlink "$target") == "$source" ]]; then return; fi; if [[ -e "$target" || -L "$target" ]]; then printf 'Keeping existing %s\n' "$target"; return; fi; ln -s -- "$source" "$target"; }
 for tool in node npm npx; do [[ -e "$store/node/bin/$tool" ]] && link "$store/node/bin/$tool" "$dest/$tool"; done

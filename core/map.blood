@@ -9,7 +9,7 @@ fn render_map(a: Vec<str>) -> str {
     if a[10] == "yes" {
         text.push("- Agentd: private checkout present at ~/Projects/labs/agentd. Read STATUS.md before use. Checkout presence does not prove service health.\n")
     }
-    text.push("\n## Anomaly development\n\n- Workstation planner: Blood 0.0.20\n")
+    text.push("\n## Anomaly development\n\n- Workstation planner: Blood 0.0.26\n")
     text.push("- Prefer Blood tools when supported. Run bin/dev-stack toolchain to check versions and compatibility.\n")
     for tool in tools().split(" ") {
         let present = a[11].split(" ").contains(tool)

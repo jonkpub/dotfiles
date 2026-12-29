@@ -128,8 +128,8 @@ fn show_tool(t: Tool, group: u64) -> bool {
 
 fn segments(mut v: ui.View<Msg>, group: u64) {
     let cell = if v.width()>=1000.0 { 129.0f32 } else if v.width()>=760.0 { 108.0f32 } else { 88.0f32 }
-    let left = v.spring("start",group.to_f32()*cell,ui.motion.LEAD)
-    let end = v.spring("end",(group+1).to_f32()*cell,ui.motion.TRAIL)
+    let left = v.spring("start",group.to_f32()*cell,motion.LEAD)
+    let end = v.spring("end",(group+1).to_f32()*cell,motion.TRAIL)
     let track = v.style(ui.Style {border_w: 1.0,border: .Some(rgb(0x383839)),radius: 12.0,pad: ui.Insets.all(3.0)})
     v.stack("groups",ui.Box { w: .Fixed(4.0*cell+6.0),h: .Fixed(40.0),style: track }) { mut v =>
         let button = button_shell(mut v,false)
