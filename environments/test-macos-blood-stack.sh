@@ -8,7 +8,15 @@ expected=${1:?expected Blood version required}
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+# Thorn deliberately seals its store read-only. Only unseal the isolated
+# scratch directory we created, never a user's installed store.
+cleanup(){
+  local rc=$?
+  trap - EXIT
+  chmod -R u+rwX "$work" && rm -rf -- "$work" || { echo 'scratch cleanup failed' >&2; (( rc != 0 )) || rc=1; }
+  exit "$rc"
+}
+trap cleanup EXIT
 export HOME="$work/home"
 mkdir "$HOME"
 export XDG_CACHE_HOME="$HOME/.cache" XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"

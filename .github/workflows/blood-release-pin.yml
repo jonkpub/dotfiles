@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ['.github/workflows/blood-release-pin.yml', '.github/workflows/environment-profiles.yml', 'environments/test-*.sh', 'environments/test_candidate_gate.py', 'bin/build-blood-tools', 'tools.js', 'build/blood.js', 'core/SHA256SUMS']
+    paths: ['.github/workflows/blood-release-pin.yml', '.github/workflows/environment-profiles.yml', 'environments/test-*.sh', 'environments/test_candidate_gate.py', 'bin/build-blood-tools', 'tools.js', 'build/blood.js', 'project.js', 'core/SHA256SUMS']
 permissions:
   contents: read
 concurrency:
