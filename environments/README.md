@@ -6,7 +6,7 @@ Install targets are independent of those profiles:
 | Target | Intended use | Installs |
 |---|---|---|
 | `desktop` | Personal macOS or Linux workstation | Existing bootstrap, profiles, native dashboard and integrations picker |
-| `headless` | Linux x86-64 CLI VM / dev container | System development packages, Node 24.22.3, Blood 0.0.26 + eleven utilities, Thorn 0.3.12, Casket 0.1.0, locked PsychoScript 0.21.0 and headless planner / monitor CLI |
+| `headless` | Linux x86-64 CLI VM / dev container | System development packages, Node 24.22.3, Blood 0.0.26 + seventeen utilities, Thorn 0.3.12, Casket 0.1.0, locked PsychoScript 0.21.0 and headless planner / monitor CLI |
 | `agent` | Cloud coding environment | Headless stack plus OpenCode 2.6.7, canonical AGENTS.md pointer and the anomaly-stack skill; fresh private System Map when installed at ~/dotfiles |
 
 ```bash
