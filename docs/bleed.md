@@ -45,7 +45,9 @@ or MCP registration.
   build, document inspection, CPU PNG rendering and MCP inspection on
   Apple silicon with LLVM/LLD 22.1.0 (private prerequisites); the full
   native WASM editor and site build also passed. The helper's complete Mac
-  installation and browser runtime still require verification.
+  installation still requires verification. The upstream native AppKit app
+  was independently assembled, ad-hoc signed, installed and verified offline
+  with a local loopback HTTP smoke test; this helper does not install it.
 - **Linux x64/arm64 Docker** is the officially documented platform route.
   Explicitly apply with `--backend docker` if an accessible local Docker
   Unix socket exists. Remote host/context selections, sudo, daemon installs
@@ -111,6 +113,28 @@ project_open, remote URLs or other external actions. To expose tools to an
 agent, first enforce separate filesystem and network isolation, a tool/path
 allowlist and applicable confirmation controls; prompt rules alone do not
 enforce these boundaries.
+
+For a reproducible agent edit, copy the fixture, bind MCP to that copy, and
+call the reviewed local `text_set` tool with
+`{"id":"n_1:68","text":"BLEED EDIT OK"}`. Close the stdio process, then
+reopen the saved copy and verify the edit in a fresh process:
+
+```sh
+cp "$fixture/showcase.bleed" "$fixture/edit.bleed"
+# Run the same isolated MCP invocation above with --file "$fixture/edit.bleed".
+# After the text_set call and process exit:
+env -i HOME="$fixture/home" PATH=/usr/bin:/bin "$bleed" \
+  --file "$fixture/edit.bleed" exec node.get '{"id":"n_1:68"}'
+env -i HOME="$fixture/home" PATH=/usr/bin:/bin "$bleed" \
+  --file "$fixture/edit.bleed" exec doc.info
+env -i HOME="$fixture/home" PATH=/usr/bin:/bin "$bleed" \
+  --file "$fixture/edit.bleed" render --renderer cpu -o "$fixture/edited.png"
+```
+
+This exact synthetic copy/edit/save/reopen/render sequence passed on Linux
+and Mac. The document digest changed, the original file remained unchanged,
+and the edited CPU preview changed 3,626 pixels in the title bounding box.
+Review the editable file and image before considering a real project edit.
 
 The optional Docker image can provide stronger fixture isolation: once an
 explicit local build succeeds, read the exact image ID from the build receipt
