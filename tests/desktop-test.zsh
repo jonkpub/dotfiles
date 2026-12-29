@@ -19,7 +19,13 @@ if bin/workspace switchblade --unknown; then exit 1; fi
 bin/dev-stack doctor --json | grep -F '"conflicts":[]' >/dev/null
 bin/dev-stack provision --json | grep -F '"applied":false' >/dev/null
 if bin/dev-stack resolve --apply fake; then exit 1; fi >/dev/null 2>&1
-if bin/workspace-action queue install/bogus-0; then exit 1; fi
+for id in bogus-0 transfuse transfuse-0 bleed bleed-0 $'blood-0\nbogus'; do
+  if bin/workspace-action queue "install/$id"; then exit 1; fi
+done
+for app in transfuse bleed; do
+  .build/workstation monitor "$PWD" integrations no no |
+    awk -F '\t' -v app="$app" '$1 == app && $3 == "workspace apps --only " app && NF == 6 && !$6 { found=1 } END {exit !found}'
+done
 [[ ! -e $HOME/.local/share/workstation/activity ]]
 if [[ -f .build/switchblade-template.wasm ]]; then
   mkdir "$HOME/one" "$HOME/two"

@@ -38,7 +38,10 @@ workspace search [status|add|add-text|add-code|add-docs|add-scans|remove|watch|r
 workspace files [NAME] | processes | power [DURATION] | workspaces | maintenance | startup | dictation [--text]
 workspace configs | edit NAME | switchblade [--preview | --apply | --refresh | --start | --show]
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
-workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
+workspace apps [--apply] [--only TOOL]
+workspace apps [--apply] --only transfuse [--accept-license]
+workspace apps [--apply] --only bleed [--backend native|docker] [--cli-only]
+workspace code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
 USAGE
 }

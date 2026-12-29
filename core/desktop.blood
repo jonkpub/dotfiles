@@ -120,6 +120,10 @@ fn row(mut out: str,id: str,title: str,sub: str,badge: str,detail: str,action: s
 
 fn integrations(os: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let list = ""
+    // These workflows require separate license or source-build decisions.
+    // Show the preview command without exposing an install action.
+    row(mut list,"transfuse","Transfuse","workspace apps --only transfuse","License opt-in","Preview local synthetic HTTP fixtures in the terminal.","")
+    row(mut list,"bleed","Bleed","workspace apps --only bleed","Source build","Preview local design tools in the terminal.","")
     let linux = os != "darwin"
     let home = home_dir()
     let scheduled = exists("$home/Library/LaunchAgents/org.jonkpub.dev-stack.plist") ||

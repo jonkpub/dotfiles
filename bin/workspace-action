@@ -28,7 +28,9 @@ mkdir -p "$state"
 if [[ $2 != sync ]]; then
   [[ $2 == install/* ]] || exit 2
   pick=${2#install/}
-  .build/workstation monitor "$root" integrations no no | tail -n +2 | cut -f1 | grep -Fx -- "$pick" >/dev/null
+  [[ $pick =~ '^[a-z]+-[0-9]+$' ]] || exit 2
+  .build/workstation monitor "$root" integrations no no |
+    awk -F '\t' -v id="$pick" 'NR > 1 && NF == 6 && $1 == id && $6 == "install" { found=1 } END { exit !found }'
 fi
 if [[ $1 == queue ]]; then
   bin/workspace-action job "$2" </dev/null >/dev/null 2>&1 &!
