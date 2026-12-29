@@ -4,6 +4,7 @@ emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
 repo=${0:A:h:h}
+source "$repo/bin/switchblade-release.zsh"
 tmp=$(mktemp -d "$repo/.plugin-test.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 root="$tmp/test checkout"
@@ -77,7 +78,9 @@ chmod +x bin/* .build/workstation
 release() {
   print "$1" > integrations/switchblade/switchblade.toml
   printf '\0asm%s%s' "$1" ${(r:64::~:)${:-DOTFILES_LOCAL_KEY_V1}} > .build/switchblade-template.wasm
-  print "v0.0.1 ${(l:40::b:)${:-b}} $(shasum -a 256 .build/switchblade-template.wasm | cut -d ' ' -f 1)" > .build/switchblade-sdk
+  local digest
+  digest=$(switchblade_sha256 .build/switchblade-template.wasm)
+  print "v0.0.1 ${(l:40::b:)${:-b}} $digest" > .build/switchblade-sdk
 }
 apply() { fault=${1:-ok} bin/workspace-switchblade --apply > "$HOME/output" 2>&1; }
 fail() {

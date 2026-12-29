@@ -18,7 +18,10 @@ launcher_fixture() {
   cp "$pack/switchblade.toml" "$fixture/integrations/switchblade/"
   printf '\0asm%s' ${(r:64::~:)${:-DOTFILES_LOCAL_KEY_V1}} > "$fixture/.build/switchblade-template.wasm"
   "$fixture/bin/workspace-pair" "$pack"
-  local compiled=$(shasum -a 256 "$fixture/.build/switchblade-template.wasm" | cut -d ' ' -f 1)
+  local compiled manifest
+  source "$repo/bin/switchblade-release.zsh"
+  compiled=$(switchblade_sha256 "$fixture/.build/switchblade-template.wasm")
+  manifest=$(switchblade_sha256 "$pack/switchblade.toml")
   print "v1.2.3 ${(l:40::a:)${:-a}} $compiled" > "$fixture/.build/switchblade-sdk"
-  print "$compiled $(shasum -a 256 "$pack/switchblade.toml" | cut -d ' ' -f 1)" > "$state/plugin.sha256"
+  print "$compiled $manifest" > "$state/plugin.sha256"
 }

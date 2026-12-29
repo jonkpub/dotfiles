@@ -59,7 +59,8 @@ def config():
     require(not os.environ.get("SWITCHBLADE_CONTROL_SOCK"), "custom socket unsupported")
     if custom:
         root = absolute(custom)
-        require(home in root.parents, "SWITCHBLADE_HOME must be below HOME")
+        require(home in root.parents and root != home / ".local/share/switchblade",
+                "Use a dedicated Switchblade store below HOME")
         cache = root / "cache"
         path, sock = root / "config", root / "control.sock"
     else:
@@ -145,12 +146,20 @@ def bindings(pairs):
     return aliases, keys, "".join(rows).encode()
 
 
-def pins(commands, hide):
+def pins(commands, hide, first):
     require(all(cmd in BUILTINS for cmd in commands), "expected screenshots, files or power")
     keys = [f"{PACK}/{cmd}" for cmd in commands]
     require(len(set(keys)) == len(keys), "duplicate request")
-    hidden = [BUILTINS[cmd] for cmd in commands] if hide else []
-    rows = [f"P\t{key}\n" for key in keys] + [f"X\t{key}\n" for key in hidden]
+    # Switchblade's Linux catalog has Search Files, but neither Keep Awake
+    # nor Search Screenshots. Never pre-hide an unrelated future command.
+    hidden = [BUILTINS[cmd] for cmd in commands
+              if hide and (sys.platform == "darwin" or cmd == "files")]
+    require(not hide or hidden, "No matching built-in on this platform; omit --hide-builtins")
+    # Match OverrideStore.encode_tsv. File order is authoritative when
+    # importing older files whose pins lack an explicit ordinal.
+    require(first >= 0, STALE)
+    rows = [f"P\t{key}\t{i}\n" for i, key in enumerate(keys, first)]
+    rows.extend(f"X\t{key}\n" for key in hidden)
     return set(keys), set(hidden), "".join(rows).encode()
 
 
@@ -230,10 +239,7 @@ def main():
     mode.add_argument("--rollback", metavar="DIGEST", help="same bindings, order and preview digest")
     parser.add_argument("--quit-confirmed", action="store_true")
     args = parser.parse_args()
-    if args.pin:
-        aliases = None
-        keys, hidden, rows = pins(args.bindings, args.hide_builtins)
-    else:
+    if not args.pin:
         require(not args.hide_builtins, "--hide-builtins requires --pin")
         hidden = set()
         aliases, keys, rows = bindings(args.bindings)
@@ -243,6 +249,10 @@ def main():
         snapshot = read(fd, FILE)
         data, info = snapshot
         undo = args.rollback is not None
+        if args.pin:
+            aliases = None
+            first = data.count(b"\nP\t") - (len(args.bindings) if undo else 0)
+            keys, hidden, rows = pins(args.bindings, args.hide_builtins, first)
         if undo:
             require(data.endswith(rows), STALE)
             original = data[:-len(rows)]

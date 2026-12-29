@@ -112,7 +112,11 @@ reject route --hide-builtins screenshots=shots
 reject route --pin screenshots=shots
 reject route --pin reveal
 reject route --pin files files
-reject route $pins --hide-builtins
+if [[ $OSTYPE == darwin* ]]; then
+  reject route $pins --hide-builtins
+else
+  reject route --pin power screenshots --hide-builtins
+fi
 cat "$tmp/base" > "$tmp/personal"
 printf 'P\tcmd:clipboard\nA\tshots\text:dotfiles/screenshots\nH\tcmd:keep_awake\t13\t35\t✦P\n' >> "$tmp/personal"
 cp "$tmp/personal" "$file"
@@ -122,10 +126,10 @@ pin_token=${preview##*DIGEST }
 cmp "$tmp/personal" "$file"
 reject route $pins --apply "$pin_token"
 route $pins --apply "$pin_token" --quit-confirmed
-printf 'P\text:dotfiles/screenshots\nP\text:dotfiles/files\nP\text:dotfiles/power\n' > "$tmp/pins"
+printf 'P\text:dotfiles/screenshots\t2\nP\text:dotfiles/files\t3\nP\text:dotfiles/power\t4\n' > "$tmp/pins"
 cat "$tmp/personal" "$tmp/pins" | cmp - "$file"
 reject route $pins
-# A native save adds ordinals. Never remove matching keys from a changed snapshot.
+# A native save can normalize older pins. Never edit a changed snapshot.
 awk -F '\t' '$1=="P" && NF==2 {print $0 "\t" ++i; next} {print}' "$file" > "$tmp/resaved"
 cp "$tmp/resaved" "$file"
 if route $pins --rollback "$pin_token" --quit-confirmed 2>"$tmp/error"; then exit 1; fi
@@ -136,11 +140,11 @@ cat "$tmp/personal" "$tmp/pins" > "$file"
 route $pins --rollback "$pin_token" --quit-confirmed
 cmp "$tmp/personal" "$file"
 printf '# switchblade-overrides v2\nP\tcmd:clipboard\t0\nA\tshots\text:dotfiles/screenshots\nH\tcmd:clipboard\t3\t9\t⌘⇧V\nK\topt+space\n' > "$tmp/clean"
-for bad in $'P\tcmd:keep_awake\t1' $'P\text:dotfiles/files\t1' \
+for bad in $'P\tcmd:search_files\t1' $'P\text:dotfiles/files\t1' \
            $'P\tcmd:other\t' $'P\tcmd:other\t-1' $'P\tcmd:other\t 1' \
            $'P\tcmd:other\t18446744073709551616' $'P\tcmd:other\t1\t2' \
-           $'P\t\t0' $'P\tcmd:other\tabc' $'P\tcmd:keep_awake' $'A\tfind\tcmd:search_files' \
-           $'H\tcmd:search_screenshots\t13\t1\t✦S' $'X\tcmd:search_files' \
+           $'P\t\t0' $'P\tcmd:other\tabc' $'P\tcmd:search_files' $'A\tfind\tcmd:search_files' \
+           $'H\tcmd:search_files\t13\t1\t✦S' $'X\tcmd:search_files' \
            $'XE\text:dotfiles' $'X\text:dotfiles/files' $'XE\text:dotfiles/power' \
            $'P\text:dotfiles/screenshots' $'H\tbroken'; do
   cp "$tmp/clean" "$file"
@@ -156,8 +160,13 @@ hide=${preview##*DIGEST }
 cmp "$tmp/clean" "$file"
 reject route $pins --hide-builtins --apply "$plain" --quit-confirmed
 route $pins --hide-builtins --apply "$hide" --quit-confirmed
-cat "$tmp/clean" "$tmp/pins" > "$tmp/hidden"
-printf 'X\tcmd:search_screenshots\nX\tcmd:search_files\nX\tcmd:keep_awake\n' >> "$tmp/hidden"
+cat "$tmp/clean" > "$tmp/hidden"
+printf 'P\text:dotfiles/screenshots\t1\nP\text:dotfiles/files\t2\nP\text:dotfiles/power\t3\n' >> "$tmp/hidden"
+if [[ $OSTYPE == darwin* ]]; then
+  printf 'X\tcmd:search_screenshots\nX\tcmd:search_files\nX\tcmd:keep_awake\n' >> "$tmp/hidden"
+else
+  printf 'X\tcmd:search_files\n' >> "$tmp/hidden"
+fi
 cmp "$tmp/hidden" "$file"
 reject route $pins --rollback "$hide" --quit-confirmed
 sed 's/opt+space/cmd+space/' "$tmp/hidden" > "$file"
@@ -166,6 +175,10 @@ cp "$tmp/hidden" "$file"
 route $pins --hide-builtins --rollback "$hide" --quit-confirmed
 cmp "$tmp/clean" "$file"
 cp "$tmp/base" "$file"
+mkdir -p "$HOME/.local/share/switchblade/config"
+cp "$tmp/base" "$HOME/.local/share/switchblade/config/overrides.tsv"
+cp -R "$cfg/extensions" "$HOME/.local/share/switchblade/config/"
+SWITCHBLADE_HOME="$HOME/.local/share/switchblade" reject route $args
 mkdir "$HOME/.config"
 mv "$cfg" "$HOME/.config/switchblade"
 preview=$(SWITCHBLADE_HOME='' route $args)

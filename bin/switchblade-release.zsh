@@ -17,6 +17,11 @@ switchblade_latest() {
   ' "$1"
 }
 
+switchblade_sha256() {
+  # Arch ships Digest::SHA with Perl but packages the shasum CLI separately.
+  perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(\*STDIN)->hexdigest' < "$1"
+}
+
 switchblade_download() {
   local repo="$1" tag="$2" asset="$3" metadata="$4" out="$5" digest
   [[ -s "$metadata" ]] || return 1
@@ -28,5 +33,5 @@ switchblade_download() {
     print $1;
   ' "$metadata")" || return 1
   curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "https://github.com/$repo/releases/download/$tag/$asset" -o "$out" || return 1
-  [[ "$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(\*STDIN)->hexdigest' < "$out")" == "$digest" ]] || { print -u2 "Checksum mismatch for $asset"; return 1; }
+  [[ "$(switchblade_sha256 "$out")" == "$digest" ]] || { print -u2 "Checksum mismatch for $asset"; return 1; }
 }

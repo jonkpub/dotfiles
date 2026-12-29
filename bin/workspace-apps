@@ -83,6 +83,8 @@ if [[ "$os" == Darwin ]]; then
   fi
   exit 0
 fi
+verify=(shasum -a 256)
+if (( $+commands[sha256sum] )); then verify=(sha256sum); fi
 while read -r platform repo release archive digest programs; do
   [[ "$platform" == "$arch" ]] || continue
   [[ "$only" == all || "$repo" == "${only%-cli}" ]] || continue
@@ -97,7 +99,7 @@ while read -r platform repo release archive digest programs; do
   (( $#missing )) || continue
   curl -fsSL --proto '=https' --proto-redir '=https' \
     "https://github.com/anomalyco/$repo/releases/download/$release/$archive" -o "$work/$archive"
-  (cd "$work" && print -r -- "$digest  $archive" | shasum -a 256 -c -)
+  (cd "$work" && print -r -- "$digest  $archive" | "${verify[@]}" -c -)
   if [[ "$repo" == hex ]]; then mv "$work/$archive" "$work/hex"
   else tar -xzf "$work/$archive" -C "$work" "${missing[@]}"; fi
   for name in "${missing[@]}"; do

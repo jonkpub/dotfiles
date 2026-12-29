@@ -17,7 +17,9 @@ if ! command -v cargo >/dev/null; then
     trap 'rm -rf -- "$work"' EXIT
     curl --proto '=https' --proto-redir '=https' -fsSL \
       "https://static.rust-lang.org/rustup/archive/1.28.2/$triple/rustup-init" -o "$work/rustup-init"
-    (cd "$work" && print "$sha  rustup-init" | shasum -a 256 -c -)
+    verify=(shasum -a 256)
+    if (( $+commands[sha256sum] )); then verify=(sha256sum); fi
+    (cd "$work" && print "$sha  rustup-init" | "${verify[@]}" -c -)
     chmod 700 "$work/rustup-init"
     "$work/rustup-init" --no-modify-path --profile minimal -y
   fi

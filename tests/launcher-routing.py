@@ -1,7 +1,7 @@
 """Opt-in desktop smoke test against an installed Switchblade executable.
 
-Use a private home, synthetic roots, a blocked-off loopback port, and a hidden
-development host. Do not run commands, invoke shortcuts or use live settings.
+Use a private home, synthetic roots, a blocked-off loopback port and a hidden
+development host. Only reindex the synthetic store. Never use live settings.
 """
 import hashlib
 import json
@@ -103,6 +103,9 @@ def main(host, tmp, port):
         return [v.get("key") for v in ctl("search", query)]
 
     def verify(edited):
+        # A Linux dev host can persist its last Quit action. Start each
+        # direct-launch fixture with a fresh session, keeping its settings.
+        (state / "dev-session.tsv").unlink(missing_ok=True)
         with (tmp / "host.log").open("wb") as log:
             app = subprocess.Popen([host, "--hidden", "--dev", "--socket", sock,
                                     "--root", tree / "core", "--root", tree / "docs",
@@ -122,7 +125,9 @@ def main(host, tmp, port):
             assert attempt.returncode and b"Unverified Switchblade" in attempt.stderr
             for slug, (title, builtin) in COMMANDS.items():
                 assert "ext:dotfiles/" + slug in keys("Dotfiles " + slug.capitalize())
-                assert (builtin in keys(title)) != edited, ("built-in visibility", slug, edited)
+                supported = sys.platform == "darwin" or slug == "files"
+                assert (builtin in keys(title)) == (supported and not edited), (
+                    "built-in visibility", slug, edited)
             if edited:
                 assert keys("")[:3] == ["ext:dotfiles/" + name for name in COMMANDS], "Missing root pins"
             print("Verified two roots and", "three pins and hidden duplicates" if edited else "original commands")

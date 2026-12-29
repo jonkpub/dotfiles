@@ -294,11 +294,19 @@ For a checkout with the core and dependencies already built, use
 ```sh
 workspace switchblade             # build and validate a temporary preview
 workspace switchblade --apply     # pair and start the service
+workspace switchblade --start     # start hidden, with an empty native file index
+workspace switchblade --show      # show the verified launcher
 workspace service --status        # local health and finding count
 workspace dashboard               # open Dotfiles Status
 workspace dashboard --tab review  # browse findings
 workspace updates --detail        # terminal fallback
 ```
+
+Build the [latest stable launcher and matching extension](docs/dev-stack.md#managed-launcher)
+together. Quit an existing launcher after saving your work. Starting the
+app directly can index your home directory. Use the commands above for
+launch and login shortcuts. The Files panel searches only the locations
+you enroll in Blood unless you explicitly request a wider walk.
 
 Search Switchblade for **Dotfiles Status** or use the root widget. The
 dashboard links to Review, Projects, Upstreams, Config, Integrations and

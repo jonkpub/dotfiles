@@ -10,8 +10,7 @@ build and platform for every result. Keep personal settings and traces outside G
 
 ### 1. Establish a repeatable comparison
 
-- Close the cancelled macOS private-file checks on [PR 15](https://github.com/jonkpub/dotfiles/pull/15).
-  Rerun the affected jobs against the reviewed head. Verify installation, upgrade,
+- Verify the macOS private-file checks against the reviewed head. Verify installation, upgrade,
   rollback and pairing with a clean user account. Test a real logout and reboot,
   including Spaceman Dev starting once and classic staying disabled.
 - Record the installed power rules, Finder workflows, Spotlight callers and shortcuts.
@@ -38,10 +37,10 @@ until additional locations and content modes have separate approval.
 
 ### 3. Test the integration and measure improvements
 
-- Exercise actions from all 16 panels, including denied permissions, unavailable
+- Exercise actions from all 17 panels, including denied permissions, unavailable
   service, stale selections and cancellation. Test keyboard-only and assistive
-  access. Prototype a companion Blood file window only if Switchblade cannot
-  provide the required gestures, accessibility or multi-location navigation.
+  access. Exercise the on-demand macOS Files window for
+  gestures, accessibility and multi-location navigation.
 - Use macOS hardware for display, lid, battery, mounted drives, iCloud and login.
   Use Debian under Unkernel for repeatable service and filesystem faults. Repeat
   the latest build on an actual Omarchy desktop and native Mac hardware for
@@ -63,78 +62,114 @@ a required system client is an open dependency even when the Blood UI is preferr
 After each approved switch, check login, exercise representative tasks and
 restore the previous configuration immediately on data, privacy or sleep failures.
 
-## Release checklist v3
+## Release checklist v4
 
-**Retirement blocked for all three services.** The following records implementation
-and test coverage for Switchblade extension 0.6.0. There is no automatic cutover.
-A passing fixture covers only the stated behavior.
+**Keep Amphetamine, Finder and Spotlight enabled.** Each row records the
+scope of a check, not approval to retire an OS service. The extension is
+0.7.0. The terminal and native fallbacks remain usable independently.
 
-| Capability | macOS | Debian ARM64 VM | Omarchy ARM64 live VM | Remaining evidence |
-| --- | --- | --- | --- | --- |
-| Plugin and local service | 16 live panels loaded | Service and CLI | 16 panels on live Hyprland and systemd | Interactive shortcuts and native GPU |
-| Manual and overlapping sessions | IOKit assertions and release verified | Mock inhibitor | Real logind acquire and release, overlap fixture | Physical sleep, display and crash behavior |
-| Combined power triggers | Parser, timers and selected transitions | Fixture | Fixture | Power source, peripherals, network, idle, audio, lid and lock |
-| File copy, move, rename, clipboard and gzip | Disposable files | Disposable files | Disposable files | Large folder trees, cross-volume moves and broader ACL coverage |
-| Private Trash and undo | Collision and stale source tests | Same tests | Same tests | Real macOS Trash, provider restore and crash recovery |
-| Desktop and provider workflows | Finder fallback | Pending | Pending | Drag and drop, tabs, desktop icons, network, iCloud, sharing, extensions |
-| Scoped file and content search | SQLite FTS5 | SQLite FTS5 | SQLite FTS5 | Tags, ranking, saved-search interoperability and system clients |
-| Watcher changes and deletions | FSEvents | inotify | inotify | Long outages, sustained load, offline volumes and battery use |
-| PDF text and image extraction | PDFKit and Vision | Poppler and Tesseract | Poppler and Tesseract | Scanned PDFs, other languages and more formats |
-| Screenshot lookup | Standalone command | Filename fixture | Captured desktop PNG | Built-in command and other Spotlight users still need testing |
-| Feature switches | Tested | Tested | Tested | Full service rollback and login on each OS |
+| Capability | Verified with | Limits and fallback |
+| --- | --- | --- |
+| Managed launcher | macOS and Omarchy: 17 panels, authenticated service, cold start, reuse, empty native index through rescan, routing and rollback | Keep the terminal commands available. Test real shortcuts, login, native graphics and third-party extensions separately. |
+| Power sessions | macOS assertions, bounded comparisons and command release; Omarchy logind, ScreenSaver D-Bus and nonzero command exit; synthetic overlap and owner-loss tests | Keep Amphetamine. Exercise lid, lock, display, battery, peripherals and actual sleep/wake on hardware. Historical counters without timestamps cannot demonstrate continuous coverage. |
+| Drive activity | macOS simulated mount, cancellation, expiry and feature revocation | The foreground reader has strict USB HFS+ requirements. No physical drive result or guarantee of disk activity. |
+| Files | Disposable files and folders, batch rename, case-only APFS rename, notes, single-member ZIP, transfer fault injection and undo | Keep Finder for providers, sharing extensions, unsupported metadata, network volumes and desktop behavior. Large folder trees and cross-volume folder moves remain limited. |
+| Transfer and Trash | Separate APFS volumes and Linux tmpfs: regular-file move and undo with 64 bytes and 20 MiB + 1 byte. Real macOS Trash and Omarchy GIO restore | Test existing ACLs and provider-specific restore workflows first. Check retained source and destination data before any cleanup. |
+| Reveal and navigation | Authenticated Unicode handoff, expiry, revocation and replay rejection; Omarchy FileManager1 items, folders and denial; offscreen AppKit tabs, drops and accessible labels | Keep existing file manager registrations. Test live VoiceOver, cross-app dragging, URLs, Quick Look, sidebar and AppleScript callers. |
+| Search | Approved SQLite scopes, access checks, labels, native tag grants, saved searches, source and document modes, OCR downgrade, application lookup, watcher recovery and ranking fixtures | Keep Spotlight. Check Mail, saved searches, cloud providers, screenshot shortcuts, third-party clients and long offline intervals. |
+| Rollback | Separate feature switches, failed plugin activation, settings restoration and guest systemd removal/reinstall | Restore the prior host, matching plugin, service and checkout in a separate login test. Test reboot and login before changing any default. |
 
 ### Integration evidence
 
-Last verified Switchblade build was **v0.1.8**. Resolve the newest stable release
-for each new build. The macOS arm64 host used the notarized upstream app.
-The [Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
-ran on Apple Virtualization with a read-only SHA-256 checked ISO, software
-rendering and a RAM overlay. Both the launcher and extension were compiled
-in that guest. See [Omarchy on a Mac](omarchy-mac.md) for fresh builds.
+Last verified Switchblade release: **v0.1.10**,
+[`8f85e6a`](https://github.com/anomalyco/switchblade/commit/8f85e6ad6618a763453615b97bc6b0a04fd09fd4).
+Each new build resolves the current stable release. The macOS test used
+the signed, notarized Apple Silicon app and an isolated profile. The
+[Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
+ran under Apple Virtualization with Hyprland 0.57.2, software Vulkan and
+a volatile overlay. Both launcher and extension were built in that guest.
+The upstream Linux release tests passed across 250 files in 32 groups,
+including four reruns after memory pressure. See [fresh builds and archive
+recovery](omarchy-mac.md#build-switchblade-on-arm64-linux).
 
-- macOS passed 23 Blood tests and 27 Zsh suites. All 16 commands were invoked
-  with the launcher hidden. All 16 authenticated service endpoints returned
-  well-formed rows. The launcher redacts live labels during inspection, so
-  verify individual actions separately. A one-minute comparison matched
-  the active display assertion once and expired without a duplicate assertion.
-  A short command held system and display assertions and released both.
-  A command in Omarchy returned its original nonzero exit code and released
-  the corresponding inhibitor. Live NVMe, clamshell and lock tests are open.
-- Omarchy passed 23 Blood tests, 17 desktop suites and Git/SQLite checks.
-  Hyprland workspace switching and window focus worked. The guest granted
-  a logind sleep and idle block and emitted both ScreenSaver Inhibit and
-  UnInhibit. The owner reported zero sessions after stop. Authenticated
-  pause and resume worked for each feature. All 16 plugin commands loaded
-  without layout warnings. Service removal left the unit inactive.
-- Debian ARM64 under Unkernel ran 17 desktop suites, service authentication
-  and Git/SQLite checks. Repeating the desktop suites with the Omarchy
-  profile checks configuration only. Desktop behavior was tested separately
-  in the Omarchy VM. Online installation and native hardware remain open.
-- Folder and copy tests use disposable fixtures. Linux desktop Trash tests
-  validate same-device placement, escaping and collision handling. Restoration
-  through GIO succeeded on Omarchy with a disposable Downloads file.
-  OverlayFS can report different device IDs for directories and files.
-  Compare the directory devices, preserve exclusive rename and verify the
-  original file identity after the move. The macOS test substitutes a local
-  move for the actual Trash API. Live permissions and Put Back remain open.
-  Viewer choices and
-  stale requests were checked without opening personal files.
+- Real hosts exercised three extension pins and restoration of prior settings.
+  The Linux catalog provided one duplicate command (Search Files); macOS
+  also provided Search Screenshots and Keep Awake. Hiding affects root
+  results only. The built-in macOS screenshot command still queries Spotlight.
+  The wrapper checks exact extension IDs and types before and after dispatch.
+  The upstream `run` command can fall back to ranked search, so do not change
+  the extension registry during dispatch.
+- Debian ARM64 under Unkernel exercises the CLI and service with a separate
+  Omarchy profile pass. This is a configuration check. The live Omarchy VM
+  also verified window focus, portals, display inhibition, feature restoration
+  and the graphical launcher. Neither guest establishes native Apple hardware
+  compatibility.
+- On macOS, forcing service activation to fail restored the prior plugin and
+  receipt. Reapplying the same validated upgrade succeeded. The Trash check
+  preserved inode, name, bytes, mode and an extended attribute. APFS and
+  tmpfs tests checked both retained copies and undo to the original inode.
+- Run `bin/build-core`, then `bin/build-switchblade` in a disposable checkout.
+  Run `zsh` on the individual suites in `tests/`. `WORKSPACE_APPKIT_TEST=1
+  zsh tests/window-test.zsh` exercises offscreen UI on macOS. Use
+  `python3 -I tests/reveal-service.py --isolated` on a Mac with the
+  production port occupied. In a graphical test login run `python3 -I
+  tests/launcher-routing.py ABSOLUTE_HOST_EXECUTABLE` with a short,
+  private `TMPDIR`. The two explicit roots in this test contain synthetic
+  data. The managed startup phase requires zero native file entries.
+- `python3 -I tests/transfer-volumes.py --disposable-apfs` mounts a temporary
+  disk image on macOS. Use `--guest-tmpfs` only in a disposable Linux guest
+  with noninteractive mount permission. Both tests operate in private homes.
+  On recovery failure, inspect the reported directory before cleanup.
 
-Run `bin/build-core`, `bin/build-switchblade` and the suites in `tests/` on a
-disposable checkout. Run `python3 tests/benchmark-search.py` for a synthetic
-500-file text corpus. The event measurement uses a separate one-file scope.
-These figures include query process startup and exclude any claim about a
-full personal library. Large background refreshes can defer under load.
+### Performance and consent
+
+`python3 -I tests/benchmark-search.py` measures a 500-file synthetic text
+corpus, including process startup. The event test changes one file in a
+separate scope. `python3 -I tests/search-quality.py` checks recall and
+ranking; the fixture returned all 30 essential hits and 15 relevant top-five
+results across three queries. Repeat on the target machine under comparable
+load before relying on these point measurements.
 
 | Platform | Initial index | Warm filename p95 | Warm text p95 | Change visible |
 | --- | ---: | ---: | ---: | ---: |
-| macOS | 949 ms | 11.04 ms | 10.98 ms | 201 ms |
-| Omarchy VM with RAM overlay | 16 ms | 2.28 ms | 2.07 ms | 168 ms |
+| macOS | 832 ms | 28.49 ms | 58.48 ms | 456 ms |
+| Omarchy VM with RAM overlay | 68 ms | 3.61 ms | 3.45 ms | 169 ms |
 
-Before any retirement, record real-session test results, verified fallback,
-login and rollback, an inventory of existing power triggers, and seven days
-of matched workload results. Keep personal settings and test data out of Git.
-The original implementation plan below provides the remaining acceptance criteria.
+Limit the current evaluation to filenames in `dotfiles/core` and
+`dotfiles/docs`. Exclude hidden and generated paths. Use disposable data
+for extended content, native tags, OCR, wider walks and file operations.
+Ordinary filename queries no longer walk Projects when the index is missing.
+Search refreshes can defer under load. Check for gaps after wake.
+
+Keep CPU measurements and inventories local. Separate OpenCode's native
+process, CLI, browser renderer and GPU from cloud daemons and Spotlight.
+Record whether the window was active, visible or actually hidden. A renderer
+exiting and a subsequent CPU drop establish a correlation only. File
+Provider's pending indexing counts do not measure sync transfers. Compare
+passive observations separately from diagnostics, which can produce their
+own errors. Do not infer a provider outage, move data or reset a provider
+from these counts.
+
+### Cutover and recovery
+
+1. Record the prior versions, owner, shortcuts and service configuration
+   privately. Verify the terminal fallback and an independent backup.
+2. Use `workspace health --dependencies`, `workspace health --rollback`
+   and the [managed launcher checks](dev-stack.md#managed-launcher). A
+   registration or an available executable alone does not prove the action.
+3. Run a separate seven-day trial for each candidate on representative
+   workloads. Investigate missing observations and differences. Preserve
+   the original power deadline. Never infer uninterrupted coverage from
+   the total number of matches.
+4. On a failure, stop new work with `workspace feature NAME off` (`files`,
+   `search` or `power`). Stop watchers and explicitly end unwanted leases;
+   pausing does not cancel existing work. Restore settings with the original
+   routing preview digest, or review them manually after a native save.
+   Keep both sides of any pending transfer. Restore the prior executable,
+   plugin and service from the same private backup, verify CLI health, then
+   use `workspace feature NAME on` only after addressing the failure.
+
+The sections below describe remaining acceptance criteria.
 
 ## 0. Define and measure parity
 

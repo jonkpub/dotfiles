@@ -2,7 +2,7 @@
 
 ## Choose the right environment
 
-- **Apple Silicon, native install.** Check the [Omarchy Mac support table](https://omarchy.org/manual/mac-support/) for the exact model. M1 Pro MacBook Pro is listed. Back up first and connect power. Use Omarchy's Mac installer from macOS and follow its Recovery instructions. The installer resizes the macOS partition for a side-by-side install. Do not use the generic ARM image as a bare-metal Mac installer.
+- **Apple Silicon, native install.** Check the [Omarchy Mac support table](https://omarchy.org/manual/mac-support/) for the exact model. Back up first and connect power. Use Omarchy's Mac installer from macOS and follow its Recovery instructions. The installer resizes the macOS partition for a side-by-side install. Do not use the generic ARM image as a bare-metal Mac installer.
 - **Apple Silicon, VM.** Follow the same manual's Try Omarchy link. Use a persistent guest if you want settings to survive a reboot. A live ISO session loses changes when powered off.
 - **Intel Mac.** Consult the same manual for model and T2 requirements. Once booted into x86-64 Omarchy, the standard Linux setup can install the latest stable Switchblade host.
 - **Already running Omarchy?** Skip the OS installation entirely.
@@ -33,98 +33,128 @@ Keep Omarchy's launcher and shortcuts while checking the optional UI.
 
 ## Build Switchblade on ARM64 Linux
 
-Run from the updated Linux checkout. Every fresh build resolves the
-[latest stable Switchblade release](https://github.com/anomalyco/switchblade/releases/latest),
-checks its Git tag, uses that SDK's verified Blood compiler and selects the
-matching ARM64 wgpu-native archive from the SDK's Linux release workflow.
-Downloads require GitHub access. A missing digest or changed workflow stops the
-build. The helper builds the launcher and the unpaired plugin together.
+Start in the Linux checkout after building the core. Each fresh build resolves
+the [latest stable Switchblade release](https://github.com/anomalyco/switchblade/releases/latest),
+checks out its tag, uses the SDK's Blood toolchain and verifies the matching
+ARM64 wgpu-native archive against GitHub's digest. Changed release metadata
+or missing checksums stop the build. Run the build as your regular user.
 
 ```bash
 cd ~/dotfiles
-sudo pacman -S --needed git curl perl zsh clang lld pkgconf unzip wayland wayland-protocols libxkbcommon libxcb freetype2 harfbuzz fontconfig cairo libpng vulkan-icd-loader noto-fonts
+sudo pacman -S --needed git curl perl zsh python clang lld pkgconf unzip wayland wayland-protocols libxkbcommon libxcb freetype2 harfbuzz fontconfig cairo libpng vulkan-icd-loader noto-fonts
 bin/build-switchblade --linux-arm64
 ```
 
-Use the Vulkan driver for your hardware. The VM used Vulkan software rendering
-with `vulkan-swrast`. The full upstream suite exhausted the 8 GiB VM
-when run in one process. To include it in a fresh build, use 32-file batches.
+Use the Vulkan driver for the installed GPU. The live guest used software
+Vulkan (`vulkan-swrast`). To run the SDK's Linux release tests as part of the
+build, use this command **instead** of the last line above:
 
 ```bash
 SWITCHBLADE_RUN_TESTS=batch bin/build-switchblade --linux-arm64
 ```
 
-The helper adjusts the SDK's Linux target and its updater test manifests
-for ARM64. Signature checks remain enabled in the relevant tests. The
-build runs without display variables so clipboard failure tests cannot write
-to a live desktop clipboard. A temporary Fontconfig file selects Noto Sans
-for the upstream font metrics test. The VM default, Liberation Sans, gives
-regular and bold W the same width. Desktop font preferences stay unchanged.
+This uses eight test files per invocation. Leave room for compiler caches
+and temporary objects. In the 8 GiB live guest, four groups needed a rerun
+after reclaiming space from a superseded build and a disposable compiler
+cache. Use a persistent guest with more memory or disk space if necessary.
+The build adjusts the SDK target and updater fixtures for `linux-arm64`,
+removes display variables for clipboard tests and selects Noto Sans for
+font metrics. It leaves the upstream signature-checking tests enabled.
 
-For a new installation, run the following block. It stops if a launcher
-already exists. For an upgrade, quit the existing launcher and back it up
-before repeating the block.
+The outputs are `.build/switchblade-linux-arm64`, an unpaired extension
+template and `.build/switchblade-sdk`. Verify the executable and install it
+only if the active path is free. Save the old binary privately before any
+upgrade. This example uses an exclusive hard link on one filesystem.
 
 ```bash
 (
-  set -e
+  set -eu
   export PATH="$HOME/.local/bin:$PATH"
   mkdir -p "$HOME/.local/bin"
   .build/switchblade-linux-arm64 --version
   ln -T .build/switchblade-linux-arm64 "$HOME/.local/bin/switchblade"
+  bin/workspace switchblade --preview
   bin/workspace switchblade --apply
-  switchblade --doctor
+  bin/workspace switchblade --start
+  bin/workspace switchblade --show
 )
 ```
 
-Launch `~/.local/bin/switchblade` in Hyprland, finish onboarding and search
-for **Dotfiles Power**. Check `bin/workspace dashboard` in a second terminal.
-If desired, bind `switchblade --show` using Hyprland after checking the
-launcher is on the compositor's PATH.
+Use `workspace switchblade --show` in a reviewed Hyprland binding. Direct
+launch or the upstream login item can start an independent Home scan. The
+[managed launcher](dev-stack.md#managed-launcher) starts hidden with an
+empty native file index. Complete onboarding and look for **Dotfiles Power**.
+Run `bin/workspace dashboard` from another terminal. To remove only the
+manual hard link, quit the launcher, check that `~/.local/bin/switchblade`
+and `.build/switchblade-linux-arm64` are the same inode with
+`test "$HOME/.local/bin/switchblade" -ef .build/switchblade-linux-arm64`,
+and unlink only the active name. If either changed,
+inspect both before proceeding.
 
 ## Reuse the verified build
 
-Last verified Switchblade build was **v0.1.8** in the ARM64 live VM. Reuse is
-optional. Sign into GitHub with write access to the dotfiles repository and
-open [Releases](https://github.com/jonkpub/dotfiles/releases). Download the
-Linux ARM64 draft archive and its matching SHA-256 file into an empty directory.
-Alternatively, in an empty directory, use an authenticated GitHub CLI to
-fetch the newest saved build matching the current upstream stable release.
-If no matching draft exists, use the fresh build above.
+The last verified launcher was **v0.1.10**, upstream commit
+`8f85e6ad6618a763453615b97bc6b0a04fd09fd4`, built with Blood 0.0.26,
+Clang 19.1.7 and wgpu-native v29.0.1.1 in an Omarchy 4.6.3 ARM64 live VM.
+This is an unsigned local-channel build. It includes the launcher,
+notices, installer and README. It contains no paired module or service key.
+It requires ARM64 Linux, glibc 2.43 or newer and the graphical libraries
+listed in the archive README. The ELF load segments have 64 KiB alignment.
+Check `getconf GNU_LIBC_VERSION` and `getconf PAGESIZE`. Rebuild locally
+if libraries differ and repeat the hardware checks on a native installation.
 
-```bash
-tag=$(gh api repos/anomalyco/switchblade/releases/latest --jq .tag_name) &&
-gh release download "switchblade-$tag-linux-arm64" --repo jonkpub/dotfiles
-```
-
-Check the archive digest against GitHub's asset details. From that directory run
+From an **empty directory**, use an authenticated GitHub CLI with access to
+the [repository's draft releases](https://github.com/jonkpub/dotfiles/releases).
+Drafts require write access. This example selects the draft matching the
+current stable upstream tag. If it is unavailable, build from source.
 
 ```bash
 (
-  set -e
-  sha256sum -c switchblade-*-linux-arm64.tar.gz.sha256
-  tar -xzf switchblade-*-linux-arm64.tar.gz
-  bash install.sh
-  cd ~/dotfiles
-  bin/workspace switchblade --apply
-  ~/.local/bin/switchblade --doctor
+  set -eu
+  tag=$(gh api repos/anomalyco/switchblade/releases/latest --jq .tag_name)
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  name="switchblade-${tag#v}-linux-arm64.tar.gz"
+  release="switchblade-$tag-linux-arm64"
+  gh release download "$release" --repo jonkpub/dotfiles -p "$name" -p "$name.sha256"
+  digest=$(gh release view "$release" --repo jonkpub/dotfiles --json assets \
+    --jq ".assets[] | select(.name == \"$name\") | .digest")
+  test "sha256:$(sha256sum "$name" | cut -d' ' -f1)" = "$digest"
+  sha256sum -c "$name.sha256"
+  tar -xzf "$name"
+  bash install.sh --check
 )
 ```
 
-The archive only supplies the launcher. Pairing builds the plugin if needed
-and keeps the key local to this login. If the upstream release has advanced,
-prefer a fresh build to keep the launcher and plugin SDK together. Check
-`getconf GNU_LIBC_VERSION` and `getconf PAGESIZE`. The archived executable
-requires glibc 2.43 or later and has 64 KiB ELF segment alignment. For a
-different page size or library mismatch, rebuild locally and repeat the checks.
-A successful VM run does not establish compatibility with the Mac's native GPU.
+Read `README.md` and `install.sh` in the extracted directory. After review:
+
+```bash
+(
+  set -eu
+  export PATH="$HOME/.local/bin:$PATH"
+  bash install.sh --apply
+  cd ~/dotfiles
+  bin/build-switchblade
+  bin/workspace switchblade --preview
+  bin/workspace switchblade --apply
+  bin/workspace switchblade --start
+  bin/workspace switchblade --show
+)
+```
+
+The launcher and extension SDK must match. If a new stable tag appeared
+between steps, use a fresh matching build. To undo an **archive install**,
+quit the launcher and run `bash install.sh --rollback` from the unpacked
+directory. This removes only the verified active link and keeps the versioned
+executable for reactivation with `--apply`. The installer refuses replacements,
+changed bytes, unsafe permissions and unexpected hard links. It does not
+change shortcuts, settings, the extension or the Blood service.
 
 ## Compiler and hardware checks
 
 The live image needed Zsh, Clang and LLD. Bootstrap requests these through
-pacman. Blood warned about loop vectorization in Clang 23.1.5 during the VM
-build. Prefer Clang 23.1.8 or later, or set `BLOOD_CC` to another compatible
-Clang 16+ executable before setup. Use Omarchy's normal update process.
+pacman. The verified guest set `CC` and `BLOOD_CC` to the same Clang
+19.1.7 executable. If you need to select another compatible Clang, export
+both variables before the build. Use Omarchy's normal update process.
 
 The test VM used 4 KiB pages. Check `getconf PAGESIZE` on a native installation.
 If it differs, rerun `bin/build-core` with the pinned compiler on PATH and
@@ -143,6 +173,8 @@ done
 
 ```bash
 ~/.local/bin/workspace service --status
+~/.local/bin/workspace health --dependencies
+~/.local/bin/workspace switchblade --start
 ~/.local/bin/workspace dashboard
 ~/.local/bin/workspace workspaces --text
 ~/.local/bin/workspace files --text

@@ -95,6 +95,64 @@ binary in scheduled mode. The daily timer stays independent of the launcher.
 it and `--remove` unregisters the matching unit. Run `workspace updates` to
 read the local database even with Switchblade and the service stopped.
 
+## Managed launcher
+
+`bin/build-switchblade` resolves the latest stable upstream release on every
+build. The [last tested pair](desktop-parity.md#integration-evidence) is a
+record of verification. The build writes an unpaired WASM template and a
+`.build/switchblade-sdk` receipt with the tag, commit and template digest.
+Use `bin/build-core` first. Keep the compiler, Zsh, Python 3, Perl with
+Digest::SHA and JSON::PP, Git and `wasm-ld` on PATH. For Linux ARM64 use
+the [native build or matching archive](omarchy-mac.md#build-switchblade-on-arm64-linux).
+
+```sh
+bin/build-switchblade
+bin/workspace switchblade --preview
+# Quit any current Switchblade instance after saving work.
+bin/workspace switchblade --apply
+bin/workspace service --status
+bin/workspace switchblade --start
+bin/workspace switchblade --show
+```
+
+`--apply` can install a missing host on supported platforms. For a version
+mismatch, retain the old host and install the matching stable host before
+retrying. Keep the previous checkout, `.build` outputs and matching user
+unit available privately until verified. The installer stages a private
+plugin and keeps the prior plugin and receipt until authenticated activation
+succeeds. A failed activation attempts to restore that pair. Inspect any
+reported `.plugin-*` directory in the launcher configuration and `plugin-*`
+journal under `~/.local/share/workstation/service/` before retrying. After a
+successful install the installer removes its verified temporary backups.
+Never upload a paired module, service key, settings or backup.
+
+Use `--start` at login and `--show` for a shortcut. Do not enable the
+app's own login item: a direct launch can scan Home. The wrapper supplies
+a private, empty, read-only `--root`, verifies the socket peer, process,
+version, plugin and **zero** native file entries, and refuses to reuse an
+unverified launcher. Quit it and retry `--start`. Blood owns the opt-in
+catalog. The wrapper passes upstream `--dev` to prevent an automatic update
+from restarting without the root constraint. This changes the developer
+pinning shortcut (Command/Control-Shift-P); rebuild explicitly to update.
+The normal store is supported. An optional `SWITCHBLADE_HOME` must be a
+separate canonical directory under Home. A custom development session may
+restore UI state; the wrapper refuses it. Custom socket overrides are unsupported.
+
+### Optional shortcuts and rollback
+
+`workspace routing --pin screenshots files power` previews root pins;
+add `--hide-builtins` to hide duplicate root results (only Search Files
+has a matching Linux built-in). Alternatively preview
+aliases with `workspace routing files=find reveal=show`. Aliases affect
+ranking. Pins select the exact extension command. Neither changes global
+hotkeys or disables system services. With the launcher **quit**, repeat the
+same command and order with `--apply DIGEST --quit-confirmed`, using the
+digest from the preview. For rollback use `--rollback DIGEST --quit-confirmed`
+instead. Save your existing settings privately first. The helper requires
+an existing v2 settings file and refuses a stale snapshot. If the launcher
+re-saved settings, undo the reviewed entries in its UI. Recheck any existing
+shortcuts and application callers after changes.
+
 ## Desktop panels
 
 Search for **Dotfiles** in Switchblade or use the commands in the README.
@@ -124,11 +182,40 @@ refreshed. The service does no continuous process sampling.
   symlinks, packages and changed descendants can block the operation.
   Duplicate or paste reviewed local folders on the same volume up to 256
   entries and 16 MiB. Failed staged copies can require manual inspection.
-  Moves require a shared volume. Plain copies over 32 MiB run in the background.
+  Folder moves require a shared volume. For eligible local regular files in
+  Projects or Downloads, review a cross-volume move up to 1 GiB. The source
+  stays on its original volume in `.workspace-transfer-ID/original`. Undo
+  restores it and retains `.workspace-transfer-ID/copy` at the destination.
+  Budget space for both. Preserve those directories and the journal during
+  recovery. Verify the original and the destination before disposing of any
+  retained data. Changes, collisions or unsupported metadata can stop recovery.
+  Cross-volume moves over 16 MiB and plain copies over 32 MiB run in the background.
   Refresh Files for progress, cancellation or interrupted-copy cleanup.
   Gzip inputs remain limited to 16 MiB. Existing destinations are preserved.
-- **Search** uses bfd or fd for ordinary filename queries in Projects and
-  dotfiles. To add an index, browse a trusted folder in Files and choose
+- **Reveal** accepts up to 16 reviewed locations. Use `workspace reveal --text
+  --items PATH` to inspect or `workspace reveal --folders PATH` to send a
+  folder. An authenticated, single-use handoff expires after ten seconds.
+  Paths stay out of launcher queries. Linux `workspace reveal --listen`
+  offers FileManager1 in the foreground when the bus name is free. Stop
+  with Control-C. Existing file managers keep their name.
+- **Files window (macOS)**: `workspace window` or `workspace window file:///absolute/path`
+  opens the on-demand AppKit companion. Each tab has its own history and
+  selection. Review Quick Look, sharing, incoming drops and copy-only
+  outbound drags. This does not register a default file manager.
+- **Notes and ZIP** operate on eligible local files under Projects or Downloads.
+  `workspace note set PATH` reads 1–1,024 UTF-8 bytes from stdin. Use
+  `show`, `clear` or `undo` for the current file version. Notes stay private
+  to the workstation and have one undo level. `workspace archive create ABSOLUTE_PATH`
+  previews a single uncompressed UTF-8 `.txt` or `.md` file up to 256 KiB.
+  Repeat with the printed `--apply --expect DIGEST` to create a private
+  sibling. `workspace archive extract ABSOLUTE_ZIP` accepts only the same
+  canonical format and proposes a new `-extracted` sibling. Neither action
+  overwrites an existing path. General ZIP downloads are unsupported.
+- **Search** uses only enrolled locations for ordinary filename queries,
+  including after catalog removal. Explicit `walk:TERM` searches Projects
+  and dotfiles on demand with bfd or fd, without enrolling either tree.
+  `app:NAME` lists applications using the platform adapter. Selection is
+  checked again before launch. To add a location, browse a trusted folder and choose
   **Search settings for this folder**. Choose the narrowest suitable mode.
   Start with filenames. Each content mode needs a separate decision for that
   location. To change modes, remove the location and add it again.
@@ -142,7 +229,11 @@ refreshed. The service does no continuous process sampling.
   needs pdftotext, pdftoppm and Tesseract. Existing approvals stay unchanged.
   Add a local catalog label with `workspace search tag Projects/demo/file.md work`
   and query `tag:work` in Files. Use `untag` to remove it. These labels expire
-  when the indexed file changes and are separate from Finder tags.
+  when the indexed file changes and are separate from filesystem tags.
+  `workspace search tags-on LOCATION` grants live tag lookup for that
+  enrolled directory. Check with `tags-status` and revoke with `tags-off`.
+  Native tags stay out of the database. Removing or replacing a location
+  invalidates access. Repair rechecks grants before retaining text.
   Search in Files with `index:notes`, `text:release notes`, `kind:pdf` or
   `shots:example`. **Dotfiles Screenshots** searches indexed folders by
   filename or screenshot metadata. Try `fuzzy:rpt`, `path:demo/src` or
@@ -198,7 +289,8 @@ refreshed. The service does no continuous process sampling.
   grant before launch or a command that itself returned 125. The owner checks
   the wrapper PID and start time every ten seconds for orphan cleanup.
   Use `workspace power owners --text` to inspect visible OS inhibitors.
-  Enter `once app Code` or `once downloads` for an already active condition.
+  Enter `once app Code`, `once downloads` or `once downloads + ac` for
+  an already active condition.
   These sessions end on the first check without a match and do not rearm.
   The 15-second sampling interval can miss a rapid app restart or a short gap.
   On macOS, `workspace power --start 'compare display 15'` compares a trial
@@ -208,11 +300,21 @@ refreshed. The service does no continuous process sampling.
   system-only. A week runs for seven elapsed days and cannot be extended or
   combined with another comparison. The owner samples the observed assertion
   about once a minute. A match covers only system and display sleep. Check
-  lock, screen saver and lid separately. A reboot or lost owner interrupts the
-  comparison. Restart a full trial if coverage is incomplete.
+  lock, screen saver and lid separately. After owner loss the service may
+  resume only a valid comparison up to its original deadline. It never
+  restores a manual assertion. Gaps and missing historical timestamps
+  prevent certification. Run a new full trial if coverage is incomplete.
+  `workspace power --transitions` reads a bounded macOS power log and
+  reports aggregate counts. An empty result cannot establish physical behavior.
   Inspect `workspace power history --text` for the last 64
   aggregate transitions. The optional `drive 15` requests disk idle prevention
   across all drives and can increase power use.
+  The separate `workspace power --drive-alive MINUTES` runs in the foreground
+  on macOS for 1–60 minutes. Select and confirm a public, 4,096-byte,
+  mode-0444 `DriveAlive.public` file without extended attributes at the
+  root of a local USB HFS+ volume mounted read-only with `nodev`. It
+  requests an uncached read each minute. Actual disk activity depends on
+  hardware. Control-C or pausing power stops the loop; no assertion is held.
   `workspace power --start 'ac + app Code'` arms an example trigger.
   Inspect with `workspace power --text` and use `--end ID`, `--pause ID`
   (toggles a trigger) or `--extend ID` (15 minutes). `workspace power --stop`
@@ -223,7 +325,16 @@ refreshed. The service does no continuous process sampling.
 - **Health** shows the latest check, current dependencies and aggregate CPU
   and RSS by process group. `workspace health --sample 10` prints ten samples
   at one-second intervals without installing a collector. CPU intervals vary
-  by OS and RSS can count shared pages twice. Use `workspace health --rollback`
+  by OS and RSS can count shared pages twice. `workspace health --interval 30`
+  compares CPU time for matched processes over 30 seconds; 100% means one
+  logical CPU. The two window visibility readings describe the endpoints only.
+  `workspace health --dependencies` checks platform capabilities without
+  changing ownership. On macOS, `workspace health --cloud-index` requests
+  aggregate File Provider counts. Pending indexing does not measure pending
+  uploads. Diagnostics can create log traffic; sample sparingly and collect
+  passive evidence separately. `workspace cloud-plan ABSOLUTE_PROJECT AREA`
+  is a metadata-only migration preview. It never moves a project, downloads
+  placeholders or resets a provider. Use `workspace health --rollback`
   to preview the available switches. The plugin asks before pausing a feature.
   On macOS, Health can hide an inactive OpenCode Dev window after confirmation.
   The action rechecks the app identity, PID and foreground state. Use Command-Tab
@@ -240,10 +351,9 @@ separately. Pausing preserves user files and the index. See the
 [desktop parity checklist](desktop-parity.md) before replacing OS services.
 
 Run `zsh tests/panels-test.zsh` for isolated path checks, invalid control
-rejection and simulated Linux window dispatch. Run `bin/workspace switchblade
---apply` after rebuilding. The installer verifies the previous paired module
-and manifest before upgrading, saves a private backup and preserves local
-edits. If a running launcher still lists old commands, quit and reopen it.
+rejection and simulated Linux window dispatch. After rebuilding, use the
+[managed launcher procedure](#managed-launcher). A running launcher must
+be restarted if its plugin generation changed.
 
 ## Desktop tools
 

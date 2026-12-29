@@ -82,7 +82,8 @@ printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL
 bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
 # Match the installed launcher to this build (including future stable tags).
 # A failed build must never bless a different or stale template.
-digest=$(shasum -a 256 "$stage/guest/plugin.wasm" | cut -d ' ' -f 1)
+digest=$(switchblade_sha256 "$stage/guest/plugin.wasm")
+[[ ${#digest} == 64 ]]
 printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"
 [[ ! -d .build/switchblade-template.wasm && ! -d .build/switchblade-sdk ]]
 mv "$stage/guest/plugin.wasm" .build/switchblade-template.wasm
