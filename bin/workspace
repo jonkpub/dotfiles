@@ -16,6 +16,7 @@ workspace configs | edit NAME
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
 workspace apps [--apply] [--only TOOL]
 workspace apps [--apply] --only transfuse [--accept-license]
+workspace apps [--apply] --only bleed [--backend native|docker] [--cli-only]
 workspace code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
 USAGE

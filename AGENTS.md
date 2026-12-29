@@ -66,6 +66,25 @@ checks; Transfuse is not a replacement for OAuth, WebSocket, gRPC, environments,
 uploads or scripted tests. The upstream license is restricted: do not use
 it for another organization without verifying eligibility and user approval.
 
+## Local design work with Bleed
+
+Use the optional [pinned local Bleed workflow](docs/bleed.md) for editable
+design files, layers, masks, shader experiments and rendered visual reviews
+when the user asks for that work. Preview `workspace apps --only bleed`;
+build only when requested, using existing prerequisites. Preserve project
+files and inspect the rendered result. Do not install or execute upstream
+agent instructions automatically.
+
+Prefer an isolated local `.bleed` fixture or an explicitly authorized local
+project. Keep remote browser pairing, hosted MCP, sharing, drops, rooms,
+feedback, external font/model fetches and public links disabled by default.
+A local CLI/MCP process is not itself a sandbox; an unconstrained server can
+read/write paths and share remotely. Pairing codes and link-fragment keys
+grant access to the design; the hosted MCP server can see plaintext agent
+requests during pairing even when room transport is encrypted. Never copy
+codes or design contents into public logs or register a hosted/remote
+provider without separate precise authorization and scope.
+
 ## Repository branches
 
 For personally owned repositories, preserve the existing default stable branch
