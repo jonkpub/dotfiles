@@ -104,6 +104,9 @@ jobs:
       - name: Build and test Blood planner
         run: bin/build-core --fetch
 
+      - name: Install test dependencies
+        run: command -v rg >/dev/null || brew install ripgrep
+
       - name: Validate native descriptor and ACL behavior
         run: |
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"

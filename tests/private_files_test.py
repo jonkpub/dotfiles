@@ -48,6 +48,10 @@ class PrivateFiles(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "requires native Darwin ACLs")
     def test_darwin_acl_grants_refused_and_deny_only_preserved(self):
+        # Check metadata only on the hosted runner's normal owner-controlled
+        # home, in addition to the disposable fixture hierarchy.
+        with pf.directory(str(Path.home().resolve())):
+            pass
         target = self.home / "preferences"
         target.write_bytes(b"ordinary adapter")
         target.chmod(0o600)
