@@ -83,6 +83,7 @@ jobs:
       - name: Validate and test the portable core
         run: |
           export TMPDIR="${TMPDIR:-/tmp}"
+          python3 -m unittest discover -s environments -p 'test_transfuse.py'
           for script in bin/* tests/*.zsh; do
             if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
           done

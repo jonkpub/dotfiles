@@ -2,6 +2,7 @@ import hashlib
 import io
 import os
 import platform
+import shutil
 import stat
 import subprocess
 import sys
@@ -208,8 +209,8 @@ class TransfuseTests(unittest.TestCase):
             value = subprocess.check_output(["/usr/bin/xattr", "-p", "com.apple.quarantine", str(p)])
             self.assertTrue(value.startswith(b"0081;"))
 
-    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64",
-                         "Linux x64 CLI entry-point fixture")
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
+                         and shutil.which("zsh"), "Linux x64 CLI fixture requires zsh")
     def test_workspace_explicit_headless_preview_and_no_default_install(self):
         env = {**os.environ, "HOME": str(self.home), "DISPLAY": "", "WAYLAND_DISPLAY": ""}
         command = [str(ROOT/"bin/workspace"), "apps"]
