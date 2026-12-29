@@ -40,7 +40,7 @@ leaves its installation alone. If a step fails, retry it independently.
 | OpenCode | Repo defaults, dark or light. Overrides live in the private system-map directory and apply only to `workspace code`. |
 | Hex | Keep the current shortcut mode, hold to talk, or toggle. The CLI applies only the selected setting. Select a speech model and grant microphone access in Hex. |
 | Darkline | Linux reader plus CLI, or just the CLI. Existing binaries are kept. |
-| Blood tools | Build the eleven utilities with Thorn. Open a new shell for aliases. |
+| Blood tools | Build the seventeen utilities with Thorn. Open a new shell for aliases. |
 | Graft and Netwatch | Separate source builds. If Cargo is absent, use a verified rustup installer with private directories under `.build/runtime`. No shell profiles are changed. |
 | Niri shortcuts | Available with an existing regular Niri config and Niri 25.11+. Validates a candidate include before replacing the config. A backup ending in `.before-workspace` is kept alongside it. Graft and Hex are separate selections. |
 | Daily sync | Enable the user job or disable an existing managed job. Linux uses systemd or desktop autostart. macOS uses launchd. |
@@ -131,10 +131,14 @@ cargo install --locked --path integrations/netwatch
 
 ## Blood utilities and Homebrew
 
-Run `bin/build-blood-tools` with Blood 0.0.26 to compile the eleven official
+Run `bin/build-blood-tools` with Blood 0.0.26 to compile the seventeen official
 [Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.26/apps)
 into `.build/blood-bin`. The host build checks the exact release commit and
 archives its package sources. Set `BLOOD_SOURCE` to reuse a matching Git checkout.
+The additional explicit commands are `bhash`, `bwc`, `bsed`, `blood-sd`,
+`blood-loc` and `bbat`; no new shell aliases are enabled automatically.
+`bhash` is pre-alpha and unaudited; release verification continues to use the
+system SHA-256 implementation, not `bhash`.
 
 The optional [Anomaly tap](https://github.com/anomalyco/homebrew-tap) also
 supplies these tools. Preview with `bin/dev-stack provision`. On Apple Silicon
