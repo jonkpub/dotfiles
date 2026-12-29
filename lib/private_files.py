@@ -2,10 +2,12 @@
 
 Trust only root/current-UID ancestors, permitting sticky shared ancestors
 such as /tmp. Mutation destinations must be in non-shared user-owned dirs.
+macOS allow ACLs are conservatively refused (deny-only ACLs are retained).
 This is a boundary against other principals, not adversarial same-UID code.
 """
 import contextlib
 import datetime
+import errno
 import fcntl
 import os
 import secrets
@@ -38,8 +40,56 @@ def parts(path):
     return path[1:].split("/")
 
 
+def verify_acl(fd):
+    """Reject Darwin ACL grants not represented in the POSIX mode bits."""
+    if sys.platform != "darwin":
+        return
+    import ctypes
+
+    # Public Darwin <sys/acl.h> constants and descriptor API. Deny-only ACLs
+    # (including the standard home-directory deny-delete entry) are safe.
+    # https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/acl_get_fd_np.3.html
+    lib = ctypes.CDLL(None, use_errno=True)
+    ptr = ctypes.c_void_p
+    lib.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
+    lib.acl_get_fd_np.restype = ptr
+    lib.acl_valid.argtypes = (ptr,)
+    lib.acl_get_entry.argtypes = (ptr, ctypes.c_int, ctypes.POINTER(ptr))
+    lib.acl_get_tag_type.argtypes = (ptr, ctypes.POINTER(ctypes.c_int))
+    lib.acl_free.argtypes = (ptr,)
+    ctypes.set_errno(0)
+    acl = lib.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
+    if not acl:
+        error = ctypes.get_errno()
+        # An existing descriptor with no extended ACL reports ENOENT.
+        # Other failures never justify trusting mode bits alone.
+        if error == errno.ENOENT:
+            os.fstat(fd)
+            return
+        raise OSError(error, "cannot inspect extended ACL")
+    try:
+        if lib.acl_valid(acl) != 0:
+            refuse("cannot validate extended ACL")
+        entry = ptr()
+        index = 0  # ACL_FIRST_ENTRY
+        while True:
+            ctypes.set_errno(0)
+            if lib.acl_get_entry(acl, index, ctypes.byref(entry)) != 0:
+                # Darwin's documented end-of-list result is EINVAL.
+                if ctypes.get_errno() == errno.EINVAL:
+                    break
+                refuse("cannot enumerate extended ACL")
+            tag = ctypes.c_int()
+            if lib.acl_get_tag_type(entry, ctypes.byref(tag)) != 0 or tag.value != 2:
+                refuse("extended ACL contains an allow or unknown entry")
+            index = -1  # ACL_NEXT_ENTRY
+    finally:
+        lib.acl_free(acl)
+
+
 def verify_dir(fd, *, destination=False):
     st = os.fstat(fd)
+    verify_acl(fd)
     if st.st_uid not in (0, UID):
         refuse("directory owned by another principal")
     if st.st_mode & 0o022 and (destination or not st.st_mode & stat.S_ISVTX):
@@ -89,6 +139,7 @@ def unchanged(fd, parent, name):
     opened = os.fstat(fd)
     verify_regular(current)
     verify_regular(opened)
+    verify_acl(fd)
     if identity(current) != identity(opened):
         refuse("file identity changed during operation")
 
@@ -138,6 +189,7 @@ def exclusive(parent, name, data):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE,
                  0o600, dir_fd=parent)
     try:
+        verify_acl(fd)
         os.fchmod(fd, 0o600)
         write_all(fd, data)
     finally:
@@ -150,6 +202,7 @@ def publish(parent, name, data, *, previous=None):
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE,
                  0o600, dir_fd=parent)
     try:
+        verify_acl(fd)
         os.fchmod(fd, 0o600)
         write_all(fd, data)
         unchanged(fd, parent, temp)

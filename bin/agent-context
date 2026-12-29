@@ -57,6 +57,10 @@ done
 }
 
 source "${0:A:h}/runtime.zsh"
+[[ "$("$planner" readiness unsafe true)" == adapter-unsafe ]] || {
+  print -u2 -- "$PROGRAM: Blood planner is stale; run bin/build-core before checking adapters."
+  exit 1
+}
 
 CANONICAL="$HOME/AGENTS.md"
 

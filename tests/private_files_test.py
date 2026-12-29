@@ -3,6 +3,8 @@ import importlib.util
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -43,6 +45,30 @@ class PrivateFiles(unittest.TestCase):
         self.home.chmod(0o777)
         self.assertEqual(pf.adapter_state(str(target), b"marker"), "unsafe")
         self.assertEqual(sentinel.read_bytes(), b"fixture")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires native Darwin ACLs")
+    def test_darwin_acl_grants_refused_and_deny_only_preserved(self):
+        target = self.home / "preferences"
+        target.write_bytes(b"ordinary adapter")
+        target.chmod(0o600)
+        try:
+            subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(self.home)],
+                           check=True)
+            self.assertEqual(pf.adapter_state(str(target), b"marker"), "user-owned")
+            subprocess.run(["/bin/chmod", "+a", "everyone allow write", str(target)],
+                           check=True)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(pf.adapter_state(str(target), b"marker"), "unsafe")
+            subprocess.run(["/bin/chmod", "-N", str(target)], check=True)
+            subprocess.run(["/bin/chmod", "+a", "everyone allow add_file", str(self.home)],
+                           check=True)
+            self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+            self.assertEqual(pf.adapter_state(str(target), b"marker"), "unsafe")
+            with self.assertRaises(OSError):
+                pf.verify_acl(-1)
+        finally:
+            subprocess.run(["/bin/chmod", "-N", str(target)], check=True)
+            subprocess.run(["/bin/chmod", "-N", str(self.home)], check=True)
 
     def test_regular_backup_bytes_and_distinct_names(self):
         target = self.home / "preferences"
