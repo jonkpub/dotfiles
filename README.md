@@ -55,7 +55,33 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 | `workspace configs` | List file names and link status |
 | `workspace edit git` | Edit the repo's portable Git settings |
 | `workspace integrations` | Choose tools and settings |
+| `workspace branches OWNER/REPO` | Preview a missing GitHub `dev` branch without changing existing branches |
 | `workspace apps` | Preview optional [desktop tools](docs/dev-stack.md#desktop-tools) |
+
+### Repository branch policy
+
+The shared [agent context](AGENTS.md#repository-branches) treats the existing
+default `main` or `master` as stable, with `dev` for integration and focused
+feature PRs. Stable remains the release branch. Existing branches and open PRs
+are not rewritten.
+
+For an existing personally owned GitHub repository, authenticate `gh` as its
+owner and name the exact target:
+
+```sh
+workspace branches OWNER/REPO
+workspace branches OWNER/REPO --apply --expect SHA_FROM_PREVIEW
+```
+
+The command requires Python 3 and GitHub CLI only when invoked. It is a dry run
+by default, creates only a missing remote `dev` ref at the existing stable
+commit, and refuses non-owned repos, forks, archived repos, an occupied
+`dev/` namespace, empty repositories, and unsupported default branches.
+It never uploads local files, changes the default branch, or updates an
+existing `dev`. For a new repository, use the helper after the first stable
+commit has been authorized and published. Setup and provider installation do
+not run this command. Use the full SHA printed in the preview to pin creation;
+`--expect` is optional with `--apply`.
 
 Use `bin/workspace` directly until `~/.local/bin` is on PATH. Config opens the
 repository source in your editor. **Linked** files use it immediately.

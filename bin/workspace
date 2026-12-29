@@ -13,6 +13,7 @@ usage() {
 workspace setup [--apply] [--daily] [--host] [--no-sync]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
 workspace configs | edit NAME
+workspace branches OWNER/REPO [--apply] [--expect SHA]
 workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
 USAGE
@@ -27,6 +28,7 @@ case "$command_name" in
   dashboard|configs|edit) exec "$bin/dev-stack" "$command_name" "$@" ;;
   updates) exec "$bin/dev-stack" dashboard --text "$@" ;;
   sync) (( $# == 0 )) || exit 2; exec "$bin/schedule-stack" --run ;;
+  branches) exec python3 "$root/environments/branch_policy.py" "$@" ;;
   apps) exec "$bin/workspace-apps" "$@" ;;
   code)
     local_settings="$HOME/.local/share/workstation/opencode-cli.json"

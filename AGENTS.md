@@ -45,6 +45,32 @@ provider-specific setup guidance; explicitly select the provider only when known
 - Do not run a publish, install, Tailnet, cloud, or destructive action merely
   because it is available. Explain the concrete change and verify the target.
 
+## Repository branches
+
+For personally owned repositories, preserve the existing default stable branch
+(`main` or `master`) and maintain a separate `dev` integration branch. Initialize
+a new repository's stable branch, make its first reviewed commit, then create
+`dev` from that commit. Never rename a default branch merely to standardize it.
+
+- Inspect Git status and the remote refs before starting. Preserve existing
+  local work and branches; do not reset, force-push, delete, or silently advance
+  an existing `dev`. For an explicitly authorized, personally owned GitHub repo,
+  preview `workspace branches OWNER/REPO`; use `--apply` only when branch creation
+  is authorized. No forks, archived repositories, or implicit bulk operations.
+- Start new work on a focused feature branch from current `dev`; open the
+  feature PR against `dev`, verify its exact head and CI, and squash-merge only
+  after review and user authorization. Do not commit new work directly to stable.
+- Promote reviewed, verified `dev` to stable through a separate authorized PR.
+  Prefer squash-merge when the repository supports a subsequent reviewed
+  ordinary merge of stable back into `dev` to record ancestry. Otherwise use
+  a reviewed ordinary promotion merge rather than resetting or rewriting
+  `dev`. Reconcile stacked PRs deliberately; never merge an unsafe intermediate
+  state. Existing open PRs retain their intended base unless deliberately
+  migrated after review.
+- Repo-specific release automation is not rewritten or enabled by this policy.
+  Do not change default branches, visibility, protection rules or deployment
+  triggers implicitly.
+
 ## Dotfiles publication
 
 This repository is designed to be a direct, standalone public repository when
