@@ -93,8 +93,10 @@ rendering and a RAM overlay. Both the launcher and extension were compiled
 in that guest. See [Omarchy on a Mac](omarchy-mac.md) for fresh builds.
 
 - macOS passed 21 Blood tests and 23 Zsh suites. All 16 commands were invoked
-  with the launcher hidden. Inspecting a hidden window can return the previous
-  frame. Verify the intended content before relying on individual actions.
+  with the launcher hidden. All 16 authenticated service endpoints returned
+  well-formed rows. The launcher redacts live labels during inspection, so
+  verify individual actions separately. A one-minute comparison matched
+  the active display assertion once and expired without a duplicate assertion.
 - Omarchy passed 21 Blood tests, 13 desktop suites and Git/SQLite checks.
   Hyprland workspace switching and window focus worked. The guest granted
   a logind sleep and idle block and emitted both ScreenSaver Inhibit and

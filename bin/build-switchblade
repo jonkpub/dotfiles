@@ -22,6 +22,8 @@ if [[ "$mode" == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64
   exit 1
 fi
 tag="$(switchblade_latest "$stage/release.json")"
+# Keep release discovery credentials out of the upstream build.
+unset GH_TOKEN GITHUB_TOKEN
 print "Building Switchblade $tag ($mode)"
 url=https://github.com/anomalyco/switchblade.git
 sdk="$stage/sdk"

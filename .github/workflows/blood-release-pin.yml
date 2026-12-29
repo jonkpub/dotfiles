@@ -65,8 +65,14 @@ jobs:
             bin/build-core
             bin/build-blood-tools
           '
-          # Switchblade uses the compiler verified by its own release SDK.
-          bin/build-switchblade
+      - name: Build the Switchblade plugin with authenticated release discovery
+        if: steps.refresh.outputs.check == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/build-switchblade
+      - name: Check the local service and workstation setup
+        if: steps.refresh.outputs.check == 'true'
+        run: |
           bin/workspace switchblade --preview
           bin/dev-stack doctor --json
           python3 -m unittest discover -s environments -p 'test_*.py'

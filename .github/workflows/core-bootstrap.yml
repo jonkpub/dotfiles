@@ -68,9 +68,12 @@ jobs:
       - name: Build and test Blood planner
         run: bin/build-core --fetch
 
-      - name: Build the Switchblade plugin and test the local service
+      - name: Build the Switchblade plugin with authenticated release discovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/build-switchblade
+      - name: Check the local service and workstation setup
         run: |
-          bin/build-switchblade
           export HOME="$(mktemp -d)"
           bin/workspace-pair
           bin/workspace-service --run &
