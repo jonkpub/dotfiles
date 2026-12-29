@@ -87,7 +87,7 @@ test('integration requests validate the entire batch before any install and isol
     "import {applyIntegrations} from './lib/integrations.mjs'; const r=applyIntegrations(JSON.parse(process.argv[1])); if([...r.values()].some(x=>x.failed))process.exitCode=1",
     JSON.stringify(picks)],{env,encoding:'utf8'})
   const hex={id:'hex',mode:2}
-  for(const bad of [{id:'unknown',mode:0},{id:'transfuse',mode:0},{id:'opencode',mode:10},hex,{id:'hex',mode:'0'}]) {
+  for(const bad of [{id:'unknown',mode:0},{id:'transfuse',mode:0},{id:'bleed',mode:0},{id:'opencode',mode:10},hex,{id:'hex',mode:'0'}]) {
     assert.notEqual(apply([hex,bad]).status,0)
     assert.ok(!readdirSync(home).includes('hex-call'))
   }

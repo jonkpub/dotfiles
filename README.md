@@ -58,6 +58,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 | `workspace branches OWNER/REPO` | Preview a missing GitHub `dev` branch without changing existing branches |
 | `workspace apps` | Preview optional [desktop tools](docs/dev-stack.md#desktop-tools) |
 | `workspace apps --only transfuse` | Preview [optional Transfuse HTTP fixture client](docs/dev-stack.md#transfuse-http-fixtures); explicit eligible-license opt-in |
+| `workspace apps --only bleed` | Preview [optional local Bleed source builds](docs/bleed.md); no hosted pairing or auto MCP |
 
 ### Repository branch policy
 

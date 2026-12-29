@@ -84,6 +84,7 @@ jobs:
         run: |
           export TMPDIR="${TMPDIR:-/tmp}"
           python3 -m unittest discover -s environments -p 'test_transfuse.py'
+          python3 -m unittest discover -s environments -p 'test_bleed_setup.py'
           for script in bin/* tests/*.zsh; do
             if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
           done
@@ -112,6 +113,7 @@ jobs:
         run: |
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
           python3 -m unittest discover -s environments -p 'test_transfuse.py'
+          python3 -m unittest discover -s environments -p 'test_bleed_setup.py'
           zsh tests/private-file-test.zsh
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh
