@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Isolated stand-in for the Switchblade control socket."""
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+home = Path.home()
+if sys.argv[1:] == ["--version"]:
+    print("switchblade 1.2.4 (stable)" if (home / "wrong-version").exists() else "switchblade 1.2.3 (stable)")
+    sys.exit(0)
+if sys.argv[1:] == ["--help"]:
+    print("  --dev     disable updater")
+    if not (home / "unsupported").exists():
+        print("  --root DIR")
+    sys.exit(0)
+if sys.argv[1:3] != ["--hidden", "--dev"] or sys.argv[3::2] != ["--root"]:
+    (home / "unexpected").touch()
+    sys.exit(1)
+with (home / "args").open("a") as stream:
+    print(*sys.argv[1:], sep="\n", file=stream)
+where = Path(os.environ["SWITCHBLADE_HOME"]) / "control.sock"
+os.umask(0o077)
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(str(where))
+    listener.listen()
+    listener.settimeout(30)
+    (home / "pid").write_text(str(os.getpid()))
+    try:
+        while True:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(3)
+                data = json.loads(conn.makefile("rb").readline(1024))
+                op = data["op"]
+                response = {}
+                if op == "status":
+                    response = {"running": True, "socket": str(where), "version": "1.2.3",
+                                "files": int((home / "nonempty").exists()), "visible": False}
+                elif op == "show":
+                    (home / "shown").touch()
+                elif op == "search" and data["query"] in ("Dotfiles Reveal", "Dotfiles Status"):
+                    suffix = "x" if (home / "missing").exists() else ""
+                    kind = "command" if (home / "bad-kind").exists() else "extension"
+                    response = [{"kind": kind, "key": "ext:dotfiles/" + data["query"].split()[1].lower() + suffix}]
+                elif op == "run" and data["command"] in ("ext:dotfiles/reveal", "ext:dotfiles/status") and data["reveal"]:
+                    (home / "invoked").write_text(data["command"])
+                    response = {"kind": "extension", "key": data["command"]}
+                else:
+                    (home / "leaked").touch()
+                    sys.exit(1)
+                conn.sendall(json.dumps({"ok": True, "data": response}).encode() + b"\n")
+    finally:
+        where.unlink(missing_ok=True)

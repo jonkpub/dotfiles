@@ -1,0 +1,47 @@
+namespace workstation
+
+// Explicit CLI only. Never include a draft in a command, panel or diagnostic.
+fn note_version(root: str,rel: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if feature_off("files") || !local_folder(rel) || !search_allowed(rel) { fail problem("Notes unavailable") }
+    let st = std.sys.Fs.lstat(search_path(root,rel)?)?
+    if !(st.kind is .File) || st.nlink!=1 || (st.mode & 292)==0 { fail problem("Unavailable file") }
+    search_signature(st)
+}
+
+fn note_text(text: str) -> str fails { std.sys.IoError } {
+    if text.len()>1024 || text.trim().is_empty() { fail problem("Expected 1–1024 bytes of note text") }
+    for c in text.chars() {
+        if (c<32 && c!=10 && c!=9) || (c>=127 && c<=159) { fail problem("Invalid note text") }
+    }
+    text.clone()
+}
+
+fn note_command(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len()!=4 || args[3].ends_with("/") { fail problem("Expected note show|set|clear|undo PATH") }
+    let root = args[1].clone()
+    let op = args[2].clone()
+    if op!="show" && op!="set" && op!="clear" && op!="undo" { fail problem("Invalid note action") }
+    let rel = reveal_relative(root,args[3])?
+    let sig = note_version(root,rel)?
+    let request = ""
+    if op=="set" {
+        let bytes = std.sys.Stdio.read_all_bytes(1024)?
+        let text = (try bytes.to_str()).ok() ?? fail problem("Expected UTF-8")
+        request = wire(note_text(text)?)
+    }
+    let helper = "$root/.build/workspace-notes"
+    if !regular(helper) || sig!=note_version(root,rel)? { fail problem("Notes unavailable or file changed") }
+    let result = metadata_run(helper,[op.clone(),sha("$rel\n$sig"),rel.clone(),sig.clone()],request)?
+    if op=="show" && !result.is_empty() {
+        let text = note_text(unwire(result)?)?
+        if sig!=note_version(root,rel)? { fail problem("File changed") }
+        std.sys.Stdio.write_out(text)?
+    }
+}
+
+test "file notes preserve lines and reject terminal controls" {
+    assert (try note_text("one\n二\t!")).is_ok()
+    assert (try note_text("\n\t")).is_err()
+    assert (try note_text("a\x1b[2J")).is_err()
+    assert (try note_text("a\0b")).is_err()
+}

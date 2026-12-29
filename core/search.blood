@@ -1,7 +1,7 @@
 namespace workstation
 
 // Opt-in catalog. Values travel to sqlite on stdin only. Never execute a
-// path or return document contents as a result. Regular searches still use bfd.
+// path or return document contents as a result. Only explicit walk: uses bfd.
 fn indexed_query(q: str) -> bool {
     q.starts_with("text:") || q.starts_with("shots:") || q.starts_with("index:") || q.starts_with("kind:") ||
         q.starts_with("after:") || q.starts_with("before:") || q.starts_with("fuzzy:") ||
@@ -95,16 +95,12 @@ fn search_tag(root: str,file: str,op: str,location: str) -> str needs { std.sys.
         let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE rel=$key AND tag=$value; COMMIT;",true)?
         return "Tag removed"
     }
-    let hit = sql(file,"SELECT hex(scope),sig,approved.identity FROM catalog JOIN approved ON scope=approved.path JOIN scopes ON scope=scopes.rel WHERE catalog.rel=$key AND substr(catalog.rel,1,length(scope)+1)=scope||'/';",false)?
+    let hit = sql(file,"SELECT hex(scope),${search_file_sig()},approved.identity FROM catalog JOIN approved ON scope=approved.path JOIN scopes ON scope=scopes.rel WHERE scopes.content IN (0,1,2,3,4) AND catalog.rel=$key AND substr(catalog.rel,1,length(scope)+1)=scope||'/';",false)?
     let data = hit.split("|")
     if data.len() != 3 || data[2].is_empty() { fail problem("Choose an indexed file") }
     let scope = unwire(data[0])?
     if search_scope_id(root,scope) != data[2] { fail problem("Search location changed") }
     let path = search_path(root,parts[0])?
-    if platform() == "darwin" {
-        let flags = process("/usr/bin/stat",["-f","%f",path.clone()])?.trim()
-        if flags.is_empty() || (as_num(flags) & 1073741824) != 0 { fail problem("Unavailable file") }
-    }
     let _ = search_read_scoped(root,path,data[1],false,"")?
     let _ = sql(file,"BEGIN IMMEDIATE; ${search_tag_schema()}INSERT OR IGNORE INTO search_tags VALUES(${search_literal(scope)},$key,${search_literal(data[1])},$value); COMMIT;",true)?
     "Run tag:$tag in Files"
@@ -143,17 +139,20 @@ fn search_extract(root: str, kind: str, data: [u8]) -> str needs { std.sys.Proce
     result.stdout
 }
 
-fn search_read_scoped(root: str,path: str, sig: str, content: bool,kind: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    if content && platform() == "darwin" {
-        // SF_DATALESS. The macOS adapter must not open evicted documents.
-        let flags = process("/usr/bin/stat",["-f","%f",path.clone()])?.trim()
-        if flags.is_empty() || (as_num(flags) & 1073741824) != 0 { fail problem("Unavailable file") }
-    }
+fn search_read_scoped(root: str,path: str, sig: str, content: bool,kind: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !search_access(root,[path.clone()])?[0] { fail problem("Unavailable file") }
+    search_read_snapshot(root,path,sig,content,kind)?
+}
+
+// Both callers obtain fresh access immediately before the snapshot check.
+priv fn search_read_snapshot(root: str,path: str,sig: str,content: bool,kind: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !search_snapshot(path,sig) { fail problem("Unavailable file") }
+    if !content { return "" }
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let st = std.sys.Fs.stat_fd(fd)?
     if !(st.kind is .File) || st.nlink != 1 || search_signature(st) != sig || (st.mode & 292) == 0 { fail problem("File changed") }
-    if !content || st.len > 4194304 || (kind.is_empty() && st.len > 65536) { return "" }
+    if st.len > 4194304 || (kind.is_empty() && st.len > 65536) { return "" }
     let b = std.bytes.Bytes.new()
     if std.sys.Fs.read_at(fd,0,st.len,mut b)? != st.len || search_signature(std.sys.Fs.stat_fd(fd)?) != sig {
         fail problem("File changed")
@@ -168,17 +167,24 @@ fn search_read_scoped(root: str,path: str, sig: str, content: bool,kind: str) ->
     body
 }
 
-fn search_shot(path: str, lower: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+fn search_shot_hint(lower: str) -> Option<bool> {
     let parts = lower.split("/")
     let name = parts[parts.len()-1].clone()
-    if !(name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".heic") || name.ends_with(".webp")) { return false }
-    if name.starts_with("screen shot") || name.starts_with("screenshot") || name.starts_with("screencapture") || lower.contains("/screenshots/") { return true }
-    if platform() == "darwin" {
-        // Preserve recognition after rename where the capture xattr survived.
-        let attrs = (try process("/usr/bin/xattr",[path.clone()])).ok() ?? ""
-        return attrs.contains("com.apple.metadata:kMDItemIsScreenCapture")
-    }
-    false
+    if !(name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".heic") || name.ends_with(".webp")) { return .None }
+    .Some(name.starts_with("screen shot") || name.starts_with("screenshot") || name.starts_with("screencapture") || lower.contains("/screenshots/"))
+}
+
+fn search_shot(root: str,path: str,sig: str,clue: Option<bool>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let hint = clue ?? return false
+    let adapter = "$root/.build/search-tags"
+    if platform() != "darwin" { return hint }
+    if !regular(adapter) { return false }
+    let dir = (try std.path.parent(path)).ok() ?? return false
+    if dir.contains("\n") || dir.contains("\0") || sig.contains("\t") || sig.contains("\n") { return false }
+    let st = (try std.sys.Fs.lstat(dir)).ok() ?? return false
+    let fallback = if hint { "1" } else { "0" }
+    let request = "$dir\n${st.dev}:${st.inode}\n$fallback\n$sig\t${path[dir.len()+1..path.len()]}\n"
+    ((try metadata_run(adapter,["--capture"],request)).ok() ?? "").trim() == "0"
 }
 
 fn search_literal(value: str) -> str {
@@ -212,6 +218,18 @@ fn search_fuzzy(term: str) -> str fails { std.sys.IoError } {
     pattern
 }
 
+// Older PDF snapshots do not distinguish first-page OCR from a text layer.
+// Mark text-layer-only extraction in the cached signature. Strip the marker
+// for file checks and labels, which depend only on the filesystem snapshot.
+fn search_file_sig() -> str {
+    "CASE WHEN substr(catalog.sig,1,6)='layer:' THEN substr(catalog.sig,7) ELSE catalog.sig END"
+}
+
+// Apply the current grant before searching or retaining recovered text.
+priv fn search_body_granted() -> str {
+    "(scopes.content IN (1,2,3,4) AND (ext IN ('txt','md','blood','rs') OR (scopes.content IN (2,4) AND ext IN ('jpg','jpeg','png')) OR (ext='pdf' AND (scopes.content=4 OR (scopes.content=2 AND substr(catalog.sig,1,6)='layer:'))) OR (scopes.content=3 AND ext IN ('c','cc','cpp','h','hpp','go','java','js','jsx','py','swift','ts','tsx'))))"
+}
+
 fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let out = "Indexed search\tApproved locations"
     let file = search_store(false)?
@@ -234,13 +252,14 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
     let where_sql = "instr(name,$value)>0"
     // Exact filename, exact stem and prefix ahead of incidental substrings.
     let order = "CASE WHEN name=$value THEN 0 WHEN name=$value||'.'||ext THEN 1 WHEN instr(name,$value)=1 THEN 2 ELSE 3 END,length(name),name,catalog.rel"
+    let metadata = false
     if mode == "tag" {
-        if !slug(term) || term.len() > 40 { fail problem("Use a short tag") }
-        if sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='search_tags';",false)? == "0" {
-            row(mut out,"files","No local tags","Use workspace search tag FILE LABEL","","","go")
-            return out
-        }
-        where_sql = "EXISTS (SELECT 1 FROM search_tags t WHERE t.scope=catalog.scope AND t.rel=catalog.rel AND t.sig=catalog.sig AND t.tag=$value)"
+        if !metadata_term(term) { fail problem("Use a short tag") }
+        let tables = sql(file,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('search_tags','metadata_grants');",false)?
+        metadata = tables.contains("metadata_grants")
+        where_sql = if tables.contains("search_tags") {
+            "EXISTS (SELECT 1 FROM search_tags t WHERE t.scope=catalog.scope AND t.rel=catalog.rel AND t.sig=${search_file_sig()} AND t.tag=$value)"
+        } else { "0" }
         order = "modified DESC,catalog.rel"
     } else if mode == "fuzzy" {
         where_sql = "name LIKE ${search_literal(search_fuzzy(term)?)} ESCAPE '!'"
@@ -266,9 +285,12 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         order = "modified DESC,catalog.rel"
     }
     else if mode == "shots" { where_sql = "shot=1 AND $where_sql"; order = "modified DESC,catalog.rel" }
+    if mode == "text" || mode == "symbol" {
+        where_sql = "${search_body_granted()} AND $where_sql"
+    }
     // Use one read transaction and one SQLite process per ordinary query.
     // Only probe the schema separately to diagnose legacy catalogs on error.
-    let result = try sql(file,"BEGIN; SELECT EXISTS(SELECT 1 FROM scopes); SELECT hex(catalog.rel),sig,hex(scope),approved.identity FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80; COMMIT;",false)
+    let result = try sql(file,"BEGIN; SELECT EXISTS(SELECT 1 FROM scopes); SELECT hex(catalog.rel),${search_file_sig()},hex(scope),approved.identity FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE scopes.content IN (0,1,2,3,4) AND substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80; COMMIT;",false)
     if result.is_err() && !search_guarded(file)? { fail problem("Remove and re-add legacy search locations to confirm access") }
     let matches = result.ok() ?? fail problem("Cannot read the search catalog. Check the query or run workspace search repair")
     if matches == "0" {
@@ -279,7 +301,7 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
     let paths: Vec<str> = []
     let rels: Vec<str> = []
     let signatures: Vec<str> = []
-    let stat_args: Vec<str> = ["-f","%f"]
+    let scopes: Vec<str> = []
     for hit in matches.lines() {
         let fields = hit.split("|")
         if fields.len() != 4 || fields[3].is_empty() { continue }
@@ -291,43 +313,121 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         let path = (try search_path(root,rel)).ok() ?? ""
         if path.is_empty() { continue }
         paths.push(path.clone())
-        stat_args.push(path.clone())
         rels.push(rel.clone())
         signatures.push(fields[1].clone())
+        scopes.push(scope.clone())
     }
-    // One batched flags check, followed by an identity check on each open file.
-    let flags: Vec<str> = []
-    if platform() == "darwin" && !paths.is_empty() {
-        for flag in process("/usr/bin/stat",stat_args)?.lines() { flags.push(flag.clone()) }
-        if flags.len() != paths.len() { fail problem("Incomplete metadata") }
-    }
-    let count: u64 = 0
+    let allowed = search_access(root,paths)?
+    let shown = Set.new<str>()
     for i in 0..paths.len() {
-        if !flags.is_empty() && (as_num(flags[i]) & 1073741824) != 0 { continue }
-        if (try search_read_scoped(root,paths[i],signatures[i],false,"")).is_err() { continue }
+        if !allowed[i] || !search_snapshot(paths[i],signatures[i]) { continue }
+        if mode == "shots" && !search_shot(root,paths[i],signatures[i],search_shot_hint(std.text.lower(rels[i]))) { continue }
+        if search_scope_id(root,scopes[i]) != (checked.get_cloned(scopes[i]) ?? "") { continue }
         file_row(mut out,rels[i],false)
-        count += 1
+        let _ = shown.insert(rels[i].clone())
     }
-    if count == 0 { row(mut out,"files","No current matches","Run bin/workspace-search refresh to reconcile changes","","","go") }
+    if metadata && shown.len() < 80 { metadata_matches(root,file,term,mut out,mut shown)? }
+    if shown.is_empty() { row(mut out,"files","No current matches","Run bin/workspace-search refresh to reconcile changes","","","go") }
     out
 }
 
-fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn search_scope_access(root: str,scope: str,identity: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if identity.is_empty() || search_scope_id(root,scope) != identity { return false }
+    let path = search_path(root,scope)?
+    search_access(root,[path])?[0] && search_scope_id(root,scope) == identity
+}
+
+priv fn search_clear_labels(key: str) -> str {
+    "${metadata_schema()}DELETE FROM metadata_grants WHERE scope=$key; ${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key;"
+}
+
+// Keep the approval for a returning mount, discard inaccessible content.
+priv fn search_purge(file: str,key: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_clear_labels(key)} DELETE FROM catalog WHERE scope=$key; DELETE FROM approved WHERE path=$key AND NOT EXISTS(SELECT 1 FROM scopes WHERE rel=$key); INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
+}
+
+// The job lock serializes our commands, but a restored catalog can change
+// underneath a scan. Check the exact grant again inside the writer transaction.
+priv fn search_grant(key: str,mode: u64,identity: str) -> str {
+    "EXISTS(SELECT 1 FROM scopes JOIN approved ON path=rel WHERE rel=$key AND content=$mode AND identity=${search_literal(identity)})"
+}
+
+// A deferred or interrupted walk cannot retain content outside the grant.
+// Leave valid names and local labels intact on a content-only downgrade.
+priv fn search_interrupted(root: str,file: str,scope: str,identity: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let key = search_literal(scope)
-    if identity.is_empty() || search_scope_id(root,scope) != identity {
+    let current = "EXISTS(SELECT 1 FROM scopes JOIN approved ON path=rel WHERE rel=$key AND content IN (0,1,2,3,4) AND identity=${search_literal(identity)})"
+    let stale = "scope=$key AND body<>'' AND NOT EXISTS(SELECT 1 FROM scopes WHERE scopes.rel=$key AND ${search_body_granted()})"
+    let state = sql(file,"SELECT CASE WHEN NOT $current THEN 'gone' WHEN EXISTS(SELECT 1 FROM catalog WHERE $stale) THEN 'stale' ELSE 'ok' END;",false)?
+    if state == "gone" || !search_scope_access(root,scope,identity)? {
+        search_purge(file,key)?
+        return false
+    }
+    if state == "stale" {
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; UPDATE catalog SET body='' WHERE $stale; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
+    }
+    true
+}
+
+// A watch may start small and turn into a bulk import. Count discovered
+// entries before filtering, and sample elapsed time even on sparse trees.
+// A zero deadline means the first expensive batch still needs approval.
+@derive(Copy)
+priv struct SearchBudget {
+    automatic: bool
+    remaining: u64
+    next_probe: u64
+}
+
+priv fn search_continue(root: str,scope: str,identity: str,mut budget: SearchBudget) -> bool needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !budget.automatic { return true }
+    let now = std.sys.Clock.now()
+    if budget.next_probe != 0 && now < budget.next_probe { return true }
+    if !job_success("$root/bin/workspace-search",["budget"]) || !search_scope_access(root,scope,identity)? { return false }
+    budget.remaining = 0
+    budget.next_probe = std.sys.Clock.now()+2000000000
+    true
+}
+
+priv fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str,automatic: bool) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let key = search_literal(scope)
+    if !search_scope_access(root,scope,identity)? {
         if add { fail problem("Select a visible directory") }
-        // Keep the approval for a returning mount, discard inaccessible content.
-        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
-        return 0
+        search_purge(file,key)?
+        return .Some(0)
+    }
+    let budget = SearchBudget { automatic:automatic, remaining:256, next_probe:0 }
+    if automatic {
+        let expensive = mode == 2 || mode == 4 || sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key LIMIT 1 OFFSET 255);",false)? == "1"
+        if !expensive { budget.next_probe = std.sys.Clock.now()+2000000000 }
+        if !search_continue(root,scope,identity,mut budget)? { return .None }
     }
     let previous = Map.new<str,str>()
-    for hit in sql(file,"SELECT hex(rel),sig FROM catalog WHERE scope=$key;",false)?.lines() {
+    let stale_text = false
+    // A deferred downgrade may already have erased OCR. An unmarked
+    // PDF still needs a fresh text-layer check, even with an empty body.
+    let reusable = "${search_body_granted()} OR (body='' AND NOT (scopes.content=2 AND ext='pdf'))"
+    let snapshots = if add { "" } else {
+        sql(file,"SELECT hex(catalog.rel),CASE WHEN $reusable THEN ${search_file_sig()} ELSE '-' END FROM catalog JOIN scopes ON scopes.rel=scope WHERE scope=$key;",false)?
+    }
+    for hit in snapshots.lines() {
         let fields = hit.split("|")
-        if fields.len() == 2 { previous.insert(unwire(fields[0])?,fields[1].clone()) }
+        if fields.len() == 2 {
+            if fields[1] == "-" { stale_text = true }
+            previous.insert(unwire(fields[0])?,fields[1].clone())
+        }
     }
     let query = "PRAGMA secure_delete=ON; BEGIN IMMEDIATE; CREATE TEMP TABLE seen(rel TEXT PRIMARY KEY,sig TEXT);\n"
     if add {
+        // New enrollment never inherits orphaned grants, labels or bodies.
+        // The scope insert fails atomically if another enrollment won.
+        query.push("${search_clear_labels(key)} DELETE FROM approved WHERE path=$key; ")
+        if sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key);",false)? == "1" {
+            query.push("DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); ")
+        }
         query.push("INSERT INTO scopes VALUES($key,$mode); INSERT INTO approved VALUES($key,${search_literal(identity)});\n")
+    } else {
+        query.push("CREATE TEMP TABLE grant_check(valid INTEGER CHECK(valid=1)); INSERT INTO grant_check VALUES(${search_grant(key,mode,identity)});\n")
     }
     let dirs: Vec<str> = [scope.clone()]
     let pos: u64 = 0
@@ -335,7 +435,13 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
     let retained: u64 = 0
     let count: u64 = 0
     let started = millis_now()
+    // Own at most one lazy checker; abort on every exit before finish.
+    let pending = Vec.new_linear<std.sys.PipeChild>()
+    defer pending.drain_with { move child => child.abort() }
+    let ordinal: u64 = 0
+    let next_grant_check: u64 = 0
     while pos < dirs.len() {
+        if !search_continue(root,scope,identity,mut budget)? { return .None }
         let folder = dirs[pos].clone()
         pos += 1
         let path = (try browse_path(root,folder)).ok() ?? ""
@@ -344,13 +450,38 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
         if (folder_info.mode & 292) == 0 || (folder_info.mode & 73) == 0 { continue }
         if !identity.starts_with("${folder_info.dev}:") { continue }
         let entries = (try std.sys.Fs.list(path)).ok() ?? []
+        if automatic && budget.remaining > 0 {
+            if entries.len() >= budget.remaining {
+                budget.next_probe = 0
+                if !search_continue(root,scope,identity,mut budget)? { return .None }
+            } else { budget.remaining -= entries.len() }
+        }
+        let candidates: Vec<str> = []
         for entry in entries {
+            if !search_continue(root,scope,identity,mut budget)? { return .None }
+            if search_allowed("$folder/${entry.name}") { candidates.push(entry.name.clone()) }
+            if candidates.len() > 25000 { fail problem("Catalog budget reached. Select a smaller folder") }
+        }
+        // Filter evicted documents before screenshot metadata, text extraction
+        // or retaining an old snapshot. Keep each pipe response small.
+        let access: Vec<bool> = []
+        let batch: Vec<str> = []
+        for i in 0..candidates.len() {
+            batch.push("$path/${candidates[i]}")
+            if batch.len() == 512 || i+1 == candidates.len() {
+                if !search_continue(root,scope,identity,mut budget)? { return .None }
+                for ok in search_access(root,batch)? { access.push(ok) }
+                batch.clear()
+            }
+        }
+        for i in 0..candidates.len() {
+            if !search_continue(root,scope,identity,mut budget)? { return .None }
+            if !access[i] { continue }
             if count >= 20000 || dirs.len() > 5000 || query.len() > 24000000 || millis_now() > started+120000 {
                 fail problem("Catalog budget reached. Select a smaller folder")
             }
-            let rel = "$folder/${entry.name}"
-            if !search_allowed(rel) { continue }
-            let abs = "$path/${entry.name}"
+            let rel = "$folder/${candidates[i]}"
+            let abs = "$path/${candidates[i]}"
             if directory(abs) { dirs.push(rel.clone()); continue }
             if !regular(abs) { continue }
             let st = std.sys.Fs.lstat(abs)?
@@ -360,7 +491,7 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
             count += 1
             if (previous.get_cloned(rel) ?? "") != sig {
                 let lower = std.text.lower(rel)
-                let name = std.text.lower(entry.name)
+                let name = std.text.lower(candidates[i])
                 let pieces = name.split(".")
                 let ext = if pieces.len() > 1 { pieces[pieces.len()-1].clone() } else { "" }
                 let capture = mode >= 1 && (ext == "txt" || ext == "md" || ext == "blood" || ext == "rs" || (mode == 3 && search_source_extension(ext)))
@@ -368,37 +499,66 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
                 let kind = if mode == 2 || mode == 4 { search_document_kind(lower) } else { "" }
                 if mode == 4 && kind == "pdf" { kind = "scan" }
                 if capture || !kind.is_empty() {
-                    let read = try search_read_scoped(root,abs,sig,true,kind)
+                    if !search_content_access(root,abs,mut ordinal,mut pending)? { continue }
+                    if search_scope_id(root,scope) != identity {
+                        if add { fail problem("Search location changed") }
+                        search_purge(file,key)?
+                        return .Some(0)
+                    }
+                    if !kind.is_empty() && !search_continue(root,scope,identity,mut budget)? { return .None }
+                    // Recheck after starting the stream and during long walks.
+                    // Avoid a SQLite process per file.
+                    if !add && std.sys.Clock.now() >= next_grant_check {
+                        if sql(file,"SELECT ${search_grant(key,mode,identity)};",false)? != "1" { fail problem("Search approval changed") }
+                        next_grant_check = std.sys.Clock.now()+2000000000
+                    }
+                    let read = try search_read_snapshot(root,abs,sig,true,kind)
                     if read.is_err() { continue }
                     body = read.ok() ?? ""
                 }
-                let shot = if search_shot(abs,lower) { 1u64 } else { 0u64 }
+                let shot = if search_shot(root,abs,sig,search_shot_hint(lower)) { 1u64 } else { 0u64 }
                 if previous.contains(rel) { query.push("DELETE FROM catalog WHERE rel=$encoded;\n") }
-                query.push("INSERT INTO catalog VALUES($key,$encoded,'$sig',${search_literal(name)},${search_literal(ext)},$shot,${st.modified.ns},${search_literal(body)});\n")
+                let cached_sig = if kind == "pdf" { "layer:$sig" } else { sig.clone() }
+                query.push("INSERT INTO catalog VALUES($key,$encoded,'$cached_sig',${search_literal(name)},${search_literal(ext)},$shot,${st.modified.ns},${search_literal(body)});\n")
                 changed += 1
             } else { retained += 1 }
             query.push("INSERT INTO seen VALUES($encoded,'$sig');\n")
         }
     }
-    if search_scope_id(root,scope) != identity { fail problem("Search location changed. Refresh to reconcile") }
+    search_check_finish(mut pending)?
+    if !search_scope_access(root,scope,identity)? {
+        if add { fail problem("Search location changed. Refresh to reconcile") }
+        search_purge(file,key)?
+        return .Some(0)
+    }
+    if !search_continue(root,scope,identity,mut budget)? { return .None }
     // An idle reconciliation must not acquire the SQLite writer lock or
     // populate a temporary table for every filename.
-    if !add && changed == 0 && retained == previous.len() { return 0 }
+    if !add && changed == 0 && retained == previous.len() {
+        if sql(file,"SELECT ${search_grant(key,mode,identity)};",false)? != "1" { fail problem("Search approval changed") }
+        return .Some(0)
+    }
     query.push("DELETE FROM catalog WHERE scope=$key AND rel NOT IN (SELECT rel FROM seen);")
     if previous.len() > retained {
         query.push("${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key AND NOT EXISTS (SELECT 1 FROM seen WHERE seen.rel=search_tags.rel AND seen.sig=search_tags.sig);")
     }
     // FTS5 keeps deleted terms in segments unless rebuilt. Reclaim those terms
     // in the same secure-delete transaction as replaced and removed documents.
-    if mode >= 1 && previous.len() > retained {
+    if stale_text || (mode >= 1 && previous.len() > retained) {
         query.push("INSERT INTO catalog(catalog) VALUES('rebuild');")
     }
     query.push("COMMIT;")
     let _ = sql(file,query,true)?
-    changed
+    .Some(changed)
 }
 
 fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    search_reviewed(root,action,location,"")?
+}
+
+// CLI requests approve the location at invocation. A launcher action can be
+// kept on screen or queued; carry the reviewed identity through the job lock.
+fn search_reviewed(root: str,action: str,location: str,reviewed: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let add = action == "add" || action == "add-code" || action == "add-scans" || action == "add-text" || action == "add-docs"
     if action == "add-docs" || action == "add-scans" {
         if action == "add-scans" && platform() != "darwin" && (!available("pdftotext") || !available("pdftoppm") || !available("tesseract")) { fail problem("Scanned PDF search needs Poppler and Tesseract") }
@@ -410,12 +570,19 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
         if !exists(file) && action == "status" { return "No locations yet. ${search_hint()}" }
         if action == "watch-path" {
             let identity = search_scope_id(root,location)
-            if identity.is_empty() || !search_guarded(file)? || sql(file,"SELECT identity FROM approved WHERE path=${search_literal(location)};",false)? != identity { fail problem("Add this location first") }
+            if identity.is_empty() || !search_guarded(file)? || sql(file,"SELECT identity FROM approved JOIN scopes ON path=rel WHERE path=${search_literal(location)} AND content IN (0,1,2,3,4);",false)? != identity || !search_scope_access(root,location,identity)? { fail problem("Add this location first") }
             return browse_path(root,location)?
         }
         return sql(file,"SELECT (SELECT count(*) FROM scopes)||' locations, '||(SELECT count(*) FROM catalog)||' files, '||(SELECT count(*) FROM scopes WHERE content>=1)||' text locations'||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content IN (2,4)) THEN ' (including PDF/OCR)' ELSE '' END||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=3) THEN ' (including source code)' ELSE '' END||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=4) THEN ' (first-page scans)' ELSE '' END;",false)?
     }
     if !exists(file) && !add { fail problem(search_hint()) }
+    if action == "tags-status" {
+        if sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='metadata_grants';",false)? == "1" &&
+            sql(file,"SELECT count(*) FROM metadata_grants WHERE scope=${search_literal(location)};",false)? == "1" {
+            return "Filesystem tags enabled"
+        }
+        return "Filesystem tags disabled"
+    }
     if action == "saved" {
         if sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_queries';",false)? == "0" { return "No saved searches" }
         let names = sql(file,"SELECT name FROM saved_queries ORDER BY name;",false)?
@@ -425,12 +592,16 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
     defer std.sys.Fs.close_quiet(move fd)
     // Two independent foreground watchers may wake at the same time.
     std.sys.Fs.lock(fd,if action == "refresh-watch" { .Exclusive } else { .ExclusiveNonBlocking })?
+    if !reviewed.is_empty() && search_scope_id(root,location) != reviewed {
+        fail problem("Folder changed. Review it again.")
+    }
     if action == "clear" {
         for suffix in ["-wal","-shm","-journal",""] {
             if exists("$file$suffix") { std.sys.Fs.remove("$file$suffix")? }
         }
         return "Search catalog cleared"
     }
+    if action == "tags-on" || action == "tags-off" { return metadata_permission(root,file,action == "tags-on",location,reviewed)? }
     if action == "tag" || action == "untag" { return search_tag(root,file,action,location)? }
     if action == "save" || action == "forget" {
         let name = location.split("\t")[0].clone()
@@ -454,10 +625,14 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
     if action != "refresh-watch" {
         let _ = sql(file,"CREATE TABLE IF NOT EXISTS approved(path TEXT PRIMARY KEY,identity TEXT UNIQUE NOT NULL);",true)?
     }
-    let scopes = sql(file,"SELECT hex(rel),content,coalesce(identity,'') FROM scopes LEFT JOIN approved ON path=rel;",false)?
+    // An interrupted restore may leave rows with no scope at all.
+    let orphans = if action == "refresh" || action == "repair" {
+        " UNION SELECT hex(scope),0,'' FROM (SELECT scope FROM catalog UNION SELECT path AS scope FROM approved) WHERE NOT EXISTS(SELECT 1 FROM scopes WHERE rel=scope)"
+    } else { "" }
+    let scopes = sql(file,"SELECT hex(rel),CASE WHEN content IN (0,1,2,3,4) THEN content ELSE 0 END,CASE WHEN content IN (0,1,2,3,4) THEN coalesce(identity,'') ELSE '' END FROM scopes LEFT JOIN approved ON path=rel$orphans;",false)?
     let key = search_literal(location)
     if action == "remove" {
-        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key; DELETE FROM scopes WHERE rel=$key; DELETE FROM approved WHERE path=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT; VACUUM;",true)?
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_clear_labels(key)} DELETE FROM scopes WHERE rel=$key; DELETE FROM approved WHERE path=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT; VACUUM;",true)?
         return "Location removed"
     }
     if action == "repair" {
@@ -475,20 +650,28 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
         if add && (location == path || location.starts_with("$path/") || path.starts_with("$location/")) { fail problem("Remove overlapping location first") }
         if (action == "refresh" || action == "refresh-watch" || action == "repair") && (location.is_empty() || path == location) {
             matched = true
-            // Preserve explicit actions and small filename updates. Background
-            // document extraction and large scans yield to battery/CPU pressure.
-            // Revoked or detached scopes must still purge immediately.
-            if action == "refresh-watch" && !fields[2].is_empty() && search_scope_id(root,path) == fields[2] {
-                let expensive = fields[1] == "2" || fields[1] == "4" || sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key LIMIT 1 OFFSET 255);",false)? == "1"
-                if expensive && !job_success("$root/bin/workspace-search",["budget"]) { return "Catalog deferred" }
+            let scan = try search_scan(root,file,path,as_num(fields[1]),false,fields[2],action == "refresh-watch")
+            if scan is .Err(e) {
+                let _ = search_interrupted(root,file,path,fields[2])?
+                fail e.clone()
             }
-            updated += search_scan(root,file,path,as_num(fields[1]),false,fields[2])?
+            let result = scan.ok() ?? .None
+            if result is .Some(n) { updated += n }
+            else {
+                // The uncommitted scan and its checker have been dropped.
+                // Never let a failed resource probe mask a revoked scope.
+                if search_interrupted(root,file,path,fields[2])? { return "Catalog deferred" }
+            }
         }
     }
     if add {
         let mode = if action == "add-scans" { 4u64 } else if action == "add-code" { 3u64 } else if action == "add-docs" { 2u64 } else if action == "add-text" { 1u64 } else { 0u64 }
-        updated = search_scan(root,file,location,mode,true,search_scope_id(root,location))?
-    } else if !matched { fail problem("Unknown search operation or location") }
+        let identity = if reviewed.is_empty() { search_scope_id(root,location) } else { reviewed.clone() }
+        updated = search_scan(root,file,location,mode,true,identity,false)? ?? fail problem("Unexpected deferral")
+    } else if !matched {
+        if action == "refresh-watch" && !location.is_empty() { search_purge(file,key)? }
+        fail problem("Unknown search operation or location")
+    }
     "Catalog refreshed. $updated new or changed"
 }
 
@@ -506,10 +689,6 @@ test "search scopes omit secrets and traversal" {
     assert !search_sensitive("notes on the map of Asia")
 }
 
-fn search_read(path: str,sig: str,content: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    search_read_scoped("",path,sig,content,"")?
-}
-
 // The launcher can offer a single directory only. Never index from a GET.
 fn search_options(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     if feature_off("search") { return feature_disabled("search") }
@@ -521,13 +700,23 @@ fn search_options(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process
     row(mut out,"state",status,if job.is_empty() { "Select a mode for this folder" } else { "Last job · $job" },"","Refresh to check the last job. Index only trusted local folders.","")
     let file = search_store(false)?
     if exists(file) && sql(file,"SELECT count(*) FROM scopes WHERE rel=${search_literal(rel)};",false)? == "1" {
-        if search_guarded(file)? && sql(file,"SELECT identity FROM approved WHERE path=${search_literal(rel)};",false)? == search_scope_id(root,rel) {
+        let identity = search_scope_id(root,rel)
+        if !identity.is_empty() && search_guarded(file)? && sql(file,"SELECT identity FROM approved WHERE path=${search_literal(rel)};",false)? == identity {
             row(mut out,"reindex-$token","Refresh index",rel,"","Reconcile changed and deleted files.","control")
+            if search_manage(root,"tags-status",rel)? == "Filesystem tags enabled" {
+                row(mut out,"stoptags-$token","Stop reading filesystem tags",rel,"Privacy","Keep local catalog labels and filenames.","control")
+            } else if regular("$root/.build/search-tags") {
+                let consent = wire("$rel\t$identity")
+                row(mut out,"readtags-$consent","Allow filesystem tag search",rel,"Opt-in","Read tags only during tag: searches in this folder. Tag values are not stored.","control")
+            }
         } else {
             row(mut out,"approval","Confirm the new location","Remove the old index and add this folder again","","Folder identity changed or unavailable.","")
         }
         row(mut out,"unindex-$token","Remove index for this folder",rel,"","The files stay in place.","control")
     } else {
+        let identity = search_scope_id(root,rel)
+        if identity.is_empty() { fail problem("Unavailable folder") }
+        let token = wire("$rel\t$identity")
         row(mut out,"names-$token","Index filenames locally",rel,"Metadata","Include visible subfolders. No document content.","control")
         row(mut out,"plaintext-$token","Store filenames and small text locally",rel,"Full text","Includes supported source files and notes in subfolders. Choose trusted folders only.","control")
         row(mut out,"codebase-$token","Store text and source code locally",rel,"Full text","Includes additional programming languages. Avoid folders with credentials.","control")
@@ -538,14 +727,27 @@ fn search_options(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process
     out
 }
 
+fn search_consent(root: str,value: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let parts = unwire(value)?.split("\t")
+    if parts.len()!=2 || parts[1].is_empty() || search_scope_id(root,parts[0])!=parts[1] {
+        fail problem("Folder changed. Review it again.")
+    }
+    parts
+}
+
 fn search_control(root: str,op: str,value: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     if feature_off("search") { fail problem("Search disabled") }
-    let rel = unwire(value)?
+    let grant = op != "unindex" && op != "reindex"
+    let parts: Vec<str> = []
+    if grant { parts = search_consent(root,value)? } else { parts.push(unwire(value)?) }
+    let rel = parts[0].clone()
     if !search_allowed(rel) || !directory(browse_path(root,rel)?) { fail problem("Select a folder") }
     let action = if op == "names" { "add" } else if op == "plaintext" { "add-text" }
         else if op == "codebase" { "add-code" } else if op == "scans" { "add-scans" }
         else if op == "documents" { "add-docs" } else if op == "reindex" { "refresh" }
         else if op == "unindex" { "remove" } else { fail problem("Invalid index action") }
-    let _ = process("$root/bin/workspace-search-job",[action,rel.clone()])?
+    let job: Vec<str> = [action,rel.clone()]
+    if grant { job.push(parts[1].clone()) }
+    let _ = process("$root/bin/workspace-search-job",job)?
     "Search job started. Refresh to check progress."
 }

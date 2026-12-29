@@ -1,0 +1,98 @@
+namespace workstation
+
+priv fn dependency_file(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(s) {
+        return s.kind is .File && (s.mode & 73) != 0
+    }
+    false
+}
+
+priv fn dependency_presence(found: bool) -> str {
+    if found { "present" } else { "not found" }
+}
+
+// Resolve only absolute PATH entries. Never include raw output or errors in the report.
+priv fn dependency_read(name: str,args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !dir.starts_with("/") || !dependency_file("$dir/$name") { continue }
+        let cmd = command("$dir/$name",args)
+        cmd.timeout_ns = 1000000000
+        if (try std.sys.Process.run_status(cmd)) is .Ok(result) &&
+            result.status is .Code { code } && code == 0 { return result.stdout.trim() }
+        break
+    }
+    ""
+}
+
+priv fn dependency_owner(bus: str,name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let key = if bus == "--system" { "DBUS_SYSTEM_BUS_ADDRESS" } else { "DBUS_SESSION_BUS_ADDRESS" }
+    let address = std.sys.Env.var(key) ?? ""
+    if !(bus == "--system" && address.is_empty()) && (!address.starts_with("unix:") || address.contains(";")) { return "unknown" }
+    let reply = dependency_read("busctl",[bus.clone(),"--auto-start=no","--timeout=750ms","call",
+        "org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","NameHasOwner","s",name.clone()])
+    match reply { "b true" => "owned", "b false" => "unowned", _ => "unknown" }
+}
+
+fn desktop_dependencies(root: str,os: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let out = "Desktop dependencies · $os\n"
+    let build = "$root/.build"
+    let apps = dependency_presence(dependency_file("$build/workspace-appsearch"))
+    if os == "darwin" {
+        let assertion = dependency_presence(dependency_file("$build/workspace-assertion"))
+        let fallback = dependency_presence(available("caffeinate"))
+        out.push("Power: assertion helper $assertion · caffeinate $fallback\n")
+        let gui = if dependency_read("launchctl",["managername"]) == "Aqua" { "Aqua" } else { "unknown" }
+        let opener = dependency_presence(available("open"))
+        out.push("Finder handoff: open $opener · launch context $gui\n")
+        let status = dependency_read("mdutil",["-s","/"]).lines()
+        let indexing = "unknown"
+        if status.len() == 2 && status[0].trim() == "/:" {
+            indexing = match status[1].trim() {
+                "Indexing enabled." => "enabled", "Indexing disabled." => "disabled", _ => "unknown"
+            }
+        }
+        out.push("Spotlight: root indexing $indexing · application search helper $apps\n")
+    } else if os == "linux" || os == "omarchy" {
+        let inhibitor = dependency_presence(available("systemd-inhibit"))
+        let login = dependency_owner("--system","org.freedesktop.login1")
+        out.push("Power: systemd-inhibit $inhibitor · login1 $login\n")
+        let display = dependency_presence(dependency_file("$build/workspace-display"))
+        let reveal = dependency_presence(dependency_file("$build/workspace-reveal"))
+        let open_tool = dependency_presence(available("xdg-open"))
+        let saver = dependency_owner("--user","org.freedesktop.ScreenSaver")
+        let files = dependency_owner("--user","org.freedesktop.FileManager1")
+        let portal = dependency_owner("--user","org.freedesktop.portal.Desktop")
+        out.push("Display: helper $display · ScreenSaver $saver\n")
+        out.push("Files: FileManager1 $files · Reveal helper $reveal · xdg-open $open_tool\n")
+        let shortcuts = "unknown"
+        if portal == "owned" {
+            let reply = dependency_read("busctl",["--user","--auto-start=no","--timeout=750ms","get-property",
+                "org.freedesktop.portal.Desktop","/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.GlobalShortcuts","version"])
+            if reply.starts_with("u ") && (std.num.parse_u64(reply[2..reply.len()]) ?? 0) > 0 { shortcuts = "advertised" }
+        }
+        out.push("Launcher: application search helper $apps · desktop portal $portal · GlobalShortcuts $shortcuts\n")
+        if os == "omarchy" {
+            let hypr = dependency_presence(available("hyprctl"))
+            let walker = dependency_presence(available("walker"))
+            out.push("Omarchy: hyprctl $hypr · Walker $walker\n")
+        }
+    }
+    out.push("Verify shortcut bindings, file handoff and sleep behavior separately.\n")
+    out
+}
+
+fn dependencies_page(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let os = platform()
+    let out = "Desktop dependencies\t$os"
+    let count: u64 = 0
+    for line in desktop_dependencies(root,os).lines() {
+        let split = line.find(": ") ?? 0
+        if split > 0 {
+            row(mut out,"dependency-$count",line[0..split],line[split+2..line.len()],"","Read-only check. Verify actual behavior separately.","")
+            count += 1
+        }
+    }
+    row(mut out,"health","System Health","Keep each fallback available during testing","","No settings changed","go")
+    out
+}

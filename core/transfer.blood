@@ -1,0 +1,60 @@
+namespace workstation
+
+// A transfer needs explicit confirmation of both parent revisions as well as
+// the selected source. A normal rename never falls back to a copy.
+fn transfer_stamp(src: str,dst: str,plan: str) -> str {
+    let digest = sha("transfer\n$src\n$dst\n$plan")
+    "v${digest[0..20]}"
+}
+
+fn transfer_offer(root: str,mut out: str,src: str,folder: str,stamp: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let names = src.split("/")
+    let dst = "$folder/${names[names.len()-1]}"
+    let plan = ((try process("$root/.build/workspace-file-io",["transfercheck",src.clone(),dst.clone(),""])).ok() ?? "").trim()
+    if plan=="same" { return false }
+    let st = std.sys.Fs.lstat(browse_path(root,src)?)?
+    if !(st.kind is .File) || !plan.starts_with("${st.dev}:${st.inode}:${st.changed.ns}/") || file_version(st)!=stamp {
+        row(mut out,"info","Move unavailable",src,"Check destination","Across volumes: local Projects or Downloads files up to 1 GiB only. Check permissions and conflicts.","")
+        return true
+    }
+    let action = "filetransfer-${wire(src)}-${wire(folder)}-${transfer_stamp(src,dst,plan)}"
+    if action.len()<=470 {
+        let title = if st.len>16777216 { "Move across volumes in background" } else { "Move here across volumes" }
+        row(mut out,action,title,"$src → $folder","Retain ${st.len} bytes","Verify copy and keep original hidden on source volume. Undo keeps a hidden copy on destination.","control")
+    }
+    true
+}
+
+fn transfer_control(root: str,args: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if args.len()!=4 { fail problem("Confirm retained space first") }
+    let src = unwire(args[1])?
+    let folder = unwire(args[2])?
+    let names = src.split("/")
+    let dst = "$folder/${names[names.len()-1]}"
+    if !visible_path(dst) || !local_folder(src) || !local_folder(dst) || !directory(browse_path(root,folder)?) {
+        fail problem("Invalid transfer")
+    }
+    let st = std.sys.Fs.lstat(browse_path(root,src)?)?
+    let helper = "$root/.build/workspace-file-io"
+    let plan = process(helper,["transfercheck",src.clone(),dst.clone(),""])?.trim()
+    if !(st.kind is .File) || !plan.starts_with("${st.dev}:${st.inode}:${st.changed.ns}/") || args[3]!=transfer_stamp(src,dst,plan) {
+        fail problem("Transfer changed. Review source and destination again")
+    }
+    let .Ok(result) = (try process(helper,["transfer",src.clone(),dst.clone(),plan.clone()])) else {
+        fail problem("Transfer stopped. Check both locations and recovery entries in Locations")
+    }
+    if result.trim()=="queued" { return "Move queued • check progress or cancel in Locations" }
+    "Moved • original retained on source volume. Undo from Locations keeps the destination copy hidden"
+}
+
+fn transfer_history(journal: str,name: str,mut out: str) needs { std.sys.Fs } {
+    if !(name.len()==40 && name.ends_with(".pending") || name.len()==39 && name.ends_with(".undone")) { return }
+    let id = name[0..32].clone()
+    if !std.enc.is_lower_hex(id) { return }
+    let done = name.ends_with(".undone")
+    if !done && (exists("$journal/$id.log") || exists("$journal/$id.undone")) { return }
+    let data = file_note("$journal/$name").split("\n")
+    if data.len()<3 || !visible_path(data[0]) || !visible_path(data[1]) { return }
+    let title = if done { "Undo complete • copy retained" } else { "Transfer stopped • check staging" }
+    row(mut out,"info",title,data[1],"Retained space","Check .workspace-transfer-$id/copy in the destination folder.","")
+}

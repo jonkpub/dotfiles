@@ -12,8 +12,9 @@ key=$dir/key
 if [[ ! -e $key && ! -L $key ]]; then
   od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$key"
 fi
-[[ -f $key && ! -L $key ]] && private "$key" || exit 1
-[[ $(<"$key") =~ '^[a-f0-9]{64}$' ]] || exit 1
+source "$root/lib/workspace-key.zsh"
+workspace_key "$key" || exit 1
+unset secret
 (( $# )) || exit 0
 [[ -d $1 && ${1:A} == $1 ]] && private "$1" || exit 1
 perl -0777 -e '

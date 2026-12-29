@@ -1,0 +1,26 @@
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+cd "${0:A:h:h}"
+app='.build/Workspace Files.app'
+[[ $OSTYPE == darwin* && $# == 0 && ! -L .build && ! -L $app &&
+   ! -L $app/Contents && ! -L $app/Contents/MacOS ]] || exit 1
+mkdir -p "$app/Contents/MacOS"
+tmp=$(mktemp -d .build/window.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+/usr/bin/clang -O2 -fobjc-arc -Wall -Wextra -Werror native/workspace-window.m \
+  -framework Cocoa -framework Quartz -o "$tmp/workspace-window"
+cat > "$tmp/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>workspace-window</string>
+<key>CFBundleIdentifier</key><string>local.workstation.files-window</string>
+<key>CFBundleName</key><string>Workspace Files</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+/usr/bin/plutil -lint "$tmp/Info.plist" >/dev/null
+mv -f "$tmp/workspace-window" "$app/Contents/MacOS/workspace-window"
+mv -f "$tmp/Info.plist" "$app/Contents/Info.plist"

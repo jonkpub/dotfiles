@@ -16,8 +16,7 @@ fn activate(mut db: Monitor,op: str,name: str,rev: str) needs { std.sys.Fs, std.
     let links = Map.new<str,str>()
     for skill in skills {
         if !slug(skill) { fail problem("Unexpected skill") }
-        let title = if skill == name { name.clone() } else { "$name-$skill" }
-        let link = "$base/skills/$title"
+        let link = if skill == name { "$base/skills/$name" } else { "$base/skills/$name-$skill" }
         if exists(link) && (old.is_empty() || std.sys.Fs.read_link(link)? != "${val(old,"snapshot")}/skills/$skill") {
             fail problem("User-owned skill")
         }

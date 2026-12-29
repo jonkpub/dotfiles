@@ -2,7 +2,7 @@ schema = 2
 abi = 1
 slug = "dotfiles"
 title = "Dotfiles"
-version = "0.6.0"
+version = "0.7.0"
 icon = "terminal"
 tint = "teal"
 wasm = "plugin.wasm"
@@ -57,7 +57,13 @@ mode = "view"
 name = "files"
 title = "Dotfiles Files"
 mode = "view"
-keywords = ["browse", "search", "screenshots", "rename", "folders", "preview"]
+keywords = ["browse", "search", "screenshots", "rename", "folders", "preview", "applications", "tabs"]
+
+[[commands]]
+name = "reveal"
+title = "Dotfiles Reveal"
+mode = "view"
+keywords = ["selection", "folder", "file manager"]
 
 [[commands]]
 name = "processes"

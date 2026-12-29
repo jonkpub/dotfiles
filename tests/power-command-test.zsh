@@ -114,6 +114,13 @@ touch .local/share/workstation/features/power.off
 result=0
 "$run" -- touch ran 2>/dev/null || result=$?
 [[ $result == 125 && ! -e ran && $("$host" list) == "$manual" ]]
+if "$host" rpc "$ws" awake-15 2>/dev/null; then exit 1; fi
+if "$ws" power-state "$tmp" awake-15 2>/dev/null; then exit 1; fi
+[[ $("$host" list) == "$manual" && $(<helpers) == acquired ]]
+manual_id=$(print -r -- "$manual" | sed -E 's/.*"id":([0-9]+).*/\1/')
+[[ $manual_id == <1-> ]]
+"$host" rpc "$ws" "end-$manual_id"
+[[ $("$host" list) == '[]' ]]
 "$host" stop
 [[ $(<helpers) == $'acquired\nreleased' ]]
 print 'Real Blood command lease ID, feature pause and shared helper release passed'

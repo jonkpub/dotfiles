@@ -3,6 +3,7 @@
 emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
+unset WORKSPACE_POWER_NOTIFY
 source_root=${0:A:h:h}
 tmp=$(mktemp -d)
 tmp=${tmp:A}
@@ -16,6 +17,10 @@ sed -e 's@/usr/bin/pgrep@trial-pgrep@g' -e 's@/usr/bin/pmset@trial-pmset@g' -e '
 trap '"$host" stop || true; sleep 0.2; rm -r -- "$tmp"' EXIT
 cat > "$tmp/trial-pgrep" <<'SH'
 #!/bin/sh
+if [ "$(cat "$HOME/observed")" = restart ]; then
+  if [ -f "$HOME/seen" ]; then echo 158; exit; fi
+  touch "$HOME/seen"
+fi
 echo 157
 SH
 cat > "$tmp/trial-scutil" <<'SH'
@@ -29,19 +34,29 @@ SH
 cat > "$tmp/trial-pmset" <<'SH'
 #!/bin/sh
 case "$2" in
-  batt) echo ' Battery 3%; discharging';;
+  batt)
+    if [ -f "$HOME/unavailable" ]; then exit 1; fi
+    if [ -f "$HOME/battery" ]; then echo "Now drawing from 'Battery Power'"
+    else echo "Now drawing from 'AC Power'"; fi
+    echo ' Peripheral 99%; charging'
+    echo ' -InternalBattery-0 3%; discharging';;
   assertions)
     echo 'Listed by owning process:'
     echo ' pid 23(Other): [0] PreventUserIdleDisplaySleep'
     case "$(cat "$HOME/observed")" in
       awake) echo ' pid 157(Amphetamine): [0] PreventUserIdleSystemSleep';;
-      display) echo ' pid 157(Amphetamine): [0] PreventUserIdleDisplaySleep';;
+      display) echo ' pid 157(Amphetamine): [0x0000001] 00:01:00 PreventUserIdleDisplaySleep named: "test"';;
+      other) echo ' pid 157(Amphetamine): [0] BackgroundTask named: "PreventUserIdleSystemSleep"';;
+      changed) echo ' pid 158(Amphetamine): [0] PreventUserIdleSystemSleep';;
+      truncated) exit 0;;
       broken) exit 1;;
-    esac;;
+    esac
+    echo 'No kernel assertions.';;
 esac
 SH
 cat > "$root/.build/workspace-assertion" <<'SH'
 #!/bin/sh
+if [ "$1" = displays ]; then test "$2" = 2; exit $?; fi
 echo "$1" >>"$HOME/active"
 exec /bin/cat
 SH
@@ -62,6 +77,35 @@ if [[ $OSTYPE != darwin* ]]; then
   exit 0
 fi
 print awake > "$HOME/observed"
+for bad in other changed truncated; do
+  print "$bad" > "$HOME/observed"
+  power_start 'compare forever'
+  [[ $(stats) == 'off 1 0 0 1 '* ]]
+  power_stop
+done
+# The app must have the same unique PID on both sides of the snapshot.
+print restart > "$HOME/observed"
+power_start 'compare forever'
+[[ $(stats) == 'off 1 0 0 1 '* ]]
+power_stop
+print off > "$HOME/observed"
+power_start 'compare onbattery'
+[[ $(stats) == 'off 1 1 0 0 '* ]]
+power_stop
+touch "$HOME/unavailable"
+power_start 'compare ac'
+[[ $(stats) == 'off 1 0 0 1 '* ]]
+[[ $(panel history) == *'expected unknown, observed off'* ]]
+power_stop
+print awake > "$HOME/observed"
+power_start 'compare onbattery'
+[[ $(stats) == 'off 1 0 0 1 '* && ! -e "$HOME/active" ]]
+power_stop
+unlink "$HOME/unavailable"
+touch "$HOME/battery"
+power_start 'compare onbattery + displays 2'
+[[ $(stats) == 'off 1 1 0 0 '* && ! -e $HOME/active ]]
+power_stop
 power_start 'compare below 10 + vpn Work'
 [[ $(stats) == 'off 1 1 0 0 '* ]]
 [[ $(panel) == *'1 checked · 0 differences'* ]]
@@ -72,10 +116,12 @@ power_start 'compare display forever'
 [[ ! -e "$HOME/active" ]]
 power_stop
 power_start 'compare week'
+[[ $("$host" power-trial) == 'running '*" awake "*' 0 0 1 0 0' ]]
 [[ $(stats) == 'off 1 1 0 0 '* && $(panel) == *'10080 min left'* ]]
 if power_start 'compare forever' 2>/dev/null; then exit 1; fi
 [[ ! -e "$HOME/active" && $(panel) != *'Extend by 15 minutes'* ]]
 power_stop
+[[ $("$host" power-trial) == 'ended '* ]]
 print broken > "$HOME/observed"
 power_start 'compare forever'
 [[ $(stats) == 'off 1 0 0 1 '* ]]

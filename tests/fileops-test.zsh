@@ -4,7 +4,7 @@ setopt errexit nounset pipefail
 umask 077
 root=${FILE_TEST_ROOT:-${0:A:h:h}}
 ws=${WS:-$root/.build/workstation}
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/fileops.XXXXXXXX")
 tmp=${tmp:A}
 trap 'rm -r -- "$tmp" </dev/null' EXIT
 export HOME=$tmp
@@ -76,6 +76,20 @@ ln -s "$HOME/Documents" "$HOME/Projects/link"
 reject "filemove-$src-$(token Projects/link)"
 reject "filetrash-$(token 'Projects/link/Café notes.txt')"
 undo_id() { panel files | awk -F'\t' '/^fileundo-/{print $1;exit}'; }
+# On a case-insensitive volume, existence alone cannot verify either spelling.
+case_src=Projects/sub/Report.txt
+print first > "$HOME/$case_src"
+case_page="browse-n-$(token "$case_src")-$(token REPORT.txt)"
+case_action() { panel "$case_page" | awk -F'\t' '/^filerename-/{print $1}'; }
+pending=$(case_action)
+[[ $pending == *-v* ]]
+print updated > "$HOME/$case_src"
+reject "$pending"
+control "$(case_action)"
+ls -1 "$HOME/Projects/sub" | grep -Fx REPORT.txt >/dev/null
+control "$(undo_id)"
+ls -1 "$HOME/Projects/sub" | grep -Fx Report.txt >/dev/null
+[[ $(<"$HOME/$case_src") == updated && -z $(undo_id) ]]
 rename=$(panel "browse-n-$src-$(token revised.txt)" | awk -F'\t' '/^filerename-/{print $1}')
 [[ $rename == *-v* ]]
 control "$rename"
@@ -223,7 +237,7 @@ else
   identity=$(stat -c '%d %i' "$staging")
 fi
 printf '%s\n%s\n%s\n%s' "$job" 'Projects/sub/Copy of async.bin' "${staging:t}" "$identity" > "$journal/copy-intent"
-printf 'Copying\n%s\n1 / 10 bytes' "$job" > "$journal/copy-status"
+mv "$journal/copy-status" "$journal/old-status"
 cleanup_id=$(panel files | awk -F'\t' '/^filecleanup-/{ print $1 }')
 [[ $cleanup_id == filecleanup-* ]]
 mv "$staging" "$staging.kept"
@@ -232,7 +246,13 @@ reject "$cleanup_id"
 [[ $(<"$staging") == other ]]
 unlink "$staging"
 mv "$staging.kept" "$staging"
+park="$HOME/Projects/sub/.workspace-interrupted-$job"
+print conflict > "$park"
+reject "$cleanup_id"
+[[ $(<"$park") == conflict ]]
+mv "$park" "$HOME/conflict"
 control "$cleanup_id"
+[[ $(<"$park") == unfinished ]]
 [[ ! -e "$staging" && ! -e "$journal/copy-intent" ]]
 cmp "$HOME/$async" "$async_copy"
 print 'Interrupted copy cleanup preserved original and destination'

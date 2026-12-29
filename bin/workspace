@@ -16,17 +16,27 @@ usage() {
   cat <<'USAGE'
 workspace setup [--apply] [--daily] [--host] [--no-sync] [--no-switchblade]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
-workspace health [--text | --rollback | --sample COUNT]
+workspace health [--text | --dependencies | --cloud-index | --rollback | --sample COUNT | --interval SECONDS]
 workspace awake [--display] -- COMMAND [ARG...]
+workspace reveal [--text] [--items|--folders] PATH... | --listen
+workspace cloud-plan ABSOLUTE_PROJECT AREA   (macOS, preview only)
+workspace archive create|extract ABSOLUTE_SOURCE [--apply --expect DIGEST]
+workspace note show|set|clear|undo PATH      (set reads up to 1024 UTF-8 bytes from stdin)
+workspace window [file:///absolute/path]       macOS: open the optional Files window
+workspace routing COMMAND=ALIAS... [--apply DIGEST | --rollback DIGEST] [--quit-confirmed]
+workspace routing --pin COMMAND... [--hide-builtins] [--apply DIGEST | --rollback DIGEST] [--quit-confirmed]
+workspace files app:NAME --text
 workspace search tag|untag RELATIVE_FILE LABEL
+workspace search tags-on|tags-off|tags-status LOCATION
 workspace search save NAME QUERY | saved | forget NAME
 workspace service [--check | --apply | --status | --remove]
-workspace power --start RULE | --stop | --end ID | --extend ID | --pause ID
+workspace power --start RULE | --stop | --end ID | --extend ID | --pause ID | --transitions
+workspace power --drive-alive MINUTES  (macOS, interactive; 1–60)
 workspace feature files|search|power [on|off|status]
 workspace screenshots [NAME] [--text]
 workspace search [status|add|add-text|add-code|add-docs|add-scans|remove|watch|refresh|repair|clear] [LOCATION]
 workspace files [NAME] | processes | power [DURATION] | workspaces | maintenance | startup | dictation [--text]
-workspace configs | edit NAME | switchblade [--apply | --refresh]
+workspace configs | edit NAME | switchblade [--preview | --apply | --refresh | --start | --show]
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
 workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
@@ -36,17 +46,37 @@ case "$command_name" in
   help|--help|-h) usage; exit 0 ;;
   feature) [[ $# -ge 1 && $# -le 2 ]] || exit 2; exec "$root/.build/workstation" feature "$1" "${2:-status}" ;;
   awake) exec "$bin/workspace-awake" "$@" ;;
+  reveal) exec "$bin/workspace-reveal" "$@" ;;
+  cloud-plan) exec "$root/.build/workstation" cloud-plan "$@" ;;
+  archive) exec python3 -I -B "$root/lib/workspace-archive.py" "$@" ;;
+  note) [[ $# == 2 ]] || exit 2; exec "$root/.build/workstation" note "$root" "$1" "$2" ;;
+  routing) exec python3 -I "$root/lib/workspace-routing.py" "$@" ;;
+  window)
+    [[ $OSTYPE == darwin* && ( $# == 0 || ( $# == 1 && $1 == file:///* ) ) ]] || exit 2
+    window="$root/.build/Workspace Files.app/Contents/MacOS/workspace-window"
+    [[ -x $window && ${window:A} == $window ]] || {
+      print -u2 'Run bin/build-workspace-window first.'; exit 1; }
+    [[ $("$root/.build/workstation" feature files status) == 'files on' ]] || exit 1
+    exec "$window" "$@" ;;
   search) exec "$bin/workspace-search" "$@" ;;
   health|files|screenshots|processes|workspaces|power|maintenance|startup|dictation)
     if [[ $command_name == health && $# -gt 0 ]]; then
       case $1 in
         --sample) [[ $# == 2 && $2 == <1-120> ]] || exit 2; exec "$root/.build/workstation" sample "$2" ;;
+        --interval) [[ $# == 2 && $2 == <1-300> ]] || exit 2; exec "$root/.build/workstation" interval "$root" "$2" ;;
+        --dependencies) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" dependencies "$root" ;;
+        --cloud-index) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" cloud-index "$root" ;;
         --rollback) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" monitor "$root" health-rollback no no ;;
       esac
     fi
     if [[ $command_name == power && $# -gt 0 ]]; then
       case "$1" in
         --start) [[ $# == 2 ]] || exit 2; exec "$root/.build/workstation" power-start "$root" "$2" ;;
+        --transitions) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" power-transitions "$root" ;;
+        --drive-alive)
+          [[ $OSTYPE == darwin* && $# == 2 ]] || exit 2
+          lease=$("$root/.build/workstation" power-drive-policy "$2")
+          exec "$root/.build/workspace-drive" "$lease" ;;
         --stop) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" control "$root" stop ;;
         --end|--pause|--extend)
           [[ $# == 2 && $2 == <-> ]] || exit 2

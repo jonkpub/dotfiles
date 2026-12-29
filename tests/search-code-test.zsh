@@ -44,4 +44,22 @@ chmod 700 src
 [[ $(lookup symbol:compute_marker) == *'No current matches'* ]]
 catalog refresh
 [[ $(lookup symbol:compute_marker) == *functions.py*caller.js* ]]
+# Restore a narrower grant while the catalog still holds source text.
+db="$HOME/.local/share/dev-stack/search.db"
+dbq() { sqlite3 -batch -bail -init /dev/null "$db" "$1"; }
+dbq 'UPDATE scopes SET content=1'
+[[ $(lookup symbol:compute_marker) == *'No current matches'* ]]
+[[ $(lookup text:original_marker) == *intro.blood* ]]
+catalog refresh
+[[ $(dbq "SELECT count(*) FROM catalog WHERE body LIKE '%compute_marker%'") == 0 ]]
+dbq 'UPDATE scopes SET content=0'
+catalog refresh
+[[ $(dbq 'SELECT sum(length(body)) FROM catalog') == 0 ]]
+[[ $(lookup index:intro) == *intro.blood* ]]
+dbq 'UPDATE scopes SET content=NULL'
+[[ $(lookup index:intro) == *'No current matches'* ]]
+[[ $(lookup text:original_marker) == *'No current matches'* ]]
+if "$WS" search-index "$root" watch-path Projects/demo 2>/dev/null; then exit 1; fi
+catalog refresh
+[[ $(dbq 'SELECT count(*) FROM catalog') == 0 ]]
 print 'New source-code grant, declaration ranking and ancestor permission checks passed'

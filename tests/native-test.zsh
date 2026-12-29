@@ -29,6 +29,13 @@ cmp saved "$key"
 chmod 644 "$key"
 if "$root/bin/workspace-pair"; then exit 1; fi
 chmod 600 "$key"
+ln "$key" duplicate
+if "$root/bin/workspace-pair"; then exit 1; fi
+unlink duplicate
+chmod 755 "$key:h"
+if "$root/bin/workspace-pair"; then exit 1; fi
+chmod 700 "$key:h"
+"$root/bin/workspace-pair"
 "$ws" monitor "$root" enroll yes no "$HOME/project" >/dev/null
 [[ ! -e $HOME/.local/share/dev-stack ]]
 if monitor enroll "$HOME/project" a.blood >/dev/null 2>&1; then exit 1; fi

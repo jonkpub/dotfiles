@@ -26,8 +26,10 @@ fn route(head: str, key: str) -> str {
     }
     if !host || !auth { return "" }
     let path = request[1].clone()
-    if path.len() > 1100 || !path.starts_with("/v1/") { return "" }
+    if !path.starts_with("/v1/") { return "" }
     let op = path[4..path.len()].clone()
+    if reveal_route(request[0],op) { return op.clone() }
+    if path.len() > 1100 { return "" }
     if request[0] == "GET" {
         if panel(op) || op == "toolchain-refresh" { return op.clone() }
         if op.starts_with("review-") && slug(op) { return op.clone() }
@@ -109,7 +111,7 @@ test "tool inventory cache respects refresh, expiry and backwards clock adjustme
     assert !reusable_snapshot("files",100,t)
 }
 
-fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot)
+fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot, mut selection: RevealSlot)
     needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
     std.sys.Net.set_nonblocking(peer,true)?
@@ -122,7 +124,11 @@ fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot)
         let head = try { buf.to_str()? } catch { std.Malformed { .. } => return }
         if !head.contains("\r\n\r\n") { continue }
         let op = route(head,key)
-        let body = if op.is_empty() { "" } else { (try service_response(root,op,mut tools)).ok() ?? "" }
+        reveal_expire(mut selection,std.sys.Clock.now(),millis_now())
+        let body = if op.is_empty() { "" }
+            else if op=="reveal" || op.starts_with("reveal/") || op.starts_with("receipt/") || op.starts_with("withdraw/") {
+                (try reveal_dispatch(root,op,mut selection)).ok() ?? ""
+            } else { (try service_response(root,op,mut tools)).ok() ?? "" }
         let code = if op.is_empty() { "403 Forbidden" } else if body.is_empty() { "503 Unavailable" } else { "200 OK" }
         let out = "HTTP/1.1 $code\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
         std.sys.Net.send(peer,std.bytes.of_str(out))?
@@ -131,17 +137,34 @@ fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot)
 }
 
 fn serve(root: str, path: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let bytes = std.sys.Fs.read(path)?
-    let key = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return }
-    if key.len() != 64 { return }
+    let key = service_key(path)?
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(47651),std.sys.ListenOptions { backlog: 16 })?
     defer std.sys.Net.close_quiet(move listener)
     let tools = ToolSnapshot {}
+    let selection = RevealSlot {}
     while true {
         let peer = std.sys.Net.accept(listener)?
-        try { serve_one(peer,root,key,mut tools)? } catch { std.sys.IoError { .. } => () }
+        // Disconnects are scoped to one request. Keep the listener alive
+        // and never log raw headers, keys, queries or selected paths.
+        let _ = try serve_one(peer,root,key,mut tools,mut selection)
         std.sys.Net.close_quiet(move peer)
     }
+}
+
+fn service_key(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) || st.nlink!=1 || st.len!=64 || (st.mode & 63)!=0 {
+        fail problem("Invalid private service key")
+    }
+    let bytes = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd,0,64,mut bytes)?!=64 || std.sys.Fs.stat_fd(fd)?!=st {
+        fail problem("Service key changed")
+    }
+    let key = (try bytes.to_str()).ok() ?? fail problem("Invalid private service key")
+    if !std.enc.is_lower_hex(key) { fail problem("Invalid private service key") }
+    key
 }
 
 test "loopback API requires credentials and rejects browser origins and unknown commands" {

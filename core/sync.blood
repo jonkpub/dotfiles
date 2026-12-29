@@ -22,7 +22,6 @@ fn findings(p: Map<str, std.json.Value>, name: str, before: str, rev: str, watch
             let key = if w.automatic { keyword.clone() } else { std.text.lower(keyword) }
             let hit = hits.get_cloned(hit_key(w.automatic,key)) ?? continue
             let r = hit.row
-            let revision = if r.removed { before.clone() } else { rev.clone() }
             let marker = if r.removed { "removed\0" } else { "" }
             let pid = val(p,"id")
             let hash = sha("$pid\0${w.id}\0${std.text.lower(key)}\0${hit.path}\0$marker${r.text}")
@@ -32,7 +31,7 @@ fn findings(p: Map<str, std.json.Value>, name: str, before: str, rev: str, watch
             let change = Map.new<str,std.json.Value>()
             put(mut change,"kind",kind)
             put(mut change,"path",hit.path)
-            put(mut change,"revision",revision)
+            if r.removed { put(mut change,"revision",before) } else { put(mut change,"revision",rev) }
             number(mut change,"line",r.line)
             put(mut change,"old",prefix(if r.removed { r.text.clone() } else { r.other.clone() },400))
             put(mut change,"next",prefix(if r.removed { r.other.clone() } else { r.text.clone() },400))
@@ -44,9 +43,13 @@ fn findings(p: Map<str, std.json.Value>, name: str, before: str, rev: str, watch
             put(mut f,"implementation",w.implementation)
             put(mut f,"reason",w.reason)
             put(mut f,"symbol",w.symbol)
-            put(mut f,"review",if w.automatic { "Compare the upstream change with the local use before updating." } else { w.review_when.clone() })
+            if w.automatic { put(mut f,"review","Compare the upstream change with the local use before updating.") }
+            else { put(mut f,"review",w.review_when) }
             if w.line > 0 { number(mut f,"localLine",w.line) }
             f.insert("automatic",json_of(w.automatic))
+            let link = link_path(hit.path)
+            if r.removed { put(mut f,"evidence","https://github.com/anomalyco/$name/blob/$before/$link#L${r.line}") }
+            else { put(mut f,"evidence","https://github.com/anomalyco/$name/blob/$rev/$link#L${r.line}") }
             f.insert("change",json_of(change))
             put(mut f,"source",name)
             put(mut f,"keyword",key)
@@ -54,7 +57,6 @@ fn findings(p: Map<str, std.json.Value>, name: str, before: str, rev: str, watch
             put(mut f,"sha",rev)
             put(mut f,"confidence","low")
             put(mut f,"state","open")
-            put(mut f,"evidence","https://github.com/anomalyco/$name/blob/$revision/${link_path(hit.path)}#L${r.line}")
             rows.push(move f)
         }
     }

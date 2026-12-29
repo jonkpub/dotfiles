@@ -1,9 +1,5 @@
 name: Core bootstrap
 
-# This becomes active when dotfiles is published as its own GitHub repository.
-# The current profile-repository subtree mirror does not expose nested workflow
-# files to GitHub Actions.
-
 on:
   push:
     paths:
@@ -20,6 +16,7 @@ on:
       - 'config/workstation/**'
       - 'config/desktop/**'
       - 'integrations/**'
+      - 'lib/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
@@ -40,6 +37,7 @@ on:
       - 'config/workstation/**'
       - 'config/desktop/**'
       - 'integrations/**'
+      - 'lib/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
@@ -64,9 +62,11 @@ jobs:
           persist-credentials: false
 
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang lld sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation
+        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang lld sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
       - name: Build and test Blood planner
         run: bin/build-core --fetch
+      - name: Test authenticated file handoff in a disposable home
+        run: python3 -I tests/reveal-service.py
 
       - name: Build the Switchblade plugin with authenticated release discovery
         env:
@@ -81,7 +81,7 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           bin/workspace-query summary --wait
           bin/workspace-query config | grep -q "zsh"
-          for page in health health-rollback files screenshots processes startup maintenance workspaces power dictation; do
+          for page in health health-rollback files reveal screenshots processes startup maintenance workspaces power dictation; do
             printf 'X-Workspace-Key: %s\n' "$(cat "$HOME/.local/share/workstation/service/key")" |
               curl -q --noproxy '*' -fsS --header @- "http://127.0.0.1:47651/v1/$page" |
               awk -F '\t' 'NR == 1 && NF != 2 {exit 1} NR > 1 && NF != 6 {exit 1} END {if (NR < 2) exit 1}'
@@ -93,7 +93,7 @@ jobs:
       - name: Validate and test the portable core
         run: |
           export TMPDIR="${TMPDIR:-/tmp}"
-          for script in bin/* tests/*.zsh; do
+          for script in bin/* lib/*.zsh tests/*.zsh tests/fixtures/*.zsh; do
             zsh -n "$script"
           done
           bash -n bootstrap.sh
@@ -105,7 +105,7 @@ jobs:
   macos-private-files:
     name: macOS private-file safety
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -124,3 +124,11 @@ jobs:
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh
           zsh tests/install-core-test.zsh
+
+      - name: Verify native desktop adapters and power upgrades
+        run: |
+          export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
+          for suite in tests/{power*,cloud*,dependencies,window,reveal,launcher-scope,plugin-upgrade,archive,parity,appsearch,transfer,large-transfer,file*,navigation,routing,search-metadata,search-events,search-stream,search-grants}-test.zsh; do
+            zsh "$suite"
+          done
+          python3 -I tests/reveal-service.py

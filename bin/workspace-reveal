@@ -1,0 +1,55 @@
+#!/bin/zsh
+# A URL from another application is data, never a launcher query or command.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root=${0:A:h:h}
+ws=$root/.build/workstation
+usage() {
+  print 'workspace reveal [--text] [--items|--folders] [--] PATH...'
+  print 'workspace reveal --listen     Linux: serve FileManager1 in the foreground'
+}
+if [[ ${1:-} == (--help|-h) ]]; then usage; exit 0; fi
+if [[ ${1:-} == --listen ]]; then
+  [[ $# == 1 && $OSTYPE == linux* && -x $root/.build/workspace-reveal ]] || {
+    print -u2 'FileManager1 requires a Linux desktop build with GIO.'; exit 1; }
+  [[ $("$ws" feature files status) == 'files on' ]] || exit 1
+  exec "$root/.build/workspace-reveal" "$root/bin/workspace"
+fi
+text=no mode=items
+if [[ ${1:-} == --text ]]; then text=yes; shift; fi
+if [[ ${1:-} == (--items|--folders) ]]; then mode=${1#--}; shift; fi
+if [[ ${1:-} == -- ]]; then shift; fi
+if (( $# < 1 || $# > 16 )); then usage >&2; exit 2; fi
+if [[ $text == yes ]]; then exec "$ws" reveal-text "$root" "$mode" "$@"; fi
+
+selection=$("$ws" reveal "$root" "$mode" "$@")
+key=$HOME/.local/share/workstation/service/key
+source "$root/lib/workspace-key.zsh"
+workspace_key "$key" || {
+  print -u2 'Pair the local service first.'; exit 1; }
+[[ $selection =~ '^[0-9a-f]+$' ]] || exit 1
+id=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+[[ ${#id} == 32 ]] || exit 1
+# Supply credentials and relative paths only on stdin. No redirects, proxies,
+# user curl configuration, file names in launcher history or web fallback.
+call() {
+  printf 'url = "http://127.0.0.1:47651/v1/%s"\nheader = "X-Workspace-Key: %s"\n' "$2" "$secret" |
+    curl -q --noproxy '*' --max-time 2 --silent --fail --config - -X "$1"
+}
+trap 'exit 1' TERM INT HUP
+trap 'trap "" TERM INT HUP; call POST "withdraw/$id" >/dev/null || true' EXIT
+if [[ $(call POST "reveal/$id$selection") != queued ]]; then
+  print -u2 'Reveal unavailable. Check Files, pairing and pending requests.'
+  exit 1
+fi
+"$root/bin/workspace-switchblade" --open reveal >/dev/null || exit 1
+for attempt in {1..30}; do
+  case $(call GET "receipt/$id") in
+    received) exit 0 ;;
+    waiting) sleep 0.05 ;;
+    *) break ;;
+  esac
+done
+print -u2 'The launcher did not receive this selection. Check the file and try again.'
+exit 1

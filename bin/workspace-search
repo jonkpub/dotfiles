@@ -6,7 +6,7 @@ umask 077
 root=${0:A:h:h}
 ws=${WS:-$root/.build/workstation}
 case ${1:-status} in
-  add|add-text|add-code|add-docs|add-scans|remove) [[ $# == 2 ]] || exit 2 ;;
+  add|add-text|add-code|add-docs|add-scans|tags-on|tags-off|tags-status|remove) [[ $# == 2 ]] || exit 2 ;;
   refresh) [[ $# -le 2 ]] || exit 2 ;;
   budget)
     # Called only for expensive watcher reconciliations. Keep headless
@@ -37,9 +37,10 @@ case ${1:-status} in
     folder=$("$ws" search-index "$root" watch-path "$2")
     [[ -d $folder && ${folder:A} == $folder ]] || exit 1
     [[ -x $root/.build/search-watch ]] || { print -u2 'Run bin/build-search-watch first'; exit 1; }
-    exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" ;;
+    exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" "$HOME/.local/share/dev-stack/search.db" ;;
   *)
     print 'workspace-search add|add-text|add-code|add-docs|add-scans|remove|watch LOCATION | refresh [LOCATION] | status | repair | clear'
+    print 'workspace-search tags-on|tags-off|tags-status LOCATION. Read Finder or Linux user.xdg.tags directly during tag: searches for an approved folder. Run bin/build-search-tags first.'
     print 'workspace-search tag|untag RELATIVE_FILE LABEL. Find with tag:LABEL in Files. Tags expire on file changes.'
     print 'workspace-search save NAME QUERY | saved | forget NAME. Find with saved:NAME in Files.'
     print 'add indexes filenames. add-text also stores small txt, md, blood and rs files locally in SQLite. Choose trusted local folders only.'

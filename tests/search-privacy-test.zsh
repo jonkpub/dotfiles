@@ -14,9 +14,12 @@ catalog() { "$WS" search-index "$repo" "$@"; }
 lookup() { "$WS" monitor "$repo" files no no "$1"; }
 dbq() { sqlite3 -batch -bail -init /dev/null "$db" "$1"; }
 mkdir -p "$repo/core"/{generated,.build,build} "$repo/docs"/{.drafts,coverage} "$HOME/Projects/demo"
+mkdir -p "$repo/.build"
+cp "$root/.build/search-tags" "$repo/.build/"
 cd "$repo"
 print 'filenamesonly' > core/engine.blood
 print 'filenamesonly' > docs/engine.md
+print 'unapproved' > "$HOME/Projects/demo/engine-outside.md"
 for name in core/{generated/code,generated,notes.generated,build/code,.build/code}.blood docs/{.drafts/private,coverage/report,.hidden}.md; do
   print 'excluded' > "$name"
 done
@@ -25,6 +28,7 @@ catalog add dotfiles/docs
 [[ $(catalog status) == '2 locations, 2 files, 0 text locations' ]]
 [[ $(dbq 'SELECT sum(length(body)) FROM catalog') == 0 ]]
 [[ $(lookup index:engine) == *engine.md*engine.blood* ]]
+[[ $(lookup engine) == $(lookup index:engine) && $(lookup engine) != *engine-outside* ]]
 [[ $(lookup text:filenamesonly) == *'No current matches'* ]]
 if catalog add dotfiles/core/generated 2>/dev/null; then exit 1; fi
 # New contents at a replaced path never inherit a previous approval.
@@ -67,4 +71,5 @@ catalog refresh
 if LC_ALL=C grep -aq reconcilemarker "$db"; then print -u2 'Found stale full-text term'; exit 1; fi
 catalog clear
 [[ ! -e "$db" ]]
+[[ $(lookup engine) == *'Set up local search'* ]]
 print 'Search privacy, approval, recovery and ordering tests passed'

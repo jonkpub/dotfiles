@@ -35,7 +35,16 @@ token=50726f6a656374732f64656d6f
 settings() { .build/workstation monitor "$root" "browse-index-$token" no no; }
 [[ $(settings) == *"names-$token"* ]]
 [[ $(settings) == *"codebase-$token"* && $(settings) == *"scans-$token"* ]]
-.build/workstation control "$root" "names-$token"
+permit=$(settings | awk -F '\t' '$1 ~ /^names-/{print $1}')
+[[ $permit == names-${token}09* ]]
+mv "$HOME/Projects/demo" "$HOME/Projects/original"
+mkdir "$HOME/Projects/demo"
+if .build/workstation control "$root" "$permit" 2>/dev/null; then exit 1; fi
+if .build/workstation control "$root" "plaintext-$token" 2>/dev/null; then exit 1; fi
+if .build/workstation search-index "$root" add-text Projects/demo 1:2 2>/dev/null; then exit 1; fi
+rmdir "$HOME/Projects/demo"
+mv "$HOME/Projects/original" "$HOME/Projects/demo"
+.build/workstation control "$root" "$permit"
 for i in {1..50}; do
   if [[ $(settings) == *"unindex-$token"* ]]; then break; fi
   sleep 0.1

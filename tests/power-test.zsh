@@ -5,11 +5,28 @@ setopt errexit nounset pipefail
 umask 077
 root=${0:A:h:h}
 ws=${WS:-$root/.build/workstation}
+sensor=${ws:h}/workspace-assertion
 tmp=$(mktemp -d)
 tmp=${tmp:A}
 export HOME=$tmp PATH="$tmp:$PATH"
 host=$root/bin/workspace-host
 trap '"$host" stop || true; sleep 0.2; rm -r -- "$tmp"' EXIT
+if [[ $OSTYPE == darwin* ]]; then
+  mkdir "$tmp/providers"
+  cp "$ws" "$tmp/providers/workstation"
+  ws=$tmp/providers/workstation
+  cat > "$tmp/providers/workspace-assertion" <<'MOCK'
+#!/bin/sh
+case "$1" in
+  awake|display) exec /bin/cat ;;
+  cpu) echo '100 50' ;;
+  interface) test "$2" = lo0 ;;
+  idle) echo 61 ;;
+  *) exit 1 ;;
+esac
+MOCK
+  chmod +x "$tmp/providers/workspace-assertion"
+fi
 if [[ $OSTYPE == linux* ]]; then
   cat > "$tmp/systemd-inhibit" <<'MOCK'
 #!/bin/sh
@@ -95,10 +112,10 @@ if (( $+commands[jq] )); then
   HYPRLAND_INSTANCE_SIGNATURE=mock "$host" focus Code
   if HYPRLAND_INSTANCE_SIGNATURE=mock "$host" focus Other; then exit 1; fi
 fi
-if [[ $OSTYPE == darwin* && -x ${ws:h}/workspace-assertion ]]; then
-  "${ws:h}/workspace-assertion" interface lo0
-  [[ $("${ws:h}/workspace-assertion" idle) == <-> ]]
-  if "${ws:h}/workspace-assertion" focus 'Nonexistent Test Application 1F6A'; then exit 1; fi
+if [[ $OSTYPE == darwin* && -x $sensor ]]; then
+  "$sensor" interface lo0
+  [[ $("$sensor" idle) == <-> ]]
+  if "$sensor" focus 'Nonexistent Test Application 1F6A'; then exit 1; fi
 fi
 
 # Keep crash tests isolated from real IOKit and logind assertions. Start a

@@ -1,0 +1,28 @@
+namespace workstation
+
+// No saved default or power-owner session. One invocation, one interactive
+// confirmation. The adapter independently caps the lease and watches power.off.
+fn drive_seconds(minutes: str) -> u64 {
+    if minutes.len() > 2 || !power_digits(minutes) || minutes.starts_with("0") { return 0 }
+    let n = as_num(minutes)
+    if n < 1 || n > 60 { return 0 }
+    n * 60
+}
+
+fn drive_policy(minutes: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let seconds = drive_seconds(minutes)
+    let home = home_dir()
+    if seconds == 0 || !(std.os.target() is .MacOs) || !home.starts_with("/") ||
+        home == "/" || feature_off("power") {
+        fail problem("Drive Alive unavailable; requires macOS, power enabled and 1–60 minutes")
+    }
+    "$seconds\n"
+}
+
+test "drive requires an explicit bounded lease" {
+    for bad in ["","0","01","-1","+1","1m"," 5","60\n","61","99999999999999999999"] {
+        assert drive_seconds(bad) == 0
+    }
+    assert drive_seconds("1") == 60
+    assert drive_seconds("60") == 3600
+}

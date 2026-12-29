@@ -25,4 +25,15 @@ for bad in 0 121 bad; do
   if bin/workspace health --sample "$bad" >/dev/null 2>&1; then exit 1; fi
 done
 bin/workspace health --sample 1 |awk -F '\t' 'NF!=6 {exit 1} NR>1 && ($1!=1 || $3~/\// || $4<1) {exit 1} END{if (NR<2) exit 1}'
+for bad in 0 301 -1 bad; do
+  if bin/workspace health --interval "$bad" >/dev/null 2>&1; then exit 1; fi
+done
+bin/workspace health --interval 1 |awk -F '\t' '
+  NR==1 && $5!="cpu_percent" {exit 1}
+  NF>1 && NR>1 {
+    if (NF!=5 || $1<900 || $2~/\// || $3<1 || $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+\.[0-9][0-9]$/) exit 1
+    if ($2=="Blood") core=1
+  }
+  /^Matched / {matched=1}
+  END {if (!core || !matched) exit 1}'
 print 'Health, resource sampling and feature rollback passed'

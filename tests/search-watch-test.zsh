@@ -38,4 +38,15 @@ expect_refresh 4 text:revised moved.md
 rm sub/moved.md
 expect_refresh 5 text:revised 'No current matches'
 [[ $("$root/bin/workspace-search" status) == *'0 files'* ]]
+# Removing a scope must wake an idle watcher without a subsequent file edit.
+"$root/bin/workspace-search" remove Projects/demo
+for i in {1..100}; do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep .05
+done
+if kill -0 "$pid" 2>/dev/null; then print -u2 'Watcher survived removal'; exit 1; fi
+rc=0
+wait "$pid" || rc=$?
+pid=''
+[[ $rc == 1 ]]
 print 'Search watcher tests passed'

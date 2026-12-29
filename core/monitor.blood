@@ -8,7 +8,7 @@ struct Batch {
     changes: Vec<str>
 }
 
-@derive(std.Json)
+@derive(std.Json,Copy)
 struct Hit {
     phrase: u64
     line: u64

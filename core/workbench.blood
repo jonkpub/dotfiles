@@ -1,7 +1,7 @@
 namespace workstation
 
 fn panel(op: str) -> bool {
-    for page in ["health","health-rollback","files","screenshots","processes","maintenance","startup","power","workspaces","dictation"] {
+    for page in ["health","health-rollback","health-dependencies","files","screenshots","processes","maintenance","startup","power","workspaces","dictation"] {
         if op == page { return true }
     }
     (op.starts_with("shots-") || op.starts_with("power-") || op.starts_with("browse-") || op.starts_with("find-")) && slug(op)
@@ -96,6 +96,7 @@ fn switch_window(kind: str,arg: str) -> str needs { std.sys.Fs, std.sys.Process,
 
 fn system_panel(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     if op == "power" || op.starts_with("power-") { return power_panel(root,op)? }
+    if op == "health-dependencies" { return dependencies_page(root) }
     if op == "health" || op == "health-rollback" { return readiness_page(root,op == "health-rollback",false) }
     if op == "workspaces" { return workspace_page()? }
     if op == "dictation" {
@@ -137,6 +138,13 @@ fn perform_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Pro
     if pair.len() != 2 { fail problem("Invalid control") }
     let op = pair[0].clone()
     let value = pair[1].clone()
+    if op == "launchapp" { return appsearch_launch(root,value)? }
+    if op == "stoptags" { return search_manage(root,"tags-off",unwire(value)?)? }
+    if op == "readtags" {
+        if feature_off("search") { fail problem("Search disabled") }
+        let parts = search_consent(root,value)?
+        return search_reviewed(root,"tags-on",parts[0],parts[1])?
+    }
     if op == "names" || op == "plaintext" || op == "codebase" || op == "scans" || op == "documents" || op == "reindex" || op == "unindex" {
         return search_control(root,op,value)?
     }

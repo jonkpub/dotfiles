@@ -49,7 +49,7 @@ jobs:
           VALIDATE_ONLY: ${{ inputs.validate_only }}
       - name: Install test tools
         if: steps.refresh.outputs.check == 'true'
-        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation
+        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
         run: |

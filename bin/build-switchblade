@@ -68,8 +68,8 @@ source scripts/toolchain.sh
 ensure_std_store
 mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
 tests+=(libs/ui{,_*}/*_tests.blood)
-for ((i=0; i<${#tests[@]}; i+=32)); do
-  "$BLOOD" --db .blood/store test "${tests[@]:i:32}"
+for ((i=0; i<${#tests[@]}; i+=8)); do
+  "$BLOOD" --db .blood/store test "${tests[@]:i:8}"
   rm -rf .blood/store/k2-tests
 done
 BASH
@@ -80,7 +80,13 @@ mkdir "$stage/guest"
 cp integrations/switchblade/*.blood "$stage/guest/"
 printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
 bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
+# Match the installed launcher to this build (including future stable tags).
+# A failed build must never bless a different or stale template.
+digest=$(shasum -a 256 "$stage/guest/plugin.wasm" | cut -d ' ' -f 1)
+printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"
+[[ ! -d .build/switchblade-template.wasm && ! -d .build/switchblade-sdk ]]
 mv "$stage/guest/plugin.wasm" .build/switchblade-template.wasm
+mv "$stage/sdk-version" .build/switchblade-sdk
 if [[ "$mode" == --linux-arm64 ]]; then
   mv "$sdk/.build/switchblade" .build/switchblade-linux-arm64
   print "Built .build/switchblade-linux-arm64 from $tag ($revision)"

@@ -44,7 +44,8 @@ for bad in stop-all display-0 display-999 awake-0 awake-999 desk-11 focus-random
   if "$ws" control "$root" "$bad" >/dev/null 2>&1; then exit 1; fi
 done
 if command -v bfd >/dev/null || command -v fd >/dev/null || command -v fdfind >/dev/null; then
-  panel files 'hello world.txt' | grep -F 'Projects/demo/hello world.txt' >/dev/null
+  [[ $(panel files 'hello world.txt') == *'Set up local search'* ]]
+  panel files 'walk:hello world.txt' | grep -F 'Projects/demo/hello world.txt' >/dev/null
 fi
 if [[ $OSTYPE == linux* ]]; then
   cat >"$tmp/hyprctl" <<'MOCK'

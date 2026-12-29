@@ -17,7 +17,7 @@ fn file_state(write: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { std.
 fn file_note(path: str) -> str needs { std.sys.Fs } {
     if !regular(path) { return "" }
     if (try std.sys.Fs.lstat(path)) is .Ok(st) {
-        if st.len <= 1100 { return (try read_file(path)).ok() ?? "" }
+        if st.nlink==1 && st.len <= 1700 { return (try read_file(path)).ok() ?? "" }
     }
     ""
 }
@@ -25,12 +25,27 @@ fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env, std.sys
     let journal = file_state(false)?
     if journal.is_empty() { return }
     let job = file_note("$journal/copy-status").split("\n")
+    let intent = file_note("$journal/copy-intent").split("\n")
+    if intent.len()==4 && intent[0].len()==32 && std.enc.is_lower_hex(intent[0]) &&
+        (job.len()!=3 || job[1]!=intent[0] || job[0]!="Copying") {
+        job = ["Copying",intent[0].clone(),"Check copy state"]
+    }
+    let active = ""
+    if job.len()==4 && job[1].len()==32 && std.enc.is_lower_hex(job[1]) && job[3].len()==32 && std.enc.is_lower_hex(job[3]) {
+        let running = job[0]=="Moving" || job[0]=="Undoing" || job[0]=="Verifying" || job[0]=="Finishing"
+        let state = if running { (try process("$root/.build/workspace-file-io",["copycheck",job[1].clone(),"",""])).ok() ?? "" } else { "" }
+        if state.trim()=="running" { active=job[3].clone() }
+        let cancel = !active.is_empty() && job[0]!="Finishing"
+        let id = if cancel { "filecancel-${job[1]}-v${job[1][0..20]}" } else { "info" }
+        let title = if state.trim()=="stopped" { "Transfer interrupted" } else if running && active.is_empty() { "Check transfer status" } else { job[0].clone() }
+        row(mut out,id,title,job[2],if cancel { "Cancel transfer" } else { "Cross-volume move" },"Refresh Locations for progress and recovery",if cancel { "control" } else { "" })
+    }
     if job.len()==3 && job[1].len()==32 && std.enc.is_lower_hex(job[1]) {
         let cancel = job[0]=="Copying"
         let state = if cancel { (try process("$root/.build/workspace-file-io",["copycheck",job[1].clone(),"",""])).ok() ?? "" } else { "" }
         let id = if cancel { "filecancel-${job[1]}-v${job[1][0..20]}" } else { "info" }
         if state.trim()=="interrupted" {
-            row(mut out,"filecleanup-${job[1]}-v${job[1][0..20]}","Recover interrupted copy",job[2],"Clean up","Remove only the unfinished temporary copy. Preserve source and destination.","control")
+            row(mut out,"filecleanup-${job[1]}-v${job[1][0..20]}","Recover interrupted copy",job[2],"Keep scratch","Unfinished data stays beside the destination as .workspace-interrupted-${job[1]}","control")
         } else if cancel && state.trim()!="running" {
             row(mut out,"info","Copy status unavailable",job[2],"Refresh","Check the original and destination.","")
         } else {
@@ -39,6 +54,14 @@ fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env, std.sys
     }
     selection_link(journal,mut out)?
     for e in std.sys.Fs.list(journal)? {
+        if !active.is_empty() && (e.name=="$active.pending" || e.name=="$active.log") { continue }
+        transfer_history(journal,e.name,mut out)
+        if e.name.len()==40 && e.name.ends_with(".scratch") && std.enc.is_lower_hex(e.name[0..32]) {
+            let target = file_note("$journal/${e.name}")
+            if visible_path(target) {
+                row(mut out,"info","Check interrupted copy",target,"Private staging","Look beside the destination for .workspace-stage-${e.name[0..32]}/partial. Keep the original.","")
+            }
+        }
         if e.name.starts_with(".folder-") && directory("$journal/${e.name}") {
             row(mut out,"info","Unpublished folder copy",e.name,"Private staging","Check ~/.local/share/workstation/file-ops before removing any files.","")
         }
@@ -49,6 +72,10 @@ fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env, std.sys
         if e.name.ends_with(".log") && e.name.len() == 36 {
             let data = file_note("$journal/${e.name}").split("\n")
             if data.len() < 3 || !visible_path(data[0]) { continue }
+            if data[2].starts_with("transfer1 ") && visible_path(data[1]) {
+                row(mut out,"fileundo-${e.name[0..32]}","Undo or recover cross-volume move",data[0],"Restore original","Hidden .workspace-transfer-${e.name[0..32]}: original on source, copy on destination after undo.","control")
+                continue
+            }
             let mode = if data[2].contains(" mactrash ") { "Restore from macOS Trash" } else if data[1].is_empty() { "Restore from workspace Trash" } else { "Undo move from ${data[1]}" }
             row(mut out,"fileundo-${e.name[0..32]}",mode,data[0],"Recover","Existing files are never replaced","control")
         }
@@ -65,12 +92,16 @@ fn file_version(st: std.sys.Stat) -> str {
 }
 // Never move a location root, a package, or hidden descendants that the
 // user could not inspect in Files. Native code checks emptiness again.
-fn local_folder(rel: str) -> bool {
-    if !(rel.starts_with("Projects/") || rel.starts_with("Downloads/")) { return false }
+fn ordinary_path(rel: str) -> bool {
     for part in std.text.lower(rel).split("/") {
-        if part.ends_with(".app") || part.ends_with(".bundle") || part.ends_with(".framework") || part.ends_with(".photoslibrary") { return false }
+        for suffix in [".app",".bundle",".framework",".photoslibrary",".pkg",".rtfd",".appex",".plugin",".xpc",".pages",".numbers",".key",".icloud"] {
+            if part.ends_with(suffix) { return false }
+        }
     }
     true
+}
+fn local_folder(rel: str) -> bool {
+    (rel.starts_with("Projects/") || rel.starts_with("Downloads/")) && ordinary_path(rel)
 }
 fn file_conflict(mut out: str,name: str) {
     row(mut out,"info","Name already in use",name,"No overwrite","Choose another destination or name.","")
@@ -89,8 +120,9 @@ fn tree_version(st: std.sys.Stat,summary: str) -> str {
 }
 fn checked_stamp(root: str,rel: str,path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let st = std.sys.Fs.lstat(path)?
-    if st.kind is .Dir && !std.sys.Fs.list(path)?.is_empty() {
-        return tree_version(st,tree_summary(root,rel,st)?)
+    if st.kind is .Dir {
+        let summary = tree_summary(root,rel,st)?
+        if !summary.starts_with("0:") { return tree_version(st,summary) }
     }
     file_version(st)
 }
@@ -137,7 +169,7 @@ fn viewer_kind(rel: str) -> str {
     ""
 }
 fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    if !regular("$root/.build/workspace-file-io") || rel.len()>218 || rel.split("/")[0]=="dotfiles" { return }
+    if !ordinary_path(rel) || !regular("$root/.build/workspace-file-io") || rel.len()>218 || rel.split("/")[0]=="dotfiles" { return }
     let token = wire(rel)
     let journal = file_state(false)?
     let pinned = !journal.is_empty() && file_note("$journal/pin-${sha(rel)}") == rel
@@ -165,6 +197,7 @@ fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs 
                 let leaf = names[names.len()-1].clone()
                 if directory(src) && !local_folder("$rel/$leaf") { return }
                 if exists("$folder/$leaf") { file_conflict(mut out,leaf); return }
+                if clip[0]=="move" && transfer_offer(root,mut out,clip[1],rel,clip[2])? { return }
                 let action = "file${clip[0]}-${wire(clip[1])}-$token-v${clip[2]}"
                 if action.len()<=470 {
                     row(mut out,action,if clip[0]=="move" { "Move here" } else { "Paste a copy" },"${clip[1]} → $rel","No overwrite","","control")
@@ -209,20 +242,28 @@ fn file_name_page(root: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.
         return selection_action(root,prefix,"")?
     }
     let path = browse_path(root,rel)?
-    let title = if parts[1]=="m" { "Create folder" } else if directory(path) { if std.sys.Fs.list(path)?.is_empty() { "Rename empty folder" } else { "Rename folder" } } else { "Rename file" }
+    let seen = std.sys.Fs.lstat(path)?
+    let summary = if parts[1]=="n" && seen.kind is .Dir { tree_summary(root,rel,seen)? } else { "" }
+    let title = if parts[1]=="m" { "Create folder" } else if summary.starts_with("0:") { "Rename empty folder" } else if !summary.is_empty() { "Rename folder" } else { "Rename file" }
     let op = if parts[1]=="m" { "filemkdir" } else { "filerename" }
     let out = "$title\tType a new name"
     if parts.len()==4 {
         let name = unwire(parts[3])?
-        let stamp = if parts[1]=="n" { checked_stamp(root,rel,path)? } else { file_stamp(path)? }
+        let stamp = if summary.is_empty() || summary.starts_with("0:") { file_version(seen) } else { tree_version(seen,summary) }
         let id = "$op-${parts[2]}-${parts[3]}-v$stamp"
-        if visible_path(name) && !name.contains("/") && id.len()<=470 {
+        if ordinary_path(name) && visible_path(name) && !name.contains("/") && id.len()<=470 {
             let names = rel.split("/")
             let leaf = names[names.len()-1].clone()
             let folder = if parts[1]=="m" { path.clone() } else { path[0..path.len()-leaf.len()-1].clone() }
             let dest = "$folder/$name"
             let same_case_fold = parts[1]=="n" && name!=leaf && std.text.lower(name)==std.text.lower(leaf)
-            if exists(dest) && !same_case_fold { file_conflict(mut out,name) }
+            let alias = false
+            if same_case_fold && exists(dest) {
+                let old = std.sys.Fs.lstat(path)?
+                let other = std.sys.Fs.lstat(dest)?
+                alias = old.dev==other.dev && old.inode==other.inode && (old.kind is .Dir || old.nlink==1)
+            }
+            if exists(dest) && !alias { file_conflict(mut out,name) }
             else { row(mut out,id,"$title • $name",rel,"No overwrite","","control") }
         }
     }
@@ -232,11 +273,12 @@ fn file_name_page(root: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.
 fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let args = action.split("-")
     let op = args[0].clone()
-    let pair = op=="filemkdir" || op=="filerename" || op=="filemove" || op=="filepaste"
+    let pair = op=="filemkdir" || op=="filerename" || op=="filemove" || op=="filepaste" || op=="filetransfer"
     let count = if pair { 3u64 } else { 2u64 }
     if args.len()!=count && args.len()!=count+1 { fail problem("Invalid action") }
     let helper = "$root/.build/workspace-file-io"
     let dir = file_state(true)?
+    if op=="filetransfer" { return transfer_control(root,args)? }
     if op=="filebatch" || op=="fileclear" {
         if args.len()!=3 || args[2].len()!=21 { fail problem("Refresh selection") }
         if op=="fileclear" {
@@ -248,29 +290,31 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
         return selection_action(root,unwire(args[1])?,args[2])?
     }
     if op=="filecancel" || op=="filecleanup" {
-        let job = file_note("$dir/copy-status").split("\n")
         if args.len()!=3 || args[1].len()!=32 || !std.enc.is_lower_hex(args[1]) ||
-            args[2]!="v${args[1][0..20]}" || job.len()!=3 || job[0]!="Copying" || job[1]!=args[1] {
+            args[2]!="v${args[1][0..20]}" {
             fail problem("Copy no longer active")
         }
         if op=="filecleanup" {
             let _ = process(helper,["copyrecover",args[1].clone(),"",""])?
             return "Interrupted copy checked"
         }
-        save_file("$dir/cancel-${args[1]}","cancel")?
+        let _ = process(helper,["copycancel",args[1].clone(),"",""])?
         return "Cancellation requested"
     }
     if op=="fileundo" {
         if args[1].len()!=32 || !slug("x${args[1]}") { fail problem("Invalid entry") }
-        let _ = process(helper,["restore",args[1].clone(),""])?;
+        let result = process(helper,["restore",args[1].clone(),""])?
+        if result.trim()=="queued" { return "Undo queued • check verification in Locations" }
+        if result.trim()=="retained" { return "Original restored • destination copy retained. See Locations for path" }
         return "Restored"
     }
     let rel = unwire(args[1])?
+    if !ordinary_path(rel) { fail problem("Unsupported file or package") }
     let source = browse_path(root,rel)?
     let seen = std.sys.Fs.lstat(source)?
-    let tree = seen.kind is .Dir && op!="filepin" && op!="filemkdir" && !std.sys.Fs.list(source)?.is_empty()
+    let summary = if seen.kind is .Dir && op!="filepin" && op!="filemkdir" { tree_summary(root,rel,seen)? } else { "" }
+    let tree = !summary.is_empty() && !summary.starts_with("0:")
     if tree && args.len()!=count+1 { fail problem("Review folder contents first") }
-    let summary = if tree { tree_summary(root,rel,seen)? } else { "" }
     let stamp = if tree { tree_version(seen,summary) } else { file_version(seen) }
     if args.len()==count+1 && args[count]!="v$stamp" { fail problem("File changed since confirmation") }
     // Bind native descriptor checks to the same snapshot that was confirmed.
@@ -287,7 +331,7 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
     if op=="filemkdir" {
         let name = unwire(args[2])?
         let path = "$rel/$name"
-        if name.contains("/") || !visible_path(path) || !directory(source) { fail problem("Invalid name") }
+        if name.contains("/") || !ordinary_path(path) || !visible_path(path) || !directory(source) { fail problem("Invalid name") }
         let _ = process(helper,["mkdir","",path.clone(),identity.clone()])?
         return "Created folder"
     }
@@ -340,7 +384,7 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
     } else if op!="fileduplicate" { fail problem("Unknown file operation") }
     let dst = "$folder/$name"
     if is_folder && !local_folder(dst) { fail problem("Expected a local folder destination") }
-    if name.contains("/") || !visible_path(dst) || folder.split("/")[0]=="dotfiles" { fail problem("Invalid destination") }
+    if name.contains("/") || !ordinary_path(dst) || !visible_path(dst) || folder.split("/")[0]=="dotfiles" { fail problem("Invalid destination") }
     let move_file = op=="filemove" || op=="filerename"
     let method = if is_folder && !move_file { "copytree" } else if tree { "movetree" } else if is_folder { "movedir" } else if move_file { "move" } else if op=="filegzip" { "gzip" } else if op=="fileexpand" { "expand" } else { "duplicate" }
     let result = process(helper,[method.clone(),rel.clone(),dst.clone(),identity.clone()])?
