@@ -91,3 +91,26 @@ jobs:
           bash -n profiles/common/blood.sh
           zsh -n profiles/common/blood.sh
           for suite in tests/*.zsh; do zsh "$suite"; done
+
+  macos-private-files:
+    name: macOS private-file safety
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build and test Blood planner
+        run: bin/build-core --fetch
+
+      - name: Install test dependencies
+        run: command -v rg >/dev/null || brew install ripgrep
+
+      - name: Validate native descriptor and ACL behavior
+        run: |
+          export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
+          zsh tests/private-file-test.zsh
+          zsh tests/agent-context-test.zsh
+          zsh tests/new-agent-project-test.zsh
+          zsh tests/install-core-test.zsh

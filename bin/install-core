@@ -168,16 +168,9 @@ link_is_owned() {
 }
 
 parent_chain_is_usable() {
-  local directory="$1" component path="$HOME"
+  local directory="$1"
   [[ "$directory" == "$HOME" || "$directory" == "$HOME"/* ]] || return 1
-  local relative="${directory#$HOME/}"
-  [[ "$directory" == "$HOME" ]] && return 0
-  for component in ${(s:/:)relative}; do
-    path="$path/$component"
-    if [[ -e "$path" || -L "$path" ]]; then
-      [[ -d "$path" && ! -L "$path" ]] || return 1
-    fi
-  done
+  private_files check-dir "$directory"
 }
 
 target_is_safe_or_owned() {
@@ -351,8 +344,6 @@ if [[ "$GIT_WRAPPER_STATE" == "create" ]]; then
     print -u2 -- "${PROGRAM}: Git global wrapper changed during apply: $GIT_WRAPPER"
     exit 1
   fi
-  GIT_WRAPPER_TEMP="$(mktemp "$HOME/.gitconfig.XXXXXXXX")"
-  trap 'exit_status=$?; [[ -n "${GIT_WRAPPER_TEMP:-}" ]] && rm -f -- "$GIT_WRAPPER_TEMP"; rollback; exit $exit_status' EXIT INT TERM
   {
     print -- "$GIT_WRAPPER_MARKER"
     print -- '# This writable local wrapper includes portable and local-only Git settings.'
@@ -360,15 +351,8 @@ if [[ "$GIT_WRAPPER_STATE" == "create" ]]; then
     print -- '    path = ~/.config/dotfiles/git/portable.gitconfig'
     print -- '[include]'
     print -- '    path = ~/.config/dotfiles/local/gitconfig'
-  } >"$GIT_WRAPPER_TEMP"
-  chmod 600 "$GIT_WRAPPER_TEMP"
-  if [[ -e "$GIT_WRAPPER" || -L "$GIT_WRAPPER" ]]; then
-    print -u2 -- "${PROGRAM}: Git global wrapper changed during apply: $GIT_WRAPPER"
-    exit 1
-  fi
+  } | private_files create "$GIT_WRAPPER"
   CREATED_GIT_WRAPPER=1
-  mv -- "$GIT_WRAPPER_TEMP" "$GIT_WRAPPER"
-  GIT_WRAPPER_TEMP=""
 fi
 
 if ! "$REFRESHER" --apply; then

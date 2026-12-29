@@ -12,3 +12,13 @@ workstation_profile_name() {
   fi
   "$planner" profile "$(uname -s)" "$desktop"
 }
+
+# Descriptor-relative private file operations share one implementation.
+typeset -r private_files_script="${0:A:h:h}/lib/private_files.py"
+private_files() {
+  command -v python3 >/dev/null 2>&1 || {
+    print -u2 -- 'Python 3 is required for safe workstation file operations.'
+    return 1
+  }
+  python3 -I "$private_files_script" "$@"
+}

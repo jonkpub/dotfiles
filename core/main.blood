@@ -57,6 +57,7 @@ fn readiness(state: str, canonical: str) -> str {
     if state == "direct" && canonical != "true" { return "missing-canonical" }
     if state == "direct" || state == "managed" { return "ready" }
     if state == "missing" { return "adapter-needed" }
+    if state == "unsafe" { return "adapter-unsafe" }
     "adapter-merge-needed"
 }
 
@@ -140,4 +141,5 @@ test "project boundaries" {
 test "agent eligibility" {
     assert readiness("direct", "false") == "missing-canonical"
     assert readiness("user-owned", "true") == "adapter-merge-needed"
+    assert readiness("unsafe", "true") == "adapter-unsafe"
 }
