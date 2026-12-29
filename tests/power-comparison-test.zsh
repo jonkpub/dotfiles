@@ -58,6 +58,7 @@ cat > "$root/.build/workspace-assertion" <<'SH'
 #!/bin/sh
 if [ "$1" = displays ]; then test "$2" = 2; exit $?; fi
 echo "$1" >>"$HOME/active"
+echo held
 exec /bin/cat
 SH
 chmod +x "$host" "$root/.build/workspace-assertion" "$tmp"/trial-* "$tmp/nmcli"

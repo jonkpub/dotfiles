@@ -174,7 +174,9 @@ resume
 [[ $("$host" list) == '[]' && ! -e $HOME/unexpected ]]
 cat > "$root/.build/workspace-assertion" <<'SH'
 #!/bin/sh
+sleep 0.4
 echo "$1" >> "$HOME/grants"
+echo held
 exec cat >/dev/null
 SH
 "$host" rpc "$ws" awake-15

@@ -18,7 +18,7 @@ if [[ $OSTYPE == darwin* ]]; then
   cat > "$tmp/providers/workspace-assertion" <<'MOCK'
 #!/bin/sh
 case "$1" in
-  awake|display) exec /bin/cat ;;
+  awake|display) echo held; exec /bin/cat ;;
   cpu) echo '100 50' ;;
   interface) test "$2" = lo0 ;;
   idle) echo 61 ;;
@@ -32,7 +32,8 @@ if [[ $OSTYPE == linux* ]]; then
 #!/bin/sh
 [ "$1" = "--what=idle:sleep" ] || exit 2
 echo acquired >> "$HOME/inhibitors"
-cat
+shift 4
+"$@"
 echo released >> "$HOME/inhibitors"
 MOCK
   chmod +x "$tmp/systemd-inhibit"
@@ -126,6 +127,7 @@ ws=$tmp/fixture/workstation
 cat > "$tmp/fixture/workspace-assertion" <<'MOCK'
 #!/bin/sh
 echo "$$ $PPID" > "$HOME/pids"
+echo held
 exec /bin/cat
 MOCK
 chmod +x "$tmp/fixture/workspace-assertion"

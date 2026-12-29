@@ -49,6 +49,7 @@ SH
 cat > "$root/.build/workspace-assertion" <<'SH'
 #!/bin/sh
 echo "held $1" >> "$HOME/leases"
+if [ "${2:-}" = --ack ]; then echo held; fi
 cat
 echo released >> "$HOME/leases"
 SH

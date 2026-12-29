@@ -682,37 +682,36 @@ while true; do
       sysopen -rw -o cloexec -u next_fd "$dir/lease"
       sysopen -r -o cloexec -u reader "$dir/lease"
       unlink "$dir/lease"
-      ack=""
+      # A provider may still be starting or waiting for permission. Never
+      # release an existing lease or start a command on process liveness alone.
+      ack=$(mktemp "$dir/grant.XXXXXXXX")
+      keeper=(/bin/sh -c 'echo held && exec /bin/cat >/dev/null')
       if [[ $OSTYPE == darwin* ]]; then
         if [[ -x ${ws:h}/workspace-assertion ]]; then
-          "${ws:h}/workspace-assertion" "$desired" <&$reader &
+          "${ws:h}/workspace-assertion" "$desired" --ack <&$reader > "$ack" &
         else
-          [[ $desired != *disk ]] || exit 1
+          [[ $desired != *disk ]] || { unlink "$ack"; exit 1; }
           flags=-i
           if [[ $desired == display ]]; then flags=-di; fi
-          /usr/bin/caffeinate "$flags" /bin/cat <&$reader &
+          /usr/bin/caffeinate "$flags" "${keeper[@]}" <&$reader > "$ack" &
         fi
       elif [[ $desired == display ]]; then
-        # The helper only acknowledges after logind and the session bus both
-        # grant their leases. A live process alone is insufficient evidence.
-        ack=$(mktemp "$dir/display.XXXXXXXX")
+        # Wait for both logind and the session bus.
         systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Display session' \
           "${ws:h}/workspace-display" --hold <&$reader > "$ack" &
       else
-        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Workstation sessions' /bin/cat <&$reader &
+        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Workstation sessions' \
+          "${keeper[@]}" <&$reader > "$ack" &
       fi
       next=$!
       exec {reader}<&-
-      confirmed=yes
-      if [[ -n $ack ]]; then
-        confirmed=no
-        for _ in {1..40}; do
-          if [[ $(<"$ack") == held ]]; then confirmed=yes; break; fi
-          kill -0 "$next" 2>/dev/null || break
-          sleep 0.05
-        done
-        unlink "$ack"
-      else sleep 0.2; fi
+      confirmed=no
+      for _ in {1..40}; do
+        if [[ $(<"$ack") == held ]]; then confirmed=yes; break; fi
+        kill -0 "$next" 2>/dev/null || break
+        sleep 0.05
+      done
+      unlink "$ack"
       if [[ $confirmed != yes ]] || ! kill -0 "$next" 2>/dev/null; then
         exec {next_fd}>&-
         if [[ -n $previous && $previous != '[]' ]]; then

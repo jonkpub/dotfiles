@@ -85,7 +85,12 @@ cp "$source_root/bin/workspace-host" "$host"
 cp "$source_ws" "$ws"
 cat > "$tmp/bin/systemd-inhibit" <<'MOCK'
 #!/bin/sh
+if [ -e "$HOME/no-grant" ]; then
+  touch "$HOME/provider-started"
+  exec /bin/cat >/dev/null
+fi
 echo acquired >> "$HOME/helpers"
+echo held
 cat
 echo released >> "$HOME/helpers"
 MOCK
@@ -123,4 +128,10 @@ manual_id=$(print -r -- "$manual" | sed -E 's/.*"id":([0-9]+).*/\1/')
 [[ $("$host" list) == '[]' ]]
 "$host" stop
 [[ $(<helpers) == $'acquired\nreleased' ]]
+# A provider that starts but never confirms a grant must keep the command from running.
+unlink .local/share/workstation/features/power.off
+touch no-grant
+result=0
+"$run" -- touch ran 2>/dev/null || result=$?
+[[ $result == 125 && -e provider-started && ! -e ran && $(<helpers) == $'acquired\nreleased' ]]
 print 'Real Blood command lease ID, feature pause and shared helper release passed'

@@ -179,7 +179,8 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "audio")) return playing_audio();
     if (argc == 3 && !strcmp(argv[1], "usb")) return usb_present(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "volume")) return mounted(argv[2]);
-    if (argc != 2) return 2;
+    const int acknowledge = argc == 3 && !strcmp(argv[2], "--ack");
+    if (argc != 2 && !acknowledge) return 2;
     const int want_display = !strcmp(argv[1], "display") || !strcmp(argv[1], "displaydisk");
     const int want_disk = !strcmp(argv[1], "awakedisk") || !strcmp(argv[1], "displaydisk");
     if (!want_display && !want_disk && strcmp(argv[1], "awake")) return 2;
@@ -195,11 +196,15 @@ int main(int argc, char **argv) {
         IOPMAssertionRelease(system);
         return 1;
     }
-    char buf[64];
-    ssize_t n;
-    do {
-        n = read(STDIN_FILENO, buf, sizeof buf);
-    } while (n > 0 || (n == -1 && errno == EINTR));
+    // Only acknowledge after every requested assertion has succeeded. Keep
+    // the one-argument protocol silent for owners started before an upgrade.
+    ssize_t n = -1;
+    if (!acknowledge || (puts("held") != EOF && fflush(stdout) == 0)) {
+        char buf[64];
+        do {
+            n = read(STDIN_FILENO, buf, sizeof buf);
+        } while (n > 0 || (n == -1 && errno == EINTR));
+    }
     if (disk != kIOPMNullAssertionID) IOPMAssertionRelease(disk);
     if (display != kIOPMNullAssertionID) IOPMAssertionRelease(display);
     IOPMAssertionRelease(system);
