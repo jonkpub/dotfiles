@@ -17,7 +17,7 @@ function fixture(t) {
 test('an inventory keeps toolchain pins, installed binaries and tap metadata separate',()=>{
   const [blood,thorn,missing]=inventory([{name:'blood'},{name:'thorn'},{name:'bjq'}],[
     {name:'blood',release:'0.0.21'},{name:'homebrew-tap',releases:{blood:'0.0.19',thorn:'0.3.13'}}])
-  assert.equal(blood.pinned,'0.0.20')
+  assert.equal(blood.pinned,'0.0.26')
   assert.equal(blood.release,'0.0.21')
   assert.equal(blood.formula,'0.0.19')
   assert.equal(thorn.pinned,'0.3.12')

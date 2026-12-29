@@ -6,7 +6,7 @@ Install targets are independent of those profiles:
 | Target | Intended use | Installs |
 |---|---|---|
 | `desktop` | Personal macOS or Linux workstation | Existing bootstrap, profiles, native dashboard and integrations picker |
-| `headless` | Linux x86-64 CLI VM / dev container | System development packages, Node 24.22.3, Blood 0.0.20 + eleven utilities, Thorn 0.3.12, Casket 0.1.0, locked PsychoScript 0.21.0 and headless planner / monitor CLI |
+| `headless` | Linux x86-64 CLI VM / dev container | System development packages, Node 24.22.3, Blood 0.0.26 + eleven utilities, Thorn 0.3.12, Casket 0.1.0, locked PsychoScript 0.21.0 and headless planner / monitor CLI |
 | `agent` | Cloud coding environment | Headless stack plus OpenCode 2.6.7, canonical AGENTS.md pointer and the anomaly-stack skill; fresh private System Map when installed at ~/dotfiles |
 
 ```bash
@@ -78,3 +78,13 @@ access is granted. `~/.local/bin` needs to be on the execution shell's PATH;
 install-time exports alone do not persist. See [Grok Build configuration](https://docs.grok.com/build/agents-window/cloud-agent/configuration-in-code), [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/), [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environment), and [OpenCode instructions](https://opencode.ai/docs/instructions/).
 
 Native binaries are built locally with verified pinned releases. Keep the checkout in place; links resolve to its cached tools. `dev-stack doctor --json` lists the installed tools; use the monitor's explicit enrollment command only for the project you want to watch. Run `workspace code` to launch OpenCode using the repo's CLI settings, and separately configure provider credentials. Direct `opencode` uses its normal configuration. Neither profile copies your personal machine map, secrets or private data.
+
+### Blood release updates
+
+The pinned compiler is advanced automatically by the `Refresh Blood release pin`
+workflow twice daily. It checks the official stable release, source tag and
+publisher SHA-256 manifest, migrates source, refreshes the package lock and runs
+compatibility gates. A failed migration leaves the existing pin untouched and
+produces a failed workflow run. Re-run the normal setup on a machine to adopt the
+new pin; previously managed compiler directories are retained for rollback.
+The updater never writes credentials or changes provider configuration.

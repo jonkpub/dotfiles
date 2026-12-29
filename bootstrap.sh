@@ -49,6 +49,7 @@ runtime() {
   mkdir -p "$store"
   tmp=$(mktemp -d "$store/.setup.XXXXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
+  [[ ! -L "$store/blood" ]] || die 'Refusing redirected Blood runtime.'
   export PATH="$store/node/bin:$store/blood:$store/thorn:$PATH"
   if ! have node || ! have npm || ! node -e 'process.exit(+process.versions.node.split(".")[0]<24?1:0)'; then
     echo 'Installing a workspace-local Node and npm'
@@ -58,14 +59,16 @@ runtime() {
     tar -xzf "$tmp/archive" --strip-components=1 -C "$tmp/node"
     mv "$tmp/node" "$store/node"
   fi
-  if [[ $(blood --version 2>/dev/null || :) != 'blood 0.0.20 '* ]]; then
-    echo 'Installing workspace-local Blood 0.0.20'
-    [[ ! -e "$store/blood" ]] || die 'Check the existing local Blood installation.'
-    local archive="blood-0.0.20-$blood_platform.tar.gz"
-    fetch "https://github.com/anomalyco/blood/releases/download/v0.0.20/$archive" \
+  if [[ $(blood --version 2>/dev/null || :) != 'blood 0.0.26 '* ]]; then
+    echo 'Installing workspace-local Blood 0.0.26'
+    [[ ! -L "$store/blood" && ( ! -e "$store/blood" || -d "$store/blood" ) ]] || die 'Check the existing local Blood installation.'
+    local archive="blood-0.0.26-$blood_platform.tar.gz"
+    fetch "https://github.com/anomalyco/blood/releases/download/v0.0.26/$archive" \
       "$(awk -v name="$archive" '$2==name {print $1}' "$root/core/SHA256SUMS")"
     mkdir "$tmp/blood"
     tar -xzf "$tmp/archive" -C "$tmp/blood"
+    [[ $("$tmp/blood/blood" --version) == 'blood 0.0.26 '* ]] || die 'Blood archive version mismatch'
+    if [[ -d "$store/blood" ]]; then mv "$store/blood" "$(mktemp -d "$store/blood.previous.XXXXXXXX")/blood"; fi
     mv "$tmp/blood" "$store/blood"
   fi
   if [[ $(thorn --version 2>/dev/null || :) != 'thorn 0.3.12' ]]; then

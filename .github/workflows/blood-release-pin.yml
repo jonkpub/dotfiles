@@ -1,0 +1,113 @@
+name: Refresh Blood release pin
+on:
+  schedule:
+    - cron: '17 9,21 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blood-release-pin
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      changed: ${{ steps.refresh.outputs.changed }}
+      base: ${{ steps.refresh.outputs.base }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Discover and pin stable release
+        id: refresh
+        run: |
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 environments/refresh_blood_pin.py
+          if git diff --quiet; then echo 'changed=false' >> "$GITHUB_OUTPUT"; else echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Install test tools
+        if: steps.refresh.outputs.changed == 'true'
+        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          node-version: 24
+      - name: Verified compiler, migration and test gates
+        if: steps.refresh.outputs.changed == 'true'
+        run: |
+          old=$(git show HEAD:core/SHA256SUMS | sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p')
+          new=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
+          export OLD_BLOOD="$old" NEW_BLOOD="$new"
+          bin/with-blood --fetch bash -eu -o pipefail -c '
+            blood --version
+            for dir in core dashboard; do
+              (cd "$dir"; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
+            done
+            (cd dashboard; blood pkg update; blood check)
+            bin/build-core
+            bin/build-blood-tools
+            stage=$(mktemp -d "$PWD/.build/dashboard.XXXXXXXX")
+            trap '\''rm -rf -- "$stage"'\'' EXIT
+            bin/stage-dashboard "$stage"
+            (cd "$stage"; blood check app; blood test app; blood build dashboard.main -o ../dashboard)
+          '
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          python3 -m unittest discover -s environments -p 'test_*.py'
+          export TMPDIR="${TMPDIR:-/tmp}"
+          for suite in tests/*.zsh; do zsh "$suite"; done
+          python3 - <<'PY'
+          import sys, subprocess
+          sys.path.insert(0,"environments")
+          from refresh_blood_pin import FILES
+          allowed=set(FILES)|{"core/SHA256SUMS","dashboard/package.lock","dashboard/package.blood"}
+          changed=set(subprocess.check_output(["git","diff","--name-only"],text=True).splitlines())
+          allowed |= {p for p in subprocess.check_output(["git","ls-files","core","dashboard"],text=True).splitlines() if p.endswith(".blood")}
+          assert changed <= allowed, changed-allowed
+          PY
+          git diff --check
+          git diff --binary > "$RUNNER_TEMP/blood-pin.patch"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}/blood-pin.patch
+          retention-days: 1
+  publish:
+    needs: validate
+    if: needs.validate.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}
+      - name: Publish validated pin (no force push)
+        run: |
+          git apply --check "$RUNNER_TEMP/blood-pin.patch"
+          git apply "$RUNNER_TEMP/blood-pin.patch"
+          # Re-check the artifact scope in the write job; the build never gets write credentials.
+          python3 - <<'PY'
+          import sys, subprocess
+          sys.path.insert(0,"environments")
+          from refresh_blood_pin import FILES
+          allowed=set(FILES)|{"core/SHA256SUMS","dashboard/package.lock","dashboard/package.blood"}
+          allowed |= {p for p in subprocess.check_output(["git","ls-files","core","dashboard"],text=True).splitlines() if p.endswith(".blood")}
+          changes=subprocess.check_output(["git","diff","--name-status"],text=True).splitlines()
+          assert changes and all(line.startswith("M\t") and line[2:] in allowed for line in changes),changes
+          assert not subprocess.check_output(["git","diff","--summary"],text=True)
+          assert not subprocess.check_output(["git","ls-files","--others","--exclude-standard"],text=True)
+          PY
+          git diff --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -u
+          git commit -m 'Refresh Blood stable release pin after compatibility checks'
+          git push origin HEAD:main
