@@ -110,6 +110,7 @@ jobs:
       - name: Validate native descriptor and ACL behavior
         run: |
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
+          python3 -m unittest discover -s environments -p 'test_transfuse.py'
           zsh tests/private-file-test.zsh
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh
