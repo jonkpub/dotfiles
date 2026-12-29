@@ -5,7 +5,9 @@ export default thorn.build({
   tools: [compiler],
   script: `
     mkdir -p "$out/bin"
-    export BLOOD_DB="$PWD/.workstation-db"
+    # Blood 0.0.23+ rejects workspace stores beneath the source tree.
+    # Thorn supplies a private writable TMPDIR outside that tree.
+    export BLOOD_DB="$TMPDIR/workstation-db"
     blood check
     blood test
     blood build -o "$out/bin/workstation"

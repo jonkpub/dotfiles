@@ -43,5 +43,5 @@ fn render_map(a: Vec<str>) -> str {
 }
 
 fn tools() -> str {
-    "blood thorn casket blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bpack rune cargo rustc bun node opencode brew hex niri graft darkline darkline-desktop dotfiles-route"
+    "blood thorn casket blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bhash bwc bsed blood-sd blood-loc bbat bpack rune cargo rustc bun node opencode brew hex niri graft darkline darkline-desktop dotfiles-route"
 }
