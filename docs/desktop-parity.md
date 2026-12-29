@@ -63,10 +63,10 @@ a required system client is an open dependency even when the Blood UI is preferr
 After each approved switch, check login, exercise representative tasks and
 restore the previous configuration immediately on data, privacy or sleep failures.
 
-## Release checklist v2
+## Release checklist v3
 
 **Retirement blocked for all three services.** The following records implementation
-and test coverage for Switchblade extension 0.5.0. There is no automatic cutover.
+and test coverage for Switchblade extension 0.6.0. There is no automatic cutover.
 A passing fixture covers only the stated behavior.
 
 | Capability | macOS | Debian ARM64 VM | Omarchy ARM64 live VM | Remaining evidence |
@@ -74,8 +74,8 @@ A passing fixture covers only the stated behavior.
 | Plugin and local service | 16 live panels loaded | Service and CLI | 16 panels on live Hyprland and systemd | Interactive shortcuts and native GPU |
 | Manual and overlapping sessions | IOKit assertions and release verified | Mock inhibitor | Real logind acquire and release, overlap fixture | Physical sleep, display and crash behavior |
 | Combined power triggers | Parser, timers and selected transitions | Fixture | Fixture | Power source, peripherals, network, idle, audio, lid and lock |
-| File copy, move, rename, clipboard and gzip | Disposable files | Disposable files | Disposable files | Folder duplication, multi-select, cross-volume and broader ACL coverage |
-| Private Trash and undo | Collision and stale source tests | Same tests | Same tests | macOS Trash, provider restore and crash recovery |
+| File copy, move, rename, clipboard and gzip | Disposable files | Disposable files | Disposable files | Large folder trees, cross-volume moves and broader ACL coverage |
+| Private Trash and undo | Collision and stale source tests | Same tests | Same tests | Real macOS Trash, provider restore and crash recovery |
 | Desktop and provider workflows | Finder fallback | Pending | Pending | Drag and drop, tabs, desktop icons, network, iCloud, sharing, extensions |
 | Scoped file and content search | SQLite FTS5 | SQLite FTS5 | SQLite FTS5 | Tags, ranking, saved-search interoperability and system clients |
 | Watcher changes and deletions | FSEvents | inotify | inotify | Long outages, sustained load, offline volumes and battery use |
@@ -92,24 +92,32 @@ ran on Apple Virtualization with a read-only SHA-256 checked ISO, software
 rendering and a RAM overlay. Both the launcher and extension were compiled
 in that guest. See [Omarchy on a Mac](omarchy-mac.md) for fresh builds.
 
-- macOS passed 21 Blood tests and 23 Zsh suites. All 16 commands were invoked
+- macOS passed 23 Blood tests and 27 Zsh suites. All 16 commands were invoked
   with the launcher hidden. All 16 authenticated service endpoints returned
   well-formed rows. The launcher redacts live labels during inspection, so
   verify individual actions separately. A one-minute comparison matched
   the active display assertion once and expired without a duplicate assertion.
-- Omarchy passed 21 Blood tests, 13 desktop suites and Git/SQLite checks.
+  A short command held system and display assertions and released both.
+  A command in Omarchy returned its original nonzero exit code and released
+  the corresponding inhibitor. Live NVMe, clamshell and lock tests are open.
+- Omarchy passed 23 Blood tests, 17 desktop suites and Git/SQLite checks.
   Hyprland workspace switching and window focus worked. The guest granted
   a logind sleep and idle block and emitted both ScreenSaver Inhibit and
   UnInhibit. The owner reported zero sessions after stop. Authenticated
   pause and resume worked for each feature. All 16 plugin commands loaded
   without layout warnings. Service removal left the unit inactive.
-- Debian ARM64 under Unkernel ran 13 desktop suites, service authentication
+- Debian ARM64 under Unkernel ran 17 desktop suites, service authentication
   and Git/SQLite checks. Repeating the desktop suites with the Omarchy
   profile checks configuration only. Desktop behavior was tested separately
   in the Omarchy VM. Online installation and native hardware remain open.
 - Folder and copy tests use disposable fixtures. Linux desktop Trash tests
   validate same-device placement, escaping and collision handling. Restoration
-  through the actual desktop file manager remains open. Viewer choices and
+  through GIO succeeded on Omarchy with a disposable Downloads file.
+  OverlayFS can report different device IDs for directories and files.
+  Compare the directory devices, preserve exclusive rename and verify the
+  original file identity after the move. The macOS test substitutes a local
+  move for the actual Trash API. Live permissions and Put Back remain open.
+  Viewer choices and
   stale requests were checked without opening personal files.
 
 Run `bin/build-core`, `bin/build-switchblade` and the suites in `tests/` on a
@@ -120,8 +128,8 @@ full personal library. Large background refreshes can defer under load.
 
 | Platform | Initial index | Warm filename p95 | Warm text p95 | Change visible |
 | --- | ---: | ---: | ---: | ---: |
-| macOS | 956 ms | 12.36 ms | 11.66 ms | 221 ms |
-| Omarchy VM with RAM overlay | 21 ms | 4.08 ms | 3.49 ms | 167 ms |
+| macOS | 949 ms | 11.04 ms | 10.98 ms | 201 ms |
+| Omarchy VM with RAM overlay | 16 ms | 2.28 ms | 2.07 ms | 168 ms |
 
 Before any retirement, record real-session test results, verified fallback,
 login and rollback, an inventory of existing power triggers, and seven days
@@ -132,7 +140,7 @@ The original implementation plan below provides the remaining acceptance criteri
 
 Create a versioned checklist with one row per feature, platform, required permission, implementation, test, fallback and result. Compare against the installed versions, including shortcuts, accessibility, automation and behavior after login. Record each as verified, missing, unsupported or delegated to the OS. A delegated feature that requires the original app still counts as a dependency. Keep the machine-specific settings and test corpus outside Git.
 
-- Inspect Amphetamine's session defaults and triggers through its UI. Preference file access was denied. Capture active session end conditions before any handover.
+- Inspect Amphetamine's session defaults and triggers through its UI. Use the read-only scripting dictionary for the active session when preference access is denied. Capture active session end conditions before any handover.
 - Inventory Finder sidebar locations, extensions, Quick Actions, AppleScript callers, default handlers, file providers and network volumes. Audit the Switchblade host and third-party Reveal commands separately from the dotfiles plugin.
 - Inventory Spotlight queries and callers including screenshot search, saved searches, Mail and cloud providers. Compare representative local files, unavailable cloud items, document contents, renamed screenshots and app actions.
 - Measure baseline idle CPU, memory, energy, disk usage, indexing writes and cold/warm query latency on the same corpus. Proposed targets are under 100 ms for the 95th percentile of warm filename searches, under two seconds for local changes to appear, and no sustained polling at idle. Publish measured differences before switching defaults.
@@ -141,7 +149,7 @@ Add independent per-user switches for power, file operations and search. Keep ol
 
 ## 1. Power first
 
-Current code in core/workbench.blood and bin/workspace-host supports four durations. macOS has separate system and display modes. Switchblade's built-in macOS Keep Awake owns a separate display assertion in system_mac.m.
+The session model in core/power.blood supports deadlines, triggers, one-shot conditions and command lifetimes. macOS has separate system and display modes. Switchblade's built-in macOS Keep Awake owns a separate display assertion in system_mac.m.
 
 1. Model sessions in Blood with ID, owner, reason, scope, start, deadline and termination condition. Support indefinite, custom duration, until a time, app lifetime and download completion. Add extend, cancel, pause triggers, status, keyboard shortcuts, notifications and CLI automation. Define time zone, sleep, reboot and crash behavior. Never silently revive expired manual sessions.
 2. Aggregate overlapping sessions into the minimum required assertions. Use IOKit on macOS and logind inhibitors plus a supported compositor or portal display inhibitor on Linux. Retain the tested command bridge until native adapters pass. Show which owner is still blocking sleep. Make the dotfiles command primary and route or hide the duplicate launcher toggle where supported.

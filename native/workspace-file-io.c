@@ -16,6 +16,11 @@
 #include <stdlib.h>
 #ifdef __APPLE__
 #include <copyfile.h>
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+#include <pwd.h>
+#include <sys/mount.h>
+#endif
 #else
 #include <sys/xattr.h>
 #include <sys/syscall.h>
@@ -26,15 +31,18 @@
 static int same(struct stat a, struct stat b) {
     return a.st_dev==b.st_dev && a.st_ino==b.st_ino;
 }
-static int confirmed(struct stat st,const char *expected) {
+static void identity_of(struct stat st,char identity[96]) {
 #ifdef __APPLE__
     struct timespec changed=st.st_ctimespec;
 #else
     struct timespec changed=st.st_ctim;
 #endif
-    char identity[96];
-    snprintf(identity,sizeof identity,"%llu:%llu:%llu",(unsigned long long)st.st_dev,
+    snprintf(identity,96,"%llu:%llu:%llu",(unsigned long long)st.st_dev,
              (unsigned long long)st.st_ino,(unsigned long long)changed.tv_sec*1000000000ULL+changed.tv_nsec);
+}
+static int confirmed(struct stat st,const char *expected) {
+    char identity[96];
+    identity_of(st,identity);
     return !strcmp(identity,expected);
 }
 static int local_file(struct stat st) {
@@ -90,8 +98,16 @@ static int safe_component(const char *name) {
     }
     return strncmp(lower,"id_ed",5) && strncmp(lower,"id_ecdsa",8) && strncmp(lower,"id_dsa",6);
 }
+// Copy only an explicitly reviewed tree, into a new private staging directory.
+// Keep work in the foreground bounded. The single-file worker is never spawned.
+#define TREE_FILES 256
+#define TREE_BYTES (16ULL*1024*1024)
+static void duplicate(int,const char *,int,const char *,int,const char *,const char *,const char *);
+#ifndef __APPLE__
+static int copy_attrs(int,int);
+#endif
 static void inventory_dir(int parent,const char *name,struct stat expected,
-                          struct inventory *tree,unsigned depth,size_t length) {
+                          struct inventory *tree,unsigned depth,size_t length,int target) {
     check(depth<=32 && S_ISDIR(expected.st_mode) && expected.st_uid==geteuid());
 #ifdef __APPLE__
     check(!(expected.st_flags & SF_DATALESS));
@@ -126,17 +142,42 @@ static void inventory_dir(int parent,const char *name,struct stat expected,
         unsigned long long h=14695981039346656037ULL;
         for (int i=0;i<len;i++) h=(h^(unsigned char)key[i])*1099511628211ULL;
         tree->checksum+=h;
-        if (S_ISDIR(st.st_mode)) inventory_dir(fd,item,st,tree,depth+1,child_len);
-        else {
+        if (target>=0) check(tree->count<=TREE_FILES && !(st.st_mode&07000));
+        if (S_ISDIR(st.st_mode)) {
+            int child=-1;
+            if (target>=0) {
+                check(!mkdirat(target,item,0700));
+                child=openat(target,item,DIRFLAGS);
+                check(child>=0);
+            }
+            inventory_dir(fd,item,st,tree,depth+1,child_len,child);
+            if (child>=0) check(!close(child));
+        } else {
             check(st.st_size>=0 && tree->bytes<=~0ULL-(unsigned long long)st.st_size);
             tree->bytes+=st.st_size;
+            if (target>=0) {
+                char identity[96];
+                identity_of(st,identity);
+                check(tree->bytes<=TREE_BYTES);
+                duplicate(-1,NULL,fd,item,target,item,"duplicate",identity);
+            }
         }
+    }
+    if (target>=0) {
+        check(!(expected.st_mode&07000));
+#ifdef __APPLE__
+        check(!fcopyfile(fd,target,NULL,COPYFILE_METADATA));
+#else
+        struct timespec ts[2]={expected.st_atim,expected.st_mtim};
+        check(copy_attrs(fd,target) && !fchmod(target,expected.st_mode&0777) && !futimens(target,ts));
+#endif
+        check(!fsync(target));
     }
     check(!closedir(dir));
 }
 static void inventory(int parent,const char *name,struct stat expected,char summary[64]) {
     struct inventory tree={0};
-    inventory_dir(parent,name,expected,&tree,0,0);
+    inventory_dir(parent,name,expected,&tree,0,0,-1);
     snprintf(summary,64,"%u:%llu:%016llx",tree.count,tree.bytes,tree.checksum);
 }
 static int child(int parent,const char *name,int create) {
@@ -174,6 +215,49 @@ static int exclusive(int from,const char *src,int to,const char *dst) {
 #else
     return syscall(SYS_renameat2,from,src,to,dst,RENAME_NOREPLACE);
 #endif
+}
+// Move the staged directory into place only after a final source inventory.
+// Never recursively unlink a failed stage. An interruption can leave a private
+// .folder-* entry for inspection, never a partially published destination.
+static void copy_tree(int home,const char *src,const char *dst,char *identity) {
+    char leaf[256],name[256],stage[64],summary[64],original[64];
+    char *expected=strsep(&identity,"/");
+    int from=parent(home,src,leaf),to=parent(home,dst,name);
+    struct stat source,latest,target,staged;
+    check(!fstatat(from,leaf,&source,AT_SYMLINK_NOFOLLOW) && confirmed(source,expected) &&
+          S_ISDIR(source.st_mode) && !(source.st_mode&07000) &&
+          fstatat(to,name,&latest,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT);
+    // Resolve ancestry using descriptors to handle case-insensitive volumes.
+    int cursor=dup(to);
+    for (int i=0;;i++) {
+        struct stat above;
+        check(i<256 && cursor>=0 && !fstat(cursor,&target) && !same(source,target));
+        int up=openat(cursor,"..",DIRFLAGS);
+        check(up>=0 && !fstat(up,&above));
+        close(cursor);
+        if (same(above,target)) { close(up);break; }
+        cursor=up;
+    }
+    struct inventory tree={0};
+    inventory_dir(from,leaf,source,&tree,0,0,-1);
+    snprintf(original,sizeof original,"%u:%llu:%016llx",tree.count,tree.bytes,tree.checksum);
+    check(tree.count<=TREE_FILES && tree.bytes<=TREE_BYTES &&
+          (identity ? !strcmp(original,identity) : !tree.count));
+    int journal=state(home);
+    check(!fstat(journal,&target) && target.st_dev==source.st_dev &&
+          !fstat(to,&target) && target.st_dev==source.st_dev && target.st_uid==geteuid());
+    snprintf(stage,sizeof stage,".folder-%ld",(long)getpid());
+    check(!mkdirat(journal,stage,0700));
+    int fd=openat(journal,stage,DIRFLAGS);
+    check(fd>=0 && !fstat(fd,&staged) && staged.st_uid==geteuid());
+    struct inventory copied={0};
+    inventory_dir(from,leaf,source,&copied,0,0,fd);
+    check(copied.count==tree.count && copied.bytes==tree.bytes && copied.checksum==tree.checksum);
+    inventory(from,leaf,source,summary);
+    check(!strcmp(summary,original) && !fstatat(from,leaf,&latest,AT_SYMLINK_NOFOLLOW) &&
+          confirmed(latest,expected) && !fstatat(journal,stage,&target,AT_SYMLINK_NOFOLLOW) &&
+          same(staged,target) && !exclusive(journal,stage,to,name));
+    check(!fsync(to) && !fsync(journal));
 }
 // Limit expanding compressed data, use descriptors only, and ignore any
 // embedded pathname. The parent publishes the result only on success.
@@ -358,8 +442,118 @@ static void duplicate(int home,const char *path,int from,const char *src,int to,
     check(!fstat(out,&staging) && !fstatat(to,tmp,&existing,AT_SYMLINK_NOFOLLOW) &&
           same(staging,existing) && local_file(existing));
     if (!ok || exclusive(to,tmp,to,dst)) { unlinkat(to,tmp,0); exit(1); }
+    // Recursive copies invoke this helper many times in the same process.
+    check(!close(in) && !close(out));
 }
 #ifdef __APPLE__
+#ifdef __OBJC__
+// File references bind the handoff to the reviewed object. Never substitute
+// an unlink or private move if Foundation or Trash access is unavailable.
+static int mac_trash_dir(int home,dev_t volume) {
+    const char *base=getenv("HOME");
+#ifndef WORKSPACE_TRASH_FIXTURE
+    struct passwd *account=getpwuid(geteuid());
+    check(account && account->pw_dir && base && !strcmp(account->pw_dir,base));
+#endif
+    char canonical[PATH_MAX];
+    check(base && *base=='/' && realpath(base,canonical) && !strcmp(base,canonical));
+    int trash=child(home,".Trash",0);
+    struct stat st;
+    struct statfs fs;
+    check(!fstat(trash,&st) && st.st_uid==geteuid() && st.st_dev==volume &&
+          !fstatfs(trash,&fs) && (fs.f_flags&MNT_LOCAL));
+    return trash;
+}
+static void trash_stamp(char out[192],struct stat st) {
+    // ctime changes on rename. Bind undo to the same lifetime and revision.
+    snprintf(out,192," mactrash %u %lld %ld %lld %ld %lld\n",st.st_gen,
+             (long long)st.st_birthtimespec.tv_sec,st.st_birthtimespec.tv_nsec,
+             (long long)st.st_mtimespec.tv_sec,st.st_mtimespec.tv_nsec,
+             (long long)st.st_size);
+}
+static void mac_restore(int home,int journal,const char *record,const char *original,
+                        unsigned long long dev,unsigned long long ino,const char *stamp) {
+    check(!strncmp(original,"Projects/",9) || !strncmp(original,"Downloads/",10));
+    char dst[256],revision[192];
+    int to=parent(home,original,dst);
+    int from=mac_trash_dir(home,(dev_t)dev);
+    DIR *dir=fdopendir(from); check(dir);
+    // Foundation may append a suffix to resolve a collision. On explicit
+    // undo only, check the recorded inode. No other item is opened or logged.
+    struct dirent *entry;
+    while ((entry=readdir(dir))) {
+        if ((unsigned long long)entry->d_ino!=ino) continue;
+        struct stat st,latest;
+        check(!fstatat(from,entry->d_name,&st,AT_SYMLINK_NOFOLLOW) && local_file(st) &&
+              st.st_uid==geteuid() && (unsigned long long)st.st_dev==dev &&
+              (unsigned long long)st.st_ino==ino);
+        trash_stamp(revision,st);
+        check(!strcmp(stamp,revision) && !fstatat(from,entry->d_name,&latest,AT_SYMLINK_NOFOLLOW) &&
+              same(st,latest) && local_file(latest));
+        trash_stamp(revision,latest);
+        check(!strcmp(stamp,revision) && !exclusive(from,entry->d_name,to,dst));
+        check(!fstatat(to,dst,&latest,AT_SYMLINK_NOFOLLOW) && same(st,latest) &&
+              !fsync(to) && !fsync(from) && !unlinkat(journal,record,0) && !fsync(journal));
+        return;
+    }
+    exit(1);
+}
+static void mac_trash(int home,const char *relative,const char *identity) {
+    check(!strncmp(relative,"Projects/",9) || !strncmp(relative,"Downloads/",10));
+    char src[256],path[PATH_MAX],resolved[PATH_MAX],copy[501];
+    int from=parent(home,relative,src);
+    strcpy(copy,relative);
+    char *p=copy;
+    while (p) check(safe_component(strsep(&p,"/")));
+    int n=snprintf(path,sizeof path,"%s/%s",getenv("HOME"),relative);
+    struct stat initial,latest;
+    check(n>0 && (size_t)n<sizeof path && realpath(path,resolved) && !strcmp(path,resolved) &&
+          !fstatat(from,src,&initial,AT_SYMLINK_NOFOLLOW) && confirmed(initial,identity) &&
+          local_file(initial) && initial.st_uid==geteuid() && !(initial.st_mode&07000));
+    int held=openat(from,src,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    check(held>=0 && !fstat(held,&latest) && confirmed(latest,identity));
+    int trash=mac_trash_dir(home,initial.st_dev);
+    NSURL *url=[NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+    NSURL *ref=url.fileReferenceURL;
+    NSNumber *cloud=nil,*alias=nil;
+    check(ref && [ref getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL] &&
+          !cloud.boolValue && [ref getResourceValue:&alias forKey:NSURLIsAliasFileKey error:NULL] &&
+          !alias.boolValue);
+    const char *resolvedRef=ref.filePathURL.fileSystemRepresentation;
+    check(resolvedRef && !lstat(resolvedRef,&latest) && confirmed(latest,identity));
+    int journal=state(home);
+    char record[40],stamp[192];
+    unsigned char random[16];
+    arc4random_buf(random,sizeof random);
+    for (int i=0;i<16;i++) snprintf(record+2*i,3,"%02x",random[i]);
+    strcpy(record+32,".log");
+    trash_stamp(stamp,initial);
+    int fd=openat(journal,record,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    check(fd>=0 && dprintf(fd,"%s\n\n%llu %llu%s",relative,(unsigned long long)initial.st_dev,
+          (unsigned long long)initial.st_ino,stamp)>0 && !fsync(fd) && !fsync(journal));
+    if (fstatat(from,src,&latest,AT_SYMLINK_NOFOLLOW) || !confirmed(latest,identity) ||
+        lstat(path,&latest) || !confirmed(latest,identity) || !local_file(latest)) {
+        unlinkat(journal,record,0);exit(1);
+    }
+#ifdef WORKSPACE_TRASH_FIXTURE
+    // Test binaries contain no call to the real Trash API.
+    const char *leaf="fixture-renamed.txt";
+    int ok=!exclusive(from,src,trash,leaf);
+#else
+    NSURL *result=nil;
+    int ok=[[NSFileManager defaultManager] trashItemAtURL:ref resultingItemURL:&result error:NULL];
+    const char *leaf=result.lastPathComponent.fileSystemRepresentation;
+#endif
+    if (!ok) {
+        if (!fstatat(from,src,&latest,AT_SYMLINK_NOFOLLOW) && same(initial,latest)) unlinkat(journal,record,0);
+        exit(1);
+    }
+    check(leaf && !strchr(leaf,'/') && !fstatat(trash,leaf,&latest,AT_SYMLINK_NOFOLLOW) &&
+          same(initial,latest) && local_file(latest));
+    char revision[192]; trash_stamp(revision,latest);
+    check(!strcmp(stamp,revision) && !fsync(from) && !fsync(trash));
+}
+#endif
 // Explicit local previews. Never ask Finder to reveal an item, and do not
 // launch the file itself as an executable or expand a URL or input string.
 static void viewer(int home,const char *relative,const char *op,const char *identity) {
@@ -407,9 +601,14 @@ static void desktop_trash(int home,const char *relative,const char *identity) {
     check(!fstatat(from,src,&before,AT_SYMLINK_NOFOLLOW) && confirmed(before,identity) &&
           before.st_uid==geteuid() && local_file(before));
     int share=child(child(home,".local",0),"share",0);
-    check(!fstat(share,&after) && after.st_dev==before.st_dev && after.st_uid==geteuid());
-    int dir=trash_child(share,"Trash",before.st_dev);
-    int files=trash_child(dir,"files",before.st_dev),info=trash_child(dir,"info",before.st_dev);
+    // OverlayFS can report an upper device for files and the merged device
+    // for directories. Compare directory devices, retain the file identity
+    // checks on both sides and let RENAME_NOREPLACE reject cross-mount moves.
+    struct stat parent_stat;
+    check(!fstat(from,&parent_stat) && !fstat(share,&after) &&
+          after.st_dev==parent_stat.st_dev && after.st_uid==geteuid());
+    int dir=trash_child(share,"Trash",parent_stat.st_dev);
+    int files=trash_child(dir,"files",parent_stat.st_dev),info=trash_child(dir,"info",parent_stat.st_dev);
     time_t now=time(NULL); struct tm tm;
     check(now!=(time_t)-1 && localtime_r(&now,&tm) &&
           strftime(stamp,sizeof stamp,"%Y-%m-%dT%H:%M:%S",&tm));
@@ -448,6 +647,12 @@ int main(int argc,char **argv) {
     char src[256],dst[256];
     const char *op=argv[1],*a=argv[2],*b=argv[3];
 #ifdef __APPLE__
+#ifdef __OBJC__
+    if (!strcmp(op,"desktoptrash")) {
+        @autoreleasepool { mac_trash(home,a,argv[4]); }
+        return 0;
+    }
+#endif
     if (!strcmp(op,"quicklook") || !strcmp(op,"preview") || !strcmp(op,"textedit")) {
         viewer(home,a,op,argv[4]);return 0;
     }
@@ -467,6 +672,7 @@ int main(int argc,char **argv) {
         int from=parent(home,a,src),to=parent(home,b,dst);
         duplicate(home,b,from,src,to,dst,op,argv[4]);return 0;
     }
+    if (!strcmp(op,"copytree")) { copy_tree(home,a,b,argv[4]); return 0; }
     if (!strcmp(op,"inventory")) {
         int from=parent(home,a,src);
         char summary[64]; struct stat current;
@@ -482,7 +688,7 @@ int main(int argc,char **argv) {
     int tree=!strcmp(op,"movetree") || !strcmp(op,"trashtree");
     int folder=!strcmp(op,"movedir") || !strcmp(op,"trashdir") || tree;
     int trash=!strcmp(op,"trash") || !strcmp(op,"trashdir") || !strcmp(op,"trashtree");
-    check(restore || folder || trash || !strcmp(op,"move"));
+    check(restore || folder || trash || !strcmp(op,"move") || !strcmp(op,"batchmove"));
     if (restore) check(strlen(a)==32 && strspn(a,"0123456789abcdef")==32);
     char id[33],record[50];
     if (restore) strcpy(id,a);
@@ -501,6 +707,13 @@ int main(int argc,char **argv) {
         char *p=log,*original=strsep(&p,"\n"),*current=strsep(&p,"\n");
         unsigned long long dev,ino;int end=0;
         check(p && sscanf(p,"%llu %llu%n",&dev,&ino,&end)==2);
+#if defined(__APPLE__) && defined(__OBJC__)
+        if (!strncmp(p+end," mactrash ",10)) {
+            check(!*current);
+            mac_restore(home,journal,record,original,dev,ino,p+end);
+            return 0;
+        }
+#endif
         folder=!strcmp(p+end," dir\n");
         tree=!strncmp(p+end," tree ",6);
         check(folder || tree || !strcmp(p+end,"\n"));
@@ -545,5 +758,6 @@ int main(int argc,char **argv) {
        exclusive(from,src,to,dst)) { unlinkat(journal,record,0);return 1; }
     check(fstatat(to,dst,&after,AT_SYMLINK_NOFOLLOW)==0 && same(before,after));
     check(!fsync(to) && !fsync(from));
+    if (!strcmp(op,"batchmove")) puts(id);
     return 0;
 }

@@ -5,7 +5,7 @@ namespace workstation
 fn indexed_query(q: str) -> bool {
     q.starts_with("text:") || q.starts_with("shots:") || q.starts_with("index:") || q.starts_with("kind:") ||
         q.starts_with("after:") || q.starts_with("before:") || q.starts_with("fuzzy:") ||
-        q.starts_with("path:") || q.starts_with("symbol:") || q.starts_with("saved:")
+        q.starts_with("tag:") || q.starts_with("path:") || q.starts_with("symbol:") || q.starts_with("saved:")
 }
 
 fn search_allowed(rel: str) -> bool {
@@ -24,12 +24,26 @@ fn search_allowed(rel: str) -> bool {
     true
 }
 
+// Do not return a previously indexed name from a directory that no longer
+// allows listing. Check parent components too, including execute-only folders.
+fn search_path(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = browse_path(root,rel)?
+    let parts = rel.split("/")
+    let dir = browse_root(root,parts[0])?
+    for i in 1..parts.len() {
+        let st = std.sys.Fs.lstat(dir)?
+        if !(st.kind is .Dir) || (st.mode & 292) == 0 || (st.mode & 73) == 0 { fail problem("Search access revoked") }
+        dir.push("/${parts[i]}")
+    }
+    path
+}
+
 // A new folder or another volume mounted at the old path is not an approval.
 fn search_scope_id(root: str, rel: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if !search_allowed(rel) { return "" }
-    let path = (try browse_path(root,rel)).ok() ?? ""
+    let path = (try search_path(root,rel)).ok() ?? ""
     if !path.is_empty() && (try std.sys.Fs.lstat(path)) is .Ok(st) {
-        if st.kind is .Dir { return "${st.dev}:${st.inode}" }
+        if st.kind is .Dir && (st.mode & 292) != 0 && (st.mode & 73) != 0 { return "${st.dev}:${st.inode}" }
     }
     ""
 }
@@ -64,8 +78,49 @@ fn search_store(write: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys
     file
 }
 
+// Local labels reference just one approved snapshot. Never set OS metadata
+// or carry a label to deleted, replaced or edited content without approval.
+fn search_tag_schema() -> str {
+    "CREATE TABLE IF NOT EXISTS search_tags(scope TEXT,rel TEXT,sig TEXT,tag TEXT,PRIMARY KEY(scope,rel,tag)) WITHOUT ROWID; "
+}
+
+fn search_tag(root: str,file: str,op: str,location: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let parts = location.split("\t")
+    if parts.len() != 2 || !search_allowed(parts[0]) { fail problem("Use a relative, indexed file and a tag") }
+    let tag = std.text.lower(parts[1])
+    if !slug(tag) || tag.len() > 40 || search_sensitive(tag) { fail problem("Use a short tag with letters, digits or dashes") }
+    let key = search_literal(parts[0])
+    let value = search_literal(tag)
+    if op == "untag" {
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE rel=$key AND tag=$value; COMMIT;",true)?
+        return "Tag removed"
+    }
+    let hit = sql(file,"SELECT hex(scope),sig,approved.identity FROM catalog JOIN approved ON scope=approved.path JOIN scopes ON scope=scopes.rel WHERE catalog.rel=$key AND substr(catalog.rel,1,length(scope)+1)=scope||'/';",false)?
+    let data = hit.split("|")
+    if data.len() != 3 || data[2].is_empty() { fail problem("Choose an indexed file") }
+    let scope = unwire(data[0])?
+    if search_scope_id(root,scope) != data[2] { fail problem("Search location changed") }
+    let path = search_path(root,parts[0])?
+    if platform() == "darwin" {
+        let flags = process("/usr/bin/stat",["-f","%f",path.clone()])?.trim()
+        if flags.is_empty() || (as_num(flags) & 1073741824) != 0 { fail problem("Unavailable file") }
+    }
+    let _ = search_read_scoped(root,path,data[1],false,"")?
+    let _ = sql(file,"BEGIN IMMEDIATE; ${search_tag_schema()}INSERT OR IGNORE INTO search_tags VALUES(${search_literal(scope)},$key,${search_literal(data[1])},$value); COMMIT;",true)?
+    "Run tag:$tag in Files"
+}
+
 fn search_signature(st: std.sys.Stat) -> str {
     "${st.dev}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}:${st.mode}"
+}
+
+// New language opt-in is separate from existing text and document grants.
+// Never broaden what an enrolled folder can disclose on a refresh.
+fn search_source_extension(ext: str) -> bool {
+    for suffix in ["c","cc","cpp","h","hpp","go","java","js","jsx","py","swift","ts","tsx"] {
+        if ext == suffix { return true }
+    }
+    false
 }
 
 fn search_document_kind(name: str) -> str {
@@ -76,7 +131,7 @@ fn search_document_kind(name: str) -> str {
 
 fn search_extract(root: str, kind: str, data: [u8]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     if data.len() < 8 { return "" }
-    if kind == "pdf" {
+    if kind == "pdf" || kind == "scan" {
         if data[0..5] != b"%PDF-" { return "" }
     } else if data[0..8] != b"\x89PNG\r\n\x1a\n" && data[0..3] != b"\xff\xd8\xff" { return "" }
     let cmd = command("$root/bin/workspace-search-extract",[kind.clone()])
@@ -84,7 +139,7 @@ fn search_extract(root: str, kind: str, data: [u8]) -> str needs { std.sys.Proce
     let child = std.sys.spawn_stdin(cmd)?
     if (try child.write_all(data)) is .Err(e) { child.abort(); fail e }
     let result = child.close()?
-    if !(result.status is .Code { code } && code == 0) || result.stdout.len() > 65536 { return "" }
+    if !(result.status is .Code { code } && code == 0) || result.stdout.len() > 65536 { fail problem("Document extraction failed") }
     result.stdout
 }
 
@@ -103,7 +158,12 @@ fn search_read_scoped(root: str,path: str, sig: str, content: bool,kind: str) ->
     if std.sys.Fs.read_at(fd,0,st.len,mut b)? != st.len || search_signature(std.sys.Fs.stat_fd(fd)?) != sig {
         fail problem("File changed")
     }
-    let body = if kind.is_empty() { (try b.to_str()).ok() ?? "" } else { (try search_extract(root,kind,b)).ok() ?? "" }
+    let body = if kind.is_empty() { (try b.to_str()).ok() ?? "" } else if kind == "scan" {
+        // Only OCR a successfully opened PDF without a text layer. A refused
+        // extraction (including restricted copying) never falls back to OCR.
+        let layer = (try search_extract(root,"pdf",b)).ok() ?? return ""
+        if std.text.replace(layer,"\x0c","").trim().is_empty() { (try search_extract(root,"scan",b)).ok() ?? "" } else { layer }
+    } else { (try search_extract(root,kind,b)).ok() ?? "" }
     if body.contains("\0") || search_sensitive(body) { return "" }
     body
 }
@@ -174,7 +234,15 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
     let where_sql = "instr(name,$value)>0"
     // Exact filename, exact stem and prefix ahead of incidental substrings.
     let order = "CASE WHEN name=$value THEN 0 WHEN name=$value||'.'||ext THEN 1 WHEN instr(name,$value)=1 THEN 2 ELSE 3 END,length(name),name,catalog.rel"
-    if mode == "fuzzy" {
+    if mode == "tag" {
+        if !slug(term) || term.len() > 40 { fail problem("Use a short tag") }
+        if sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='search_tags';",false)? == "0" {
+            row(mut out,"files","No local tags","Use workspace search tag FILE LABEL","","","go")
+            return out
+        }
+        where_sql = "EXISTS (SELECT 1 FROM search_tags t WHERE t.scope=catalog.scope AND t.rel=catalog.rel AND t.sig=catalog.sig AND t.tag=$value)"
+        order = "modified DESC,catalog.rel"
+    } else if mode == "fuzzy" {
         where_sql = "name LIKE ${search_literal(search_fuzzy(term)?)} ESCAPE '!'"
         order = "CASE WHEN name=$value THEN 0 WHEN instr(name,$value)=1 THEN 1 WHEN instr(name,$value)>0 THEN 2 ELSE 3 END,length(name),name,catalog.rel"
     } else if mode == "path" {
@@ -183,8 +251,8 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         // Restrict code search to approved text and favor declarations. The
         // FTS match limits the candidate set before exact identifier matching.
         let phrase = "\"${std.text.replace(term,"\"","\"\"")}\""
-        where_sql = "ext IN ('blood','rs') AND body MATCH ${search_literal(phrase)} AND instr(lower(body),$value)>0"
-        order = "CASE WHEN instr(lower(body),'fn '||$value||'(')>0 OR instr(lower(body),'struct '||$value||' ')>0 OR instr(lower(body),'enum '||$value||' ')>0 THEN 0 ELSE 1 END,rank,catalog.rel"
+        where_sql = "ext IN ('blood','rs','c','cc','cpp','h','hpp','go','java','js','jsx','py','swift','ts','tsx') AND body MATCH ${search_literal(phrase)} AND instr(lower(body),$value)>0"
+        order = "CASE WHEN instr(lower(body),'fn '||$value||'(')>0 OR instr(lower(body),'struct '||$value||' ')>0 OR instr(lower(body),'enum '||$value||' ')>0 OR instr(lower(body),'def '||$value||'(')>0 OR instr(lower(body),'func '||$value||'(')>0 OR instr(lower(body),'function '||$value||'(')>0 OR instr(lower(body),'class '||$value)>0 OR instr(lower(body),'interface '||$value||' ')>0 THEN 0 ELSE 1 END,rank,catalog.rel"
     } else if mode == "text" {
         let phrase = "\"${std.text.replace(term,"\"","\"\"")}\""
         where_sql = "body MATCH ${search_literal(phrase)}"
@@ -220,7 +288,7 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         if (checked.get_cloned(scope) ?? "") != fields[3] { continue }
         let rel = unwire(fields[0])?
         if !search_allowed(rel) { continue }
-        let path = (try browse_path(root,rel)).ok() ?? ""
+        let path = (try search_path(root,rel)).ok() ?? ""
         if path.is_empty() { continue }
         paths.push(path.clone())
         stat_args.push(path.clone())
@@ -249,7 +317,7 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
     if identity.is_empty() || search_scope_id(root,scope) != identity {
         if add { fail problem("Select a visible directory") }
         // Keep the approval for a returning mount, discard inaccessible content.
-        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
         return 0
     }
     let previous = Map.new<str,str>()
@@ -257,7 +325,7 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
         let fields = hit.split("|")
         if fields.len() == 2 { previous.insert(unwire(fields[0])?,fields[1].clone()) }
     }
-    let query = "PRAGMA secure_delete=ON; BEGIN IMMEDIATE; CREATE TEMP TABLE seen(rel TEXT PRIMARY KEY);\n"
+    let query = "PRAGMA secure_delete=ON; BEGIN IMMEDIATE; CREATE TEMP TABLE seen(rel TEXT PRIMARY KEY,sig TEXT);\n"
     if add {
         query.push("INSERT INTO scopes VALUES($key,$mode); INSERT INTO approved VALUES($key,${search_literal(identity)});\n")
     }
@@ -273,6 +341,7 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
         let path = (try browse_path(root,folder)).ok() ?? ""
         if path.is_empty() || !directory(path) { continue }
         let folder_info = std.sys.Fs.lstat(path)?
+        if (folder_info.mode & 292) == 0 || (folder_info.mode & 73) == 0 { continue }
         if !identity.starts_with("${folder_info.dev}:") { continue }
         let entries = (try std.sys.Fs.list(path)).ok() ?? []
         for entry in entries {
@@ -291,23 +360,24 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
             count += 1
             if (previous.get_cloned(rel) ?? "") != sig {
                 let lower = std.text.lower(rel)
-                let capture = mode >= 1 && (lower.ends_with(".txt") || lower.ends_with(".md") || lower.ends_with(".blood") || lower.ends_with(".rs"))
+                let name = std.text.lower(entry.name)
+                let pieces = name.split(".")
+                let ext = if pieces.len() > 1 { pieces[pieces.len()-1].clone() } else { "" }
+                let capture = mode >= 1 && (ext == "txt" || ext == "md" || ext == "blood" || ext == "rs" || (mode == 3 && search_source_extension(ext)))
                 let body = ""
-                let kind = if mode == 2 { search_document_kind(lower) } else { "" }
+                let kind = if mode == 2 || mode == 4 { search_document_kind(lower) } else { "" }
+                if mode == 4 && kind == "pdf" { kind = "scan" }
                 if capture || !kind.is_empty() {
                     let read = try search_read_scoped(root,abs,sig,true,kind)
                     if read.is_err() { continue }
                     body = read.ok() ?? ""
                 }
-                let name = std.text.lower(entry.name)
-                let pieces = name.split(".")
-                let ext = if pieces.len() > 1 { pieces[pieces.len()-1].clone() } else { "" }
                 let shot = if search_shot(abs,lower) { 1u64 } else { 0u64 }
                 if previous.contains(rel) { query.push("DELETE FROM catalog WHERE rel=$encoded;\n") }
                 query.push("INSERT INTO catalog VALUES($key,$encoded,'$sig',${search_literal(name)},${search_literal(ext)},$shot,${st.modified.ns},${search_literal(body)});\n")
                 changed += 1
             } else { retained += 1 }
-            query.push("INSERT INTO seen VALUES($encoded);\n")
+            query.push("INSERT INTO seen VALUES($encoded,'$sig');\n")
         }
     }
     if search_scope_id(root,scope) != identity { fail problem("Search location changed. Refresh to reconcile") }
@@ -315,6 +385,9 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
     // populate a temporary table for every filename.
     if !add && changed == 0 && retained == previous.len() { return 0 }
     query.push("DELETE FROM catalog WHERE scope=$key AND rel NOT IN (SELECT rel FROM seen);")
+    if previous.len() > retained {
+        query.push("${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key AND NOT EXISTS (SELECT 1 FROM seen WHERE seen.rel=search_tags.rel AND seen.sig=search_tags.sig);")
+    }
     // FTS5 keeps deleted terms in segments unless rebuilt. Reclaim those terms
     // in the same secure-delete transaction as replaced and removed documents.
     if mode >= 1 && previous.len() > retained {
@@ -326,8 +399,9 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
 }
 
 fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
-    let add = action == "add" || action == "add-text" || action == "add-docs"
-    if action == "add-docs" {
+    let add = action == "add" || action == "add-code" || action == "add-scans" || action == "add-text" || action == "add-docs"
+    if action == "add-docs" || action == "add-scans" {
+        if action == "add-scans" && platform() != "darwin" && (!available("pdftotext") || !available("pdftoppm") || !available("tesseract")) { fail problem("Scanned PDF search needs Poppler and Tesseract") }
         if platform() == "darwin" && !regular("$root/.build/search-extract") { fail problem("Run bin/build-search-extract first") }
         if platform() != "darwin" && !available("pdftotext") && !available("tesseract") { fail problem("PDF and OCR tools unavailable") }
     }
@@ -339,7 +413,7 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
             if identity.is_empty() || !search_guarded(file)? || sql(file,"SELECT identity FROM approved WHERE path=${search_literal(location)};",false)? != identity { fail problem("Add this location first") }
             return browse_path(root,location)?
         }
-        return sql(file,"SELECT (SELECT count(*) FROM scopes)||' locations, '||(SELECT count(*) FROM catalog)||' files, '||(SELECT count(*) FROM scopes WHERE content>=1)||' text locations'||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=2) THEN ' (including PDF/OCR)' ELSE '' END;",false)?
+        return sql(file,"SELECT (SELECT count(*) FROM scopes)||' locations, '||(SELECT count(*) FROM catalog)||' files, '||(SELECT count(*) FROM scopes WHERE content>=1)||' text locations'||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content IN (2,4)) THEN ' (including PDF/OCR)' ELSE '' END||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=3) THEN ' (including source code)' ELSE '' END||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=4) THEN ' (first-page scans)' ELSE '' END;",false)?
     }
     if !exists(file) && !add { fail problem(search_hint()) }
     if action == "saved" {
@@ -357,6 +431,7 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
         }
         return "Search catalog cleared"
     }
+    if action == "tag" || action == "untag" { return search_tag(root,file,action,location)? }
     if action == "save" || action == "forget" {
         let name = location.split("\t")[0].clone()
         if !slug(name) || name.len() > 40 { fail problem("Use a short lowercase search name") }
@@ -382,7 +457,7 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
     let scopes = sql(file,"SELECT hex(rel),content,coalesce(identity,'') FROM scopes LEFT JOIN approved ON path=rel;",false)?
     let key = search_literal(location)
     if action == "remove" {
-        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; DELETE FROM scopes WHERE rel=$key; DELETE FROM approved WHERE path=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT; VACUUM;",true)?
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_tag_schema()}DELETE FROM search_tags WHERE scope=$key; DELETE FROM scopes WHERE rel=$key; DELETE FROM approved WHERE path=$key; DELETE FROM catalog WHERE scope=$key; INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT; VACUUM;",true)?
         return "Location removed"
     }
     if action == "repair" {
@@ -404,14 +479,14 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
             // document extraction and large scans yield to battery/CPU pressure.
             // Revoked or detached scopes must still purge immediately.
             if action == "refresh-watch" && !fields[2].is_empty() && search_scope_id(root,path) == fields[2] {
-                let expensive = fields[1] == "2" || sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key LIMIT 1 OFFSET 255);",false)? == "1"
+                let expensive = fields[1] == "2" || fields[1] == "4" || sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key LIMIT 1 OFFSET 255);",false)? == "1"
                 if expensive && !job_success("$root/bin/workspace-search",["budget"]) { return "Catalog deferred" }
             }
             updated += search_scan(root,file,path,as_num(fields[1]),false,fields[2])?
         }
     }
     if add {
-        let mode = if action == "add-docs" { 2u64 } else if action == "add-text" { 1u64 } else { 0u64 }
+        let mode = if action == "add-scans" { 4u64 } else if action == "add-code" { 3u64 } else if action == "add-docs" { 2u64 } else if action == "add-text" { 1u64 } else { 0u64 }
         updated = search_scan(root,file,location,mode,true,search_scope_id(root,location))?
     } else if !matched { fail problem("Unknown search operation or location") }
     "Catalog refreshed. $updated new or changed"
@@ -455,6 +530,8 @@ fn search_options(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process
     } else {
         row(mut out,"names-$token","Index filenames locally",rel,"Metadata","Include visible subfolders. No document content.","control")
         row(mut out,"plaintext-$token","Store filenames and small text locally",rel,"Full text","Includes supported source files and notes in subfolders. Choose trusted folders only.","control")
+        row(mut out,"codebase-$token","Store text and source code locally",rel,"Full text","Includes additional programming languages. Avoid folders with credentials.","control")
+        row(mut out,"scans-$token","Store document text and first-page scan OCR locally",rel,"Full text","Includes text, PDFs and images. OCR the first page of image-only PDFs. Choose trusted folders only.","control")
         row(mut out,"documents-$token","Store text, PDF and image OCR locally",rel,"Full text","Includes notes, supported source files, PDFs and images in subfolders. Choose trusted folders only.","control")
     }
     row(mut out,"browse-0-$token","Back to folder",rel,"","","go")
@@ -466,6 +543,7 @@ fn search_control(root: str,op: str,value: str) -> str needs { std.sys.Env, std.
     let rel = unwire(value)?
     if !search_allowed(rel) || !directory(browse_path(root,rel)?) { fail problem("Select a folder") }
     let action = if op == "names" { "add" } else if op == "plaintext" { "add-text" }
+        else if op == "codebase" { "add-code" } else if op == "scans" { "add-scans" }
         else if op == "documents" { "add-docs" } else if op == "reindex" { "refresh" }
         else if op == "unindex" { "remove" } else { fail problem("Invalid index action") }
     let _ = process("$root/bin/workspace-search-job",[action,rel.clone()])?

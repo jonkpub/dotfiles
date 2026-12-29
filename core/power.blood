@@ -6,6 +6,7 @@ struct PowerSession {
     scope: str
     reason: str
     mode: str = "hold"
+    birth: str = ""
     started: u64
     deadline: u64
     active: bool = true
@@ -36,14 +37,17 @@ fn power_window(start: u64, end: u64, now: u64) -> bool {
 fn power_request(text: str) -> str {
     let input = text.trim()
     if input.len() > 120 { return "" }
-    for prefix in ["compare","drive"] {
+    if input == "compare display week" { return "display-comparezweek" }
+    if input == "compare week" { return "awake-comparezweek" }
+    for prefix in ["compare","drive","once"] {
         if input.starts_with("$prefix ") {
             let inner = input[prefix.len()+1..input.len()].trim()
-            if inner.starts_with("compare ") || inner.starts_with("drive ") { return "" }
+            if inner.starts_with("compare ") || inner.starts_with("drive ") || inner.starts_with("once ") { return "" }
             let parsed = power_request(inner)
             if parsed.is_empty() || parsed.len() + prefix.len() + 1 > 256 { return "" }
             let parts = parsed.split("-")
             if parts.len() != 2 { return "" }
+            if prefix == "once" && !power_once(parts[1]) { return "" }
             return "${parts[0]}-${prefix}z${parts[1]}"
         }
     }
@@ -207,6 +211,7 @@ fn power_label(arg: str) -> str {
     if arg.starts_with("below") { return "Battery below ${arg[5..arg.len()]}%" }
     if arg.starts_with("battery") { return "Battery at least ${arg[7..arg.len()]}%" }
     if arg.starts_with("daily") { return "Daily ${arg[5..7]}:${arg[7..9]}–${arg[9..11]}:${arg[11..13]}" }
+    if arg == "week" { return "Seven-day comparison" }
     if arg == "forever" { return "Until stopped" }
     if arg == "downloads" { return "While downloading" }
     if arg == "ac" { return "While on AC power" }
@@ -279,25 +284,42 @@ fn power_state(root: str, action: str) -> str needs { std.sys.Process, std.sys.E
     let args = action.split("-")
     let op = args[0].clone()
     let value = if args.len() == 2 { args[1].clone() } else { "" }
+    let leased: u64 = 0
     let add = op == "awake" || op == "display"
     if add {
         if args.len() != 2 { fail problem("Invalid power request") }
         let mode = power_mode(value)
         value = power_value(value)
         if mode != "hold" && std.sys.Env.var("WORKSPACE_POWER_PROTOCOL") != .Some("2") { fail problem("Restart old power sessions first") }
-        if mode != "hold" && platform() != "darwin" { fail problem("macOS power adapter required") }
+        if mode == "once" && !power_once(value) { fail problem("Use once app NAME or once downloads") }
+        if (mode == "compare" || mode == "drive") && platform() != "darwin" { fail problem("macOS power adapter required") }
         if mode == "drive" && !regular(power_sensor(root)) { fail problem("Disk assertion adapter required") }
-        if !power_valid(value) || sessions.len() >= 16 { fail problem("Invalid power request") }
+        if mode == "owner" {
+            if std.sys.Env.var("WORKSPACE_LEASE_PROTOCOL") != .Some("1") || feature_off("power") || !power_digits(value) || value.len()>9 || as_num(value)<2 {
+                fail problem("Invalid command owner")
+            }
+        }
+        let weekly = mode == "compare" && value == "week"
+        if mode == "compare" {
+            for active in sessions {
+                if active.mode == "compare" && (weekly || active.reason == "week") && (active.deadline == 0 || active.deadline > now) {
+                    fail problem("End the other comparison first")
+                }
+            }
+        }
+        if (mode != "owner" && !weekly && !power_valid(value)) || sessions.len() >= 16 { fail problem("Invalid power request") }
         if op == "display" && !power_display_supported() { fail problem("Display inhibition unavailable") }
         if value.contains("mirror") && platform() != "darwin" { fail problem("Mirror sensor unavailable") }
         let until: u64 = 0
-        if value.starts_with("until") {
+        if weekly { until = now + 604800 }
+        else if value.starts_with("until") {
             until = as_num(process("$root/bin/workspace-host",["until",value[5..9].clone()])?.trim())
             if until <= now || until > now + 93600 { fail problem("Invalid local time") }
-        } else if as_num(value) > 0 { until = now + 60*as_num(value) }
+        } else if mode != "owner" && as_num(value) > 0 { until = now + 60*as_num(value) }
         // Distinct operations may share a clock tick, including after a clock correction.
         let id = millis_now()
         for existing in sessions { if existing.id >= id { id = existing.id + 1 } }
+        if mode == "owner" { leased = id }
         sessions.push(PowerSession { id: id, mode: mode.clone(), scope: op.clone(), reason: value.clone(), started: now, deadline: until })
     }
     let found = add || action == "stop" || action == "tick"
@@ -314,8 +336,17 @@ fn power_state(root: str, action: str) -> str needs { std.sys.Process, std.sys.E
         let trigger = power_trigger(item.reason)
         if value == "${item.id}" {
             if op == "end" { found = true; continue }
-            if op == "extend" && item.deadline != 0 { item.deadline += 900; found = true }
-            if op == "pause" && trigger { item.paused = !item.paused; found = true }
+            if op == "extend" && item.reason != "week" && item.deadline != 0 { item.deadline += 900; found = true }
+            if op == "pause" && trigger && item.mode != "once" { item.paused = !item.paused; found = true }
+        }
+        if item.mode == "owner" {
+            let stamp = health_run("$root/bin/workspace-host",["birth",item.reason.clone()]).trim()
+            if stamp.is_empty() || (item.id != leased && stamp != item.birth) {
+                if item.id == leased { fail problem("Command owner unavailable") }
+                continue
+            }
+            item.birth = stamp.clone()
+            if wake > 10 { wake = 10 }
         }
         if trigger {
             item.active = !item.paused
@@ -334,7 +365,7 @@ fn power_state(root: str, action: str) -> str needs { std.sys.Process, std.sys.E
                         if wake > 3600 { wake = 3600 }
                         if !inside { item.active = false; break }
                     } else {
-                        if wake > 15 { wake = 15 }
+                        if item.mode != "once" && wake > 15 { wake = 15 }
                         if rule.starts_with("cpu") {
                             if cpu.is_empty() { cpu = health_run(power_sensor(root),["cpu"]) }
                             let ticks = health_words(cpu)
@@ -352,6 +383,12 @@ fn power_state(root: str, action: str) -> str needs { std.sys.Process, std.sys.E
                 }
             }
         }
+        if item.mode == "once" && item.active && wake > 15 { wake = 15 }
+        if item.mode == "once" && !item.active {
+            // Reject an absent target on creation. Never arm a future trigger.
+            if add && item.id == sessions[sessions.len()-1].id { fail problem("No matching activity") }
+            continue
+        }
         if item.deadline > 0 && item.deadline - now < wake { wake = item.deadline - now }
         if item.mode == "compare" {
             if trial == "none" { trial = "off" }
@@ -367,11 +404,18 @@ fn power_state(root: str, action: str) -> str needs { std.sys.Process, std.sys.E
     let data = std.json.encode(live)
     if !regular(file) || read_file(file)? != data { save_file(file,data)? }
     if disk { scope.push("disk") }
+    if leased != 0 { return "$scope $wake ${live.len()} $trial $leased" }
     if std.sys.Env.var("WORKSPACE_POWER_PROTOCOL") == .Some("2") { return "$scope $wake ${live.len()} $trial" }
     "$scope $wake ${live.len()}"
 }
 
+fn power_once(reason: str) -> bool {
+    reason == "downloads" || reason.starts_with("app")
+}
+
 fn power_mode(value: str) -> str {
+    if value.starts_with("ownerz") { return "owner" }
+    if value.starts_with("oncez") { return "once" }
     if value.starts_with("comparez") { return "compare" }
     if value.starts_with("drivez") { return "drive" }
     "hold"
@@ -396,6 +440,20 @@ fn power_panel(root: str,op: str) -> str needs { std.sys.Process, std.sys.Env, s
     let bridge = "$root/bin/workspace-host"
     if op.starts_with("power-") {
         let query = unwire(op[6..op.len()])?
+        if query.trim() == "owners" {
+            out = "Sleep inhibitors\tCurrent system snapshot"
+            row(mut out,"power","Back to Power","Read-only · no process arguments or reasons","","","go")
+            let entries = health_run(bridge,["power-owners"]).lines()
+            let count: u64 = 0
+            for line in entries {
+                let pair = line.split("\t")
+                if pair.len() != 2 || pair[0].is_empty() || count >= 64 { continue }
+                row(mut out,"owner-$count",pair[0],pair[1],"OS","Inspect this application before changing its own sleep settings.","")
+                count += 1
+            }
+            if count == 0 { row(mut out,"empty","No visible inhibitors","System data may be unavailable","","","") }
+            return out
+        }
         if query.trim() == "history" {
             let lines = health_run(bridge,["power-history"]).lines()
             let now = millis_now()/1000
@@ -420,7 +478,7 @@ fn power_panel(root: str,op: str) -> str needs { std.sys.Process, std.sys.Env, s
             let parts = request.split("-")
             let mode = power_mode(parts[1])
             let target = if parts[0] == "display" { "Display and system" } else { "System" }
-            let note = if mode == "compare" { "Sample Amphetamine without acquiring assertions." } else if mode == "drive" { "All disks. May increase battery use." } else { "Triggers stay armed until stopped." }
+            let note = if mode == "compare" { "Sample Amphetamine without acquiring assertions." } else if mode == "drive" { "All disks. May increase battery use." } else if mode == "once" { "Ends on the first check without a match. Requires current activity." } else { "Triggers stay armed until stopped." }
             if mode == "compare" { target = "Compare only · $target" }
             if mode == "drive" { target = "All disks and $target" }
             row(mut out,request,power_reason(power_value(parts[1])),target,mode,note,"control")
@@ -433,17 +491,18 @@ fn power_panel(root: str,op: str) -> str needs { std.sys.Process, std.sys.Env, s
         let target = if item.scope == "display" { "Display and system" } else { "System" }
         let state = if item.paused { "Paused" } else if !item.active { "Waiting" } else { "Active" }
         let now = millis_now()/1000
-        let desc = if item.deadline > now { "${(item.deadline-now+59)/60} min left" } else { power_reason(item.reason) }
+        let desc = if item.mode == "owner" { "Command · PID ${item.reason}" } else if item.deadline > now { "${(item.deadline-now+59)/60} min left" } else { power_reason(item.reason) }
         if item.mode == "compare" {
             target.push(" · Compare only")
             if item.active { state = "Would hold" }
         }
+        if item.mode == "once" { target.push(" · One session") }
         if item.mode == "drive" { target.push(" · Disks") }
         row(mut out,"end-${item.id}","End · $desc",target,state,"Session ${item.id}. Started ${if now >= item.started { (now-item.started)/60 } else { 0 }} min ago. Release only this request.","control")
-        if item.deadline > 0 {
+        if item.deadline > 0 && item.reason != "week" {
             row(mut out,"extend-${item.id}","Extend by 15 minutes",desc,target,"Extend this deadline.","control")
         }
-        if power_trigger(item.reason) {
+        if power_trigger(item.reason) && item.mode != "once" {
             row(mut out,"pause-${item.id}",if item.paused { "Resume trigger" } else { "Pause trigger" },desc,target,"","control")
         }
     }
@@ -458,8 +517,10 @@ fn power_panel(root: str,op: str) -> str needs { std.sys.Process, std.sys.Env, s
         }
     }
     if mac {
-        row(mut out,"compare","Compare without blocking sleep","Type compare ac or compare display 15","Trial","Matches the combined trial decision against Amphetamine. No additional assertions.","")
+        row(mut out,"compare","Compare without blocking sleep","Type compare ac or compare display week","Trial","Matches the combined trial decision against Amphetamine. No additional assertions.","")
     }
+    row(mut out,"power-6f776e657273","Who is blocking sleep?","Current OS assertions and inhibitors","","","go")
+    row(mut out,"once","End with current activity","Type once app NAME or once downloads","One session","Checks every 15 seconds. Does not rearm.","")
     row(mut out,"power-686973746f7279","Power history","Recent changes and comparison results","","Only aggregate transitions are stored.","go")
     if !mac && !display {
         row(mut out,"noscreen","Display inhibition unavailable","System sleep requests remain separate","","Requires workspace-display and a compatible freedesktop ScreenSaver session provider.","")
@@ -538,4 +599,23 @@ test "power comparison and drive modes keep the same validated predicates" {
     assert power_request("compare drive 10").is_empty()
     assert !power_valid(power_value("drivezcomparezforever"))
     assert power_request("compare display 0").is_empty()
+}
+
+
+test "one-shot sessions require current applications or download activity" {
+    assert power_request("once display app Code") == "display-oncezapp436f6465"
+    assert power_request("once downloads") == "awake-oncezdownloads"
+    assert power_request("once forever").is_empty()
+    assert power_request("once downloads + ac").is_empty()
+    assert power_request("compare once downloads").is_empty()
+    assert power_request("once once downloads").is_empty()
+}
+
+
+test "a week is reserved for comparison and cannot become an assertion" {
+    assert power_request("compare display week") == "display-comparezweek"
+    assert power_request("compare week") == "awake-comparezweek"
+    assert !power_valid("week")
+    assert power_request("display week").is_empty()
+    assert power_request("drive week").is_empty()
 }

@@ -61,3 +61,38 @@ if (( image )); then [[ $results == *fixture.png* ]]; fi
 [[ $(catalog refresh) == *'0 new or changed'* ]]
 [[ $(catalog) == *'PDF/OCR'* ]]
 print "Document search fixtures passed (PDF $pdf, OCR $image)"
+
+if (( pdf && image )); then
+  # Convert the synthetic page to an opaque JPEG, then place just that image
+  # on a new PDF. There is no text layer or source document in this PDF.
+  if [[ $OSTYPE == darwin* ]]; then
+    /usr/bin/sips -s format jpeg -z 250 640 fixture.png --out .scan.jpg >/dev/null
+  else
+    pdftoppm -singlefile -r 72 -jpeg fixture.pdf .scan
+  fi
+  bytes=$(wc -c < .scan.jpg)
+  body="q 640 0 0 250 0 0 cm /Scan Do Q"
+  objects[3]='<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 250] /Contents 4 0 R /Resources << /XObject << /Scan 5 0 R >> >> >>'
+  objects[4]="<< /Length ${#body} >>"$'\nstream\n'"$body"$'\nendstream'
+  objects[5]="<< /Type /XObject /Subtype /Image /Width 640 /Height 250 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $bytes >>"$'\nstream'
+  print -r -- '%PDF-1.4' > scanned.pdf
+  xref=$'xref\n0 6\n0000000000 65535 f \n'
+  for i in {1..5}; do
+    xref+="$(printf '%010d 00000 n ' "$(wc -c < scanned.pdf)")"$'\n'
+    print -r -- "$i 0 obj"$'\n'"${objects[i]}" >> scanned.pdf
+    if (( i == 5 )); then
+      cat .scan.jpg >> scanned.pdf
+      print -r -- $'\nendstream' >> scanned.pdf
+    fi
+    print -r -- endobj >> scanned.pdf
+  done
+  end=$(wc -c < scanned.pdf)
+  print -r -- "$xref"'trailer << /Size 6 /Root 1 0 R >>'$'\nstartxref\n'"$end"$'\n%%EOF' >> scanned.pdf
+  catalog refresh
+  [[ $(lookup text:document) != *scanned.pdf* ]]
+  catalog remove Projects/demo
+  catalog add-scans Projects/demo
+  [[ $(lookup text:document) == *scanned.pdf* ]]
+  [[ $(catalog status) == *'first-page scans'* ]]
+  print 'Opt-in first-page scanned PDF extraction passed'
+fi

@@ -69,7 +69,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
         .Refresh { .. } => { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
         .Action { id, item_id } => {
             if s.saving { return }
-            s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetrash-") || item_id.starts_with("filerename-") || naming(s.page))
+            s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetrash-") || item_id.starts_with("filedesktoptrash-") || item_id.starts_with("filebatch-") || item_id.starts_with("filerename-") || naming(s.page))
             if id == "go" {
                 if s.history.len() >= 32 { s.history = [] }
                 s.history.push(s.page.clone())
@@ -147,7 +147,7 @@ pub fn draw(s: State) -> plugin.View {
     let prompt = if naming(s.page) { "Enter a new name…" }
         else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }
         else if shots_page(s.page) { "Search screenshots in indexed folders…" }
-        else if files { "Find files · index: fuzzy: path: symbol: saved: text: shots:…" }
+        else if files { "Find files · index: fuzzy: path: symbol: tag: saved: text: shots:…" }
         else { "Search dotfiles…" }
     plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { .Host }, loading: loading, error: s.error.clone(),
         sections: [plugin.section("$detail · $title",items)], detail: !overview, can_go_back: !overview,

@@ -122,6 +122,12 @@ fn perform_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Pro
         if fields.len() != 3 || (fields[2] != "on" && fields[2] != "off") { fail problem("Invalid feature change") }
         return feature_command(fields[1],fields[2])?
     }
+    if action.starts_with("hideopencode-") {
+        let pid = action[13..action.len()]
+        if platform() != "darwin" || !power_digits(pid) || pid.len()>9 || as_num(pid)<2 { fail problem("Invalid app identity") }
+        if !job_success(power_sensor(root),["hide-opencode",pid.clone()]) { fail problem("OpenCode Dev unavailable, active or changed") }
+        return "OpenCode Dev hidden. Use Command-Tab to return."
+    }
     if action == "refreshmap" {
         let _ = process("$root/bin/refresh-system-map",["--apply"])?
         return "System map refreshed"
@@ -131,7 +137,7 @@ fn perform_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Pro
     if pair.len() != 2 { fail problem("Invalid control") }
     let op = pair[0].clone()
     let value = pair[1].clone()
-    if op == "names" || op == "plaintext" || op == "documents" || op == "reindex" || op == "unindex" {
+    if op == "names" || op == "plaintext" || op == "codebase" || op == "scans" || op == "documents" || op == "reindex" || op == "unindex" {
         return search_control(root,op,value)?
     }
     if op == "desk" || op == "focus" { return switch_window(op,value)? }

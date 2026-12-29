@@ -18,7 +18,7 @@ for feature in files power search; do
   "$ws" control "$PWD" feature-$feature-on >/dev/null
   [[ $(bin/workspace feature "$feature" status) == "$feature on" ]]
 done
-for bad in feature-unknown-off feature-files-pause feature-files-off-extra; do
+for bad in hideopencode-0 hideopencode-9999999999 hideopencode-1-2 feature-unknown-off feature-files-pause feature-files-off-extra; do
   if "$ws" control "$PWD" "$bad" >/dev/null 2>&1; then exit 1; fi
 done
 for bad in 0 121 bad; do

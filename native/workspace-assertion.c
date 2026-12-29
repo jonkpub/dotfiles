@@ -120,7 +120,28 @@ static int acquire(CFStringRef type, IOPMAssertionID *id) {
         CFSTR("Dotfiles Blood keep awake"), id) == kIOReturnSuccess;
 }
 
+// Only the recognized inactive Dev window can be hidden. Never launch it,
+// issue a quit, or send keys through Accessibility.
+static int opencode_window(const char *target) {
+    @autoreleasepool {
+        NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"ai.opencode.desktop.dev"];
+        if (apps.count != 1) return 1;
+        NSRunningApplication *app = apps.firstObject;
+        if (app.terminated || app.active || app.hidden || app.processIdentifier <= 1 ||
+            ![app.bundleURL.lastPathComponent isEqualToString:@"OpenCode Dev.app"]) return 1;
+        NSString *identity = [NSString stringWithFormat:@"%d", app.processIdentifier];
+        if (!target) { puts(identity.UTF8String); return 0; }
+        if (strcmp(target,identity.UTF8String) || app.active || app.hidden) return 1;
+        [app hide];
+        for (int i=0;i<20 && !app.hidden;i++)
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        return !app.hidden;
+    }
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "opencode-window")) return opencode_window(NULL);
+    if (argc == 3 && !strcmp(argv[1], "hide-opencode")) return opencode_window(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "idle")) return idle_seconds();
     if (argc == 3 && !strcmp(argv[1], "focus")) return frontmost(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "interface")) return interface_active(argv[2]);

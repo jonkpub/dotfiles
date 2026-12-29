@@ -7,7 +7,9 @@ cd "${0:A:h:h}"
 mkdir -p .build
 stage=$(mktemp -d .build/adapters.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
-"${CC:-cc}" -O2 -Wall -Wextra native/workspace-file-io.c -o "$stage/workspace-file-io"
+file_flags=()
+if [[ $OSTYPE == darwin* ]]; then file_flags=(-x objective-c -framework Foundation); fi
+"${CC:-cc}" -O2 -Wall -Wextra "${file_flags[@]}" native/workspace-file-io.c -o "$stage/workspace-file-io"
 if [[ $OSTYPE == darwin* ]]; then
   "${CC:-cc}" -O2 -Wall -Wextra -x objective-c native/workspace-assertion.c -o "$stage/workspace-assertion" \
     -framework IOKit -framework CoreFoundation -framework CoreGraphics -framework CoreAudio -framework AppKit

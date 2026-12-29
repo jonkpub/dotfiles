@@ -71,6 +71,11 @@ power_start 'compare display forever'
 [[ $(stats) == 'off 2 2 1 0 '* ]]
 [[ ! -e "$HOME/active" ]]
 power_stop
+power_start 'compare week'
+[[ $(stats) == 'off 1 1 0 0 '* && $(panel) == *'10080 min left'* ]]
+if power_start 'compare forever' 2>/dev/null; then exit 1; fi
+[[ ! -e "$HOME/active" && $(panel) != *'Extend by 15 minutes'* ]]
+power_stop
 print broken > "$HOME/observed"
 power_start 'compare forever'
 [[ $(stats) == 'off 1 0 0 1 '* ]]

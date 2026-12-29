@@ -111,18 +111,38 @@ refreshed. The service does no continuous process sampling.
   private to the service, only for Projects and Downloads. Linux also offers a separate
   desktop Trash action for eligible same-device files. Restore those through
   the desktop file manager. On macOS, eligible local files offer viewer actions.
+  macOS system Trash requires a local regular file and access to the user's
+  Trash. Locations can restore an unchanged item to its original name if the
+  destination is still free. If access is unavailable, choose workspace Trash
+  explicitly. There is no fallback deletion.
+  Select up to 16 files in Projects or Downloads, open the selection in
+  Locations and enter a prefix. Check all destination names before confirming.
+  Each renamed file gets an undo entry. A failure triggers an attempt to
+  roll back completed renames. Check Locations if a conflicting edit blocks undo.
   Review populated local folders before moving, renaming or using private
   Trash. The review checks up to 4,096 entries and 32 levels. Hidden files,
   symlinks, packages and changed descendants can block the operation.
+  Duplicate or paste reviewed local folders on the same volume up to 256
+  entries and 16 MiB. Failed staged copies can require manual inspection.
   Moves require a shared volume. Plain copies over 32 MiB run in the background.
   Refresh Files for progress, cancellation or interrupted-copy cleanup.
   Gzip inputs remain limited to 16 MiB. Existing destinations are preserved.
 - **Search** uses bfd or fd for ordinary filename queries in Projects and
   dotfiles. To add an index, browse a trusted folder in Files and choose
-  **Search settings for this folder**. Choose filenames, text or documents.
-  The last option also extracts up to six PDF text pages and uses local
+  **Search settings for this folder**. Choose the narrowest suitable mode.
+  Start with filenames. Each content mode needs a separate decision for that
+  location. To change modes, remove the location and add it again.
+  Basic text includes supported small source files and notes. Document mode
+  also extracts up to six PDF text pages and uses local
   English OCR on PNG and JPEG files up to 4 MiB. On Linux, install Poppler
   utilities and Tesseract with English data for those optional features.
+  Source mode (`workspace search add-code Projects/demo`) adds C/C++, Go,
+  Java, JS/JSX, Python, Swift and TS/TSX. Scan mode (`add-scans`) adds
+  first-page OCR to document mode for image-only PDFs up to 4 MiB. Linux
+  needs pdftotext, pdftoppm and Tesseract. Existing approvals stay unchanged.
+  Add a local catalog label with `workspace search tag Projects/demo/file.md work`
+  and query `tag:work` in Files. Use `untag` to remove it. These labels expire
+  when the indexed file changes and are separate from Finder tags.
   Search in Files with `index:notes`, `text:release notes`, `kind:pdf` or
   `shots:example`. **Dotfiles Screenshots** searches indexed folders by
   filename or screenshot metadata. Try `fuzzy:rpt`, `path:demo/src` or
@@ -172,9 +192,25 @@ refreshed. The service does no continuous process sampling.
   `vpn Work` where supported. Prefix with `display ` for display and system.
   Linux needs systemd-inhibit for idle and sleep. Display mode also requires
   gio-unix-2.0 at build time and a running ScreenSaver D-Bus provider.
+  Run `workspace awake -- make test` or `workspace awake --display -- make test`
+  to hold a request while a local command runs. The command is passed as
+  arguments without shell evaluation. Exit status 125 indicates a refused
+  grant before launch or a command that itself returned 125. The owner checks
+  the wrapper PID and start time every ten seconds for orphan cleanup.
+  Use `workspace power owners --text` to inspect visible OS inhibitors.
+  Enter `once app Code` or `once downloads` for an already active condition.
+  These sessions end on the first check without a match and do not rearm.
+  The 15-second sampling interval can miss a rapid app restart or a short gap.
   On macOS, `workspace power --start 'compare display 15'` compares a trial
   decision with Amphetamine without adding an assertion. Match existing
-  rules first. Inspect `workspace power history --text` for the last 64
+  rules first. For an indefinite manual display session use
+  `workspace power --start 'compare display week'`. Use `compare week` for
+  system-only. A week runs for seven elapsed days and cannot be extended or
+  combined with another comparison. The owner samples the observed assertion
+  about once a minute. A match covers only system and display sleep. Check
+  lock, screen saver and lid separately. A reboot or lost owner interrupts the
+  comparison. Restart a full trial if coverage is incomplete.
+  Inspect `workspace power history --text` for the last 64
   aggregate transitions. The optional `drive 15` requests disk idle prevention
   across all drives and can increase power use.
   `workspace power --start 'ac + app Code'` arms an example trigger.
@@ -189,6 +225,9 @@ refreshed. The service does no continuous process sampling.
   at one-second intervals without installing a collector. CPU intervals vary
   by OS and RSS can count shared pages twice. Use `workspace health --rollback`
   to preview the available switches. The plugin asks before pausing a feature.
+  On macOS, Health can hide an inactive OpenCode Dev window after confirmation.
+  The action rechecks the app identity, PID and foreground state. Use Command-Tab
+  to return. It leaves the app and sessions running.
   Toolchain results are cached in memory for up to 30 seconds. Refresh forces
   a new inventory. Install and sync invalidate the cache.
 - **Dictation** delegates microphone access and transcription to Hex.

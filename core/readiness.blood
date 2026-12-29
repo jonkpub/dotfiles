@@ -104,6 +104,12 @@ fn readiness_page(root: str, preview: bool, live: bool) -> str needs { std.sys.F
         }
     }
     if i == 0 { row(mut out,"no-stats","Resource readings unavailable","No matching processes or ps unavailable","","","") }
+    if platform() == "darwin" && groups.contains("OpenCode browser") {
+        let pid = health_run(power_sensor(root),["opencode-window"]).trim()
+        if power_digits(pid) && pid.len() <= 9 {
+            row(mut out,"hideopencode-$pid","Hide inactive OpenCode Dev","Keep sessions running","Confirm","Reduce rendering while away. Restore with Command-Tab or the Dock.","control")
+        }
+    }
     health_links(mut out,"health")
     out
 }

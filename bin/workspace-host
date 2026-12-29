@@ -6,6 +6,29 @@ umask 077
 zmodload zsh/datetime
 state=$HOME/.local/share/workstation/service
 case $1 in
+  birth)
+    [[ $2 == <2-> && ${#2} -le 9 ]] || exit 1
+    LC_ALL=C /bin/ps -p "$2" -o uid=,lstart=,stat= | awk -v u="$UID" '
+      NF==7 && $1==u && $7 !~ /^Z/ {print $2,$3,$4,$5,$6}'
+    exit ;;
+  power-owners)
+    # Omit assertion reasons, command arguments and user identifiers.
+    if [[ $OSTYPE == darwin* ]]; then
+      /usr/bin/pmset -g assertions | awk '
+        $1=="pid" && match($0,/pid [0-9]+\([^()]+\):/) {
+          name=substr($0,RSTART,RLENGTH); sub(/^pid [0-9]+\(/,"",name); sub(/\):$/,"",name)
+          line=substr($0,RSTART+RLENGTH)
+          if (!match(line,/[[:space:]](PreventUserIdleDisplaySleep|PreventUserIdleSystemSleep|PreventSystemSleep|NoIdleSleepAssertion|NoDisplaySleepAssertion|PreventDiskIdle)([[:space:]]|$)/)) next
+          type=substr(line,RSTART,RLENGTH); gsub(/[[:space:]]/,"",type)
+          gsub(/[[:cntrl:]]/,"",name)
+          if (!seen[name,type]++) print substr(name,1,100) "\t" type
+        }'
+    elif (( $+commands[systemd-inhibit] && $+commands[jq] )); then
+      systemd-inhibit --list --json=short | jq -r '
+        .[] | select(.mode=="block" and (.what|split(":")|any(.=="sleep" or .=="idle"))) |
+        [(.comm // "Unknown" | tostring | .[:100]), .what] | @tsv'
+    else exit 1; fi
+    exit ;;
   copy)
     if [[ $OSTYPE == darwin* ]]; then print -rn -- "$2" | /usr/bin/pbcopy
     elif [[ -n ${WAYLAND_DISPLAY:-} ]] && (( $+commands[wl-copy] )); then print -rn -- "$2" | wl-copy
@@ -120,7 +143,7 @@ case $1 in
       exit 1
     fi
     exit ;;
-  rpc|owner|stop|list|remaining|power-stats|power-history) ;;
+  rpc-id|rpc|owner|stop|list|remaining|power-stats|power-history) ;;
   *) exit 2 ;;
 esac
 zmodload zsh/system
@@ -172,6 +195,9 @@ if [[ $1 != owner ]]; then
   zsystem flock -t 4 -f lock "$dir/lock"
   if [[ $1 == stop ]]; then action=stop
   else action=$3; fi
+  if [[ $1 == rpc-id ]]; then
+    [[ $action == (awake|display)-ownerz<2-> ]] || exit 1
+  elif [[ $action == *-ownerz* ]]; then exit 1; fi
   [[ $action =~ '^[a-z0-9-]+$' && ${#action} -le 256 ]] || exit 1
   if ! owner_alive; then
     if [[ $action == stop ]]; then exit 0; fi
@@ -193,7 +219,11 @@ if [[ $1 != owner ]]; then
   print -u8 'x'
   for _ in {1..100}; do
     if [[ -s $dir/reply ]]; then
-      [[ $(<"$dir/reply") == ok ]] || exit 1
+      response=$(<"$dir/reply")
+      if [[ $1 == rpc-id ]]; then
+        [[ $response == ok-<1-> ]] || exit 1
+        print -r -- "${response#ok-}"
+      else [[ $response == ok ]] || exit 1; fi
       exit 0
     fi
     sleep 0.05
@@ -205,7 +235,7 @@ fi
 # stale requests instead of reviving manual assertions after a crash.
 zsystem flock -t 0 -f guard "$dir/owner"
 ws=$2
-export WORKSPACE_POWER_PROTOCOL=2
+export WORKSPACE_POWER_PROTOCOL=2 WORKSPACE_LEASE_PROTOCOL=1
 root=${0:A:h:h}
 rm -f "$dir/sessions" "$dir/signal" "$dir/remaining"
 mkfifo "$dir/signal"
@@ -330,7 +360,7 @@ while true; do
     action=tick
     result=$("$ws" power-state "$root" tick)
   fi
-  read -r desired delay count trial <<<"$result"
+  read -r desired delay count trial lease_id <<<"$result"
   trial=${trial:-none}
   [[ $trial == (none|off|awake|display) ]] || exit 1
   [[ $desired == (off|awake|display|awakedisk|displaydisk) && $delay == <-> && $count == <-> ]] || exit 1
@@ -398,6 +428,9 @@ while true; do
   if [[ $scope == off ]]; then print 0 > "$dir/remaining"
   else print "$delay" > "$dir/remaining"; fi
   if (( ! count )); then rm -f "$dir/ready"; fi
-  if [[ $action != tick ]]; then print ok > "$dir/reply"; fi
+  if [[ $action != tick ]]; then
+    if [[ -n $lease_id ]]; then print -r -- "ok-$lease_id" > "$dir/reply"
+    else print ok > "$dir/reply"; fi
+  fi
   if (( ! count )); then exit 0; fi
 done

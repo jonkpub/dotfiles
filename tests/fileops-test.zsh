@@ -276,3 +276,155 @@ elif [[ $OSTYPE == linux* ]]; then
   grep -q '^DeletionDate=' "$trash/info/With spaces #1.txt.1.trashinfo"
   print 'Desktop Trash, URI escaping and no overwrite passed'
 fi
+
+# A folder copy stages the complete reviewed tree before publication.
+# Copy controls are unavailable for over-budget or unsafe trees.
+get_id() { panel "$1" | awk -F'\t' -v op="$2-" 'index($1,op)==1 {print $1}'; }
+cp_src=Projects/collection
+cp_id=$(token "$cp_src")
+mkdir -p "$HOME/$cp_src/inner/sub folder"
+print one > "$HOME/$cp_src/inner/note.txt"
+print two > "$HOME/$cp_src/inner/sub folder/Café.txt"
+chmod 0750 "$HOME/$cp_src/inner"
+if [[ $OSTYPE == darwin* ]]; then
+  /usr/bin/xattr -w user.workspace tree "$HOME/$cp_src/inner"
+  chmod +a 'everyone deny execute' "$HOME/$cp_src/inner/note.txt"
+fi
+stale=$(get_id "browse-tree-$cp_id" fileduplicate)
+[[ -n $stale ]]
+print updated > "$HOME/$cp_src/inner/note.txt"
+reject "$stale"
+reject "fileduplicate-$cp_id"
+[[ ! -e "$HOME/Projects/Copy of collection" ]]
+dup=$(get_id "browse-tree-$cp_id" fileduplicate)
+control "$dup"
+reject "$dup"
+dup_path="$HOME/Projects/Copy of collection"
+cmp "$HOME/$cp_src/inner/sub folder/Café.txt" "$dup_path/inner/sub folder/Café.txt"
+cmp "$HOME/$cp_src/inner/note.txt" "$dup_path/inner/note.txt"
+[[ $(ls -ld "$dup_path/inner" | cut -c 1-10) == 'drwxr-x---' ]]
+if [[ $OSTYPE == darwin* ]]; then
+  [[ $(/usr/bin/xattr -p user.workspace "$dup_path/inner") == tree ]]
+  ls -le "$dup_path/inner/note.txt" | grep -F 'everyone deny execute' >/dev/null
+fi
+control "$(get_id "browse-tree-$cp_id" filestage)"
+paste=$(get_id "browse-0-$(token Downloads)" filepaste)
+[[ -n $paste ]]
+reject "filepaste-$cp_id-$(token Projects/collection/inner)-${paste##*-}"
+control "$paste"
+cmp "$HOME/$cp_src/inner/note.txt" "$HOME/Downloads/collection/inner/note.txt"
+mv "$HOME/$large" "$HOME/$cp_src/large"
+[[ -z $(get_id "browse-tree-$cp_id" fileduplicate) ]]
+[[ -z $(get_id "browse-tree-$cp_id" filestage) ]]
+# Bound descriptor use independently of the number of siblings.
+mkdir "$HOME/Projects/wide"
+for i in {1..256}; do print "$i" > "$HOME/Projects/wide/$i"; done
+wide_page="browse-tree-$(token Projects/wide)"
+wide_cmd=$(get_id "$wide_page" fileduplicate)
+(ulimit -n 96; control "$wide_cmd")
+[[ $(<"$HOME/Projects/Copy of wide/256") == 256 ]]
+print final > "$HOME/Projects/wide/257"
+[[ -z $(get_id "$wide_page" fileduplicate) ]]
+print 'Reviewed local folder duplication, clipboard paste and budget checks passed'
+
+# Select files from multiple locations, preview every destination and refuse
+# a changed source, stale selection or conflict before moving either file.
+one=Projects/Alpha.txt
+two=Downloads/Bêta.txt
+print first >"$HOME/$one"
+print second >"$HOME/$two"
+mark() { control "$(get_id "browse-0-$(token "$1")" filemark)"; }
+mark "$one"
+mark "$two"
+batch="browse-n-$(token selection)"
+panel files | grep -F 'Review 2 selected files' >/dev/null
+batch_id() { get_id "$batch-$(token 'New ')" filebatch; }
+pending=$(batch_id)
+[[ $pending == filebatch-* ]]
+mark "$two"
+reject "$pending"
+mark "$two"
+print revised >"$HOME/$two"
+reject "$pending"
+[[ -e "$HOME/$one" && -e "$HOME/$two" && -z $(batch_id) ]]
+mark "$two"
+mark "$two"
+pending=$(batch_id)
+print kept >"$HOME/Downloads/New Bêta.txt"
+[[ -z $(batch_id) ]]
+reject "$pending"
+[[ -e "$HOME/$one" && $(<"$HOME/Downloads/New Bêta.txt") == kept ]]
+unlink "$HOME/Downloads/New Bêta.txt"
+control "$(batch_id)"
+[[ $(<"$HOME/Projects/New Alpha.txt") == first && $(<"$HOME/Downloads/New Bêta.txt") == revised ]]
+reject "$pending"
+control "$(undo_id)"
+control "$(undo_id)"
+[[ $(<"$HOME/$one") == first && $(<"$HOME/$two") == revised ]]
+mark "$one"
+control "$(get_id "$batch" fileclear)"
+[[ -z $(get_id "$batch" fileclear) ]]
+print 'Multi-selection, batch prefix preview, stale rejection and individual undo passed'
+
+# Inject a second-item failure after preflight. The previously moved item must
+# go back through normal identity-checked restore, never overwrite a caller.
+mark "$one"
+mark "$two"
+pending=$(batch_id)
+export REAL_FILE_HELPER=$root/.build/workspace-file-io
+root_backup=$root
+root=$tmp/injected
+mkdir -p "$root/.build"
+cat >"$root/.build/workspace-file-io" <<'SH'
+#!/bin/sh
+if [ "$1" = batchmove ] && [ "$2" = "Downloads/Bêta.txt" ]; then exit 1; fi
+exec "$REAL_FILE_HELPER" "$@"
+SH
+chmod 0700 "$root/.build/workspace-file-io"
+reject "$pending"
+root=$root_backup
+[[ $(<"$HOME/$one") == first && $(<"$HOME/$two") == revised ]]
+[[ ! -e "$HOME/Projects/New Alpha.txt" && ! -e "$HOME/Downloads/New Bêta.txt" ]]
+[[ -z $(undo_id) && -z $(batch_id) ]]
+control "$(get_id "$batch" fileclear)"
+print "Interrupted batch rollback passed"
+
+# Compile the macOS handoff with a fixture-only, exclusive rename transport.
+# It never calls the live Trash API. Identity binding, file references, receipts
+# and no-overwrite restore use the same functions as the production build.
+if [[ $OSTYPE == darwin* ]]; then
+  fixture=$tmp/macfixture
+  mkdir -p "$fixture/.build" "$HOME/.Trash"
+  "${CC:-cc}" -DWORKSPACE_TRASH_FIXTURE -x objective-c -framework Foundation \
+    -O2 -Wall -Wextra "${0:A:h:h}/native/workspace-file-io.c" -o "$fixture/.build/workspace-file-io"
+  root_backup=$root
+  root=$fixture
+  print 'retain' >"$HOME/.Trash/fixture-renamed.txt"
+  handoff_item=$(get_id "browse-0-$handoff_id" filedesktoptrash)
+  [[ -n $handoff_item ]]
+  reject "$handoff_item"
+  [[ -f "$handoff" && $(<"$HOME/.Trash/fixture-renamed.txt") == retain && -z $(undo_id) ]]
+  unlink "$HOME/.Trash/fixture-renamed.txt"
+  print changed > "$handoff"
+  reject "$handoff_item"
+  control "$(get_id "browse-0-$handoff_id" filedesktoptrash)"
+  [[ ! -e "$handoff" && $(<"$HOME/.Trash/fixture-renamed.txt") == changed ]]
+  panel files | grep -F 'Restore from macOS Trash' >/dev/null
+  restore=$(undo_id)
+  print unrelated > "$handoff"
+  reject "$restore"
+  [[ $(<"$handoff") == unrelated ]]
+  unlink "$handoff"
+  mv "$HOME/.Trash/fixture-renamed.txt" "$HOME/.Trash/moved-again"
+  print another > "$HOME/.Trash/fixture-renamed.txt"
+  control "$restore"
+  [[ $(<"$handoff") == changed && $(<"$HOME/.Trash/fixture-renamed.txt") == another ]]
+  reject "$restore"
+  unlink "$HOME/.Trash/fixture-renamed.txt"
+  control "$(get_id "browse-0-$handoff_id" filedesktoptrash)"
+  print modified > "$HOME/.Trash/fixture-renamed.txt"
+  reject "$(undo_id)"
+  [[ ! -e "$handoff" && $(<"$HOME/.Trash/fixture-renamed.txt") == modified ]]
+  root=$root_backup
+  print 'macOS Trash fixture, changed source and identity-bound undo passed'
+fi

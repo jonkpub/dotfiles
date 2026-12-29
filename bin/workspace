@@ -17,12 +17,14 @@ usage() {
 workspace setup [--apply] [--daily] [--host] [--no-sync] [--no-switchblade]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
 workspace health [--text | --rollback | --sample COUNT]
+workspace awake [--display] -- COMMAND [ARG...]
+workspace search tag|untag RELATIVE_FILE LABEL
 workspace search save NAME QUERY | saved | forget NAME
 workspace service [--check | --apply | --status | --remove]
 workspace power --start RULE | --stop | --end ID | --extend ID | --pause ID
 workspace feature files|search|power [on|off|status]
 workspace screenshots [NAME] [--text]
-workspace search [status|add|add-text|add-docs|remove|watch|refresh|repair|clear] [LOCATION]
+workspace search [status|add|add-text|add-code|add-docs|add-scans|remove|watch|refresh|repair|clear] [LOCATION]
 workspace files [NAME] | processes | power [DURATION] | workspaces | maintenance | startup | dictation [--text]
 workspace configs | edit NAME | switchblade [--apply | --refresh]
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
@@ -33,6 +35,7 @@ USAGE
 case "$command_name" in
   help|--help|-h) usage; exit 0 ;;
   feature) [[ $# -ge 1 && $# -le 2 ]] || exit 2; exec "$root/.build/workstation" feature "$1" "${2:-status}" ;;
+  awake) exec "$bin/workspace-awake" "$@" ;;
   search) exec "$bin/workspace-search" "$@" ;;
   health|files|screenshots|processes|workspaces|power|maintenance|startup|dictation)
     if [[ $command_name == health && $# -gt 0 ]]; then

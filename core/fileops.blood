@@ -37,7 +37,11 @@ fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env, std.sys
             row(mut out,id,job[0],job[2],if cancel { "Cancel copy" } else { "Last copy" },"Refresh Files to update progress",if cancel { "control" } else { "" })
         }
     }
+    selection_link(journal,mut out)?
     for e in std.sys.Fs.list(journal)? {
+        if e.name.starts_with(".folder-") && directory("$journal/${e.name}") {
+            row(mut out,"info","Unpublished folder copy",e.name,"Private staging","Check ~/.local/share/workstation/file-ops before removing any files.","")
+        }
         if e.name.starts_with("pin-") {
             let path = file_note("$journal/${e.name}")
             if (try browse_path(root,path)).is_ok() { row(mut out,"browse-0-${wire(path)}",path,"Favorite","","","go") }
@@ -45,7 +49,7 @@ fn file_history(root: str,mut out: str) needs { std.sys.Fs, std.sys.Env, std.sys
         if e.name.ends_with(".log") && e.name.len() == 36 {
             let data = file_note("$journal/${e.name}").split("\n")
             if data.len() < 3 || !visible_path(data[0]) { continue }
-            let mode = if data[1].is_empty() { "Restore from workspace Trash" } else { "Undo move from ${data[1]}" }
+            let mode = if data[2].contains(" mactrash ") { "Restore from macOS Trash" } else if data[1].is_empty() { "Restore from workspace Trash" } else { "Undo move from ${data[1]}" }
             row(mut out,"fileundo-${e.name[0..32]}",mode,data[0],"Recover","Existing files are never replaced","control")
         }
     }
@@ -100,6 +104,11 @@ fn file_review(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process, s
         let note = "${fields[0]} entries · ${fields[1]} bytes"
         let stamp = tree_version(st,summary)
         row(mut out,"browse-n-$token","Rename folder",rel,note,"Same volume only","go")
+        if as_num(fields[0])<=256 && as_num(fields[1])<=16777216 {
+            folder_copy_actions(mut out,token,stamp,rel,note)
+        } else {
+            row(mut out,"info","Folder too large to duplicate",note,"Limit","Up to 256 entries and 16 MiB per reviewed folder.","")
+        }
         row(mut out,"filecut-$token-v$stamp","Select folder for move",rel,note,"Choose Move here in the destination","control")
         row(mut out,"filetrash-$token-v$stamp","Move folder to workspace Trash",rel,note,"Restore from Locations","control")
     } else {
@@ -109,9 +118,14 @@ fn file_review(root: str,rel: str) -> str needs { std.sys.Fs, std.sys.Process, s
     out
 }
 
+fn folder_copy_actions(mut out: str,token: str,stamp: str,rel: str,note: str) {
+    row(mut out,"fileduplicate-$token-v$stamp","Duplicate folder",rel,note,"Local volume only. Existing folders are never replaced.","control")
+    row(mut out,"filestage-$token-v$stamp","Copy folder to workspace clipboard",rel,note,"Select Paste a copy at the destination.","control")
+}
+
 fn desktop_trash_available() -> bool needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-    !(std.os.target() is .MacOs) && (xdg.is_empty() || xdg=="${home_dir()}/.local/share")
+    std.os.target() is .MacOs || xdg.is_empty() || xdg=="${home_dir()}/.local/share"
 }
 fn viewer_kind(rel: str) -> str {
     if !search_allowed(rel) { return "" }
@@ -132,10 +146,11 @@ fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs 
         let folder = browse_path(root,rel)?
         row(mut out,"browse-m-$token","New folder",rel,"","","go")
         if !empty && local_folder(rel) {
-            row(mut out,"browse-tree-$token","Review folder for move or rename",rel,"Inspect","Check local items without opening file contents","go")
+            row(mut out,"browse-tree-$token","Review folder for copy, move or rename",rel,"Inspect","Check local items without opening file contents","go")
         }
         if empty && local_folder(rel) {
             let version = file_stamp(folder)?
+            folder_copy_actions(mut out,token,version,rel,"Empty")
             row(mut out,"browse-n-$token","Rename empty folder",rel,"","","go")
             row(mut out,"filecut-$token-v$version","Select empty folder for move",rel,"","Choose Move here from a folder","control")
             row(mut out,"filetrash-$token-v$version","Move empty folder to workspace Trash",rel,"Recoverable","Restore from Locations","control")
@@ -160,6 +175,12 @@ fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs 
     }
     row(mut out,"browse-n-$token","Rename",rel,"","","go")
     let stamp = file_stamp(browse_path(root,rel)?)?
+    if local_folder(rel) {
+        let set = file_selection(journal)?
+        let included = set.contains("\t$rel\n")
+        row(mut out,"filemark-$token-v$stamp",if included { "Remove from selection" } else { "Add to selection" },rel,"Batch rename","Review selected files in Locations","control")
+        selection_link(journal,mut out)?
+    }
     let viewer = viewer_kind(rel)
     if std.os.target() is .MacOs && !viewer.is_empty() && local_folder(rel) {
         row(mut out,"filequicklook-$token-v$stamp","Quick Look",rel,"macOS","Preview local file","control")
@@ -173,13 +194,20 @@ fn file_actions(root: str,mut out: str,rel: str,is_dir: bool,empty: bool) needs 
     row(mut out,"filecut-$token-v$stamp","Select for move",rel,"","Choose Move here from a folder","control")
     if rel.starts_with("Projects/") || rel.starts_with("Downloads/") {
         if desktop_trash_available() && local_folder(rel) {
-            row(mut out,"filedesktoptrash-$token-v$stamp","Move to desktop Trash",rel,"System Trash","Restore in the desktop file manager. Same device only.","control")
+            let mac = std.os.target() is .MacOs
+            let title = if mac { "Move to macOS Trash" } else { "Move to desktop Trash" }
+            let note = if mac { "Requires access to Trash. Restore unchanged files from Locations." } else { "Restore in the desktop file manager. Same device only." }
+            row(mut out,"filedesktoptrash-$token-v$stamp",title,rel,"System Trash",note,"control")
         }
         row(mut out,"filetrash-$token-v$stamp","Move to workspace Trash",rel,"Recoverable","Restore from Locations","control")
     }
 }
 fn file_name_page(root: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let rel = unwire(parts[2])?
+    if parts[1]=="n" && rel=="selection" {
+        let prefix = if parts.len()==4 { unwire(parts[3])? } else { "" }
+        return selection_action(root,prefix,"")?
+    }
     let path = browse_path(root,rel)?
     let title = if parts[1]=="m" { "Create folder" } else if directory(path) { if std.sys.Fs.list(path)?.is_empty() { "Rename empty folder" } else { "Rename folder" } } else { "Rename file" }
     let op = if parts[1]=="m" { "filemkdir" } else { "filerename" }
@@ -209,6 +237,16 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
     if args.len()!=count && args.len()!=count+1 { fail problem("Invalid action") }
     let helper = "$root/.build/workspace-file-io"
     let dir = file_state(true)?
+    if op=="filebatch" || op=="fileclear" {
+        if args.len()!=3 || args[2].len()!=21 { fail problem("Refresh selection") }
+        if op=="fileclear" {
+            let files = file_selection(dir)?
+            if args[1]!="all" || args[2]!=selection_stamp(files,"") { fail problem("Selection changed") }
+            save_file("$dir/selection","")?
+            return "Selection cleared"
+        }
+        return selection_action(root,unwire(args[1])?,args[2])?
+    }
     if op=="filecancel" || op=="filecleanup" {
         let job = file_note("$dir/copy-status").split("\n")
         if args.len()!=3 || args[1].len()!=32 || !std.enc.is_lower_hex(args[1]) ||
@@ -255,10 +293,14 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
     }
     let is_folder = seen.kind is .Dir
     if is_folder {
-        if !(op=="filecut" || op=="filemove" || op=="filerename" || op=="filetrash") || !local_folder(rel) {
-            fail problem("Only local folders can be moved")
+        if !(op=="filecut" || op=="filemove" || op=="filerename" || op=="filetrash" || op=="filepaste" || op=="filestage" || op=="fileduplicate") || !local_folder(rel) {
+            fail problem("Unsupported folder operation")
         }
     } else if !regular(source) { fail problem("Expected file") }
+    if op=="filemark" {
+        if args.len()!=3 || !local_folder(rel) || rel.len()>218 || seen.nlink!=1 { fail problem("Expected a local file") }
+        return file_select(dir,rel,stamp)?
+    }
     if op=="filecut" || op=="filestage" {
         let method = if op=="filecut" { "move" } else { "paste" }
         save_file("$dir/clipboard","$method\n$rel\n$stamp")?
@@ -269,6 +311,7 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
         if op=="filedesktoptrash" {
             if !desktop_trash_available() { fail problem("Desktop Trash unavailable") }
             let _ = process(helper,["desktoptrash",rel.clone(),"",identity.clone()])?
+            if std.os.target() is .MacOs { return "Moved to macOS Trash • restore from Locations" }
             return "Restore in the desktop file manager"
         }
         let app = viewer_kind(rel)
@@ -299,11 +342,122 @@ fn file_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Proces
     if is_folder && !local_folder(dst) { fail problem("Expected a local folder destination") }
     if name.contains("/") || !visible_path(dst) || folder.split("/")[0]=="dotfiles" { fail problem("Invalid destination") }
     let move_file = op=="filemove" || op=="filerename"
-    let method = if tree { "movetree" } else if is_folder { "movedir" } else if move_file { "move" } else if op=="filegzip" { "gzip" } else if op=="fileexpand" { "expand" } else { "duplicate" }
+    let method = if is_folder && !move_file { "copytree" } else if tree { "movetree" } else if is_folder { "movedir" } else if move_file { "move" } else if op=="filegzip" { "gzip" } else if op=="fileexpand" { "expand" } else { "duplicate" }
     let result = process(helper,[method.clone(),rel.clone(),dst.clone(),identity.clone()])?
     if result.trim()=="queued" { return "Copy started • see Files for progress and cancellation" }
     if move_file { return "Moved • undo available in Locations" }
     if op=="filegzip" { return "Compressed" }
     if op=="fileexpand" { return "Expanded" }
     "Copied"
+}
+
+// A small local selection holds only paths and stamps. Each commit replans
+// the complete set before moving anything, then uses ordinary undo receipts.
+fn file_selection(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.is_empty() || !exists("$dir/selection") { return "" }
+    let st = std.sys.Fs.lstat("$dir/selection")?
+    if !(st.kind is .File) || st.nlink!=1 || st.len>4096 { fail problem("Invalid selection") }
+    read_file("$dir/selection")?
+}
+fn selection_stamp(files: str,prefix: str) -> str {
+    let digest = sha("$prefix\n$files")
+    "v${digest[0..20]}"
+}
+fn selection_link(dir: str,mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = file_selection(dir)?
+    if !files.is_empty() {
+        let count = files.lines().len()
+        let token = wire("selection")
+        row(mut out,"browse-n-$token","Review $count selected files","Type a prefix to rename together","Selection","Up to 16 local files","go")
+    }
+}
+fn file_select(dir: str,rel: str,stamp: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = file_selection(dir)?
+    let next = ""
+    let remove = false
+    for line in files.lines() {
+        if line.ends_with("\t$rel") { remove=true }
+        else { next.push("$line\n") }
+    }
+    if !remove { next.push("$stamp\t$rel\n") }
+    if next.lines().len()>16 || next.len()>4096 { fail problem("Selection limited to 16 files") }
+    save_file("$dir/selection",next)?
+    if remove { return "Removed from selection" }
+    "Added to selection"
+}
+
+struct SelectedMove { src: str, dest: str, identity: str }
+
+fn selection_action(root: str,prefix: str,confirm: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let dir = file_state(false)?
+    let files = file_selection(dir)?
+    let pending: Vec<SelectedMove> = []
+    let lines = files.lines()
+    if lines.len()>16 || prefix.len()>80 || prefix.contains("/") || (!prefix.is_empty() && !visible_path(prefix)) {
+        fail problem("Invalid selection or prefix")
+    }
+    let stamp = selection_stamp(files,prefix)
+    let blocked = prefix.is_empty() || lines.is_empty()
+    let out = "Selected files\tType a prefix for all names"
+    let idx: u64 = 0
+    for line in lines {
+        let parts = line.split("\t")
+        if parts.len()!=2 || !local_folder(parts[1]) || !visible_path(parts[1]) { fail problem("Invalid selection") }
+        idx+=1
+        let src = parts[1].clone()
+        let names = src.split("/")
+        let leaf = names[names.len()-1].clone()
+        let folder = src[0..src.len()-leaf.len()-1].clone()
+        let dest = "$folder/$prefix$leaf"
+        let note = "Changed or missing"
+        if (try browse_path(root,src)) is .Ok(path) {
+            if (try std.sys.Fs.lstat(path)) is .Ok(st) {
+                if st.kind is .File && st.nlink==1 && file_version(st)==parts[0] {
+                    if prefix.is_empty() { note="Selected" }
+                    else if !visible_path(dest) || !local_folder(dest) || prefix.len()+leaf.len()>255 || dest.len()>218 { note="Invalid name" }
+                    else if exists("${home_dir()}/$dest") { note="Name in use" }
+                    else {
+                        note="Ready"
+                        let identity = "${st.dev}:${st.inode}:${st.changed.ns}"
+                        pending.push(SelectedMove { src:src.clone(),dest:dest.clone(),identity })
+                    }
+                }
+            }
+        }
+        if note!="Ready" { blocked=true }
+        row(mut out,"selected-$idx","$prefix$leaf",src,note,"Original location retained for undo","")
+    }
+    if confirm.is_empty() {
+        if !blocked {
+            let count = pending.len()
+            let token = wire(prefix)
+            row(mut out,"filebatch-$token-$stamp","Rename $count selected files","Prefix • $prefix","No overwrite","Each rename can be undone from Locations","control")
+        }
+        if !files.is_empty() {
+            let clear = selection_stamp(files,"")
+            row(mut out,"fileclear-all-$clear","Clear selection","Files stay in place","","","control")
+        }
+        row(mut out,"files","Back to Locations","","","","go")
+        return out
+    }
+    if blocked || confirm!=stamp { fail problem("Selection changed or blocked") }
+    let helper = "$root/.build/workspace-file-io"
+    let receipts: Vec<str> = []
+    for task in pending {
+        let result = (try process(helper,["batchmove",task.src.clone(),task.dest.clone(),task.identity.clone()])).ok() ?? ""
+        let id = result.trim()
+        if id.len()!=32 || !std.enc.is_lower_hex(id) {
+            let undone = true
+            let i = receipts.len()
+            while i>0 {
+                i-=1
+                if (try process(helper,["restore",receipts[i].clone(),""])).is_err() { undone=false }
+            }
+            if !undone { fail problem("Batch interrupted. Check individual undo entries in Locations") }
+            fail problem("Rename stopped. Review files and undo entries in Locations")
+        }
+        receipts.push(id.clone())
+    }
+    save_file("$dir/selection","")?
+    "Renamed • undo each from Locations"
 }

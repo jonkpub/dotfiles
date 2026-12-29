@@ -67,6 +67,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 | `workspace startup` | Review user jobs and manage the daily sync |
 | `workspace maintenance` | Check cache sizes, refresh the map and inspect sync health |
 | `workspace workspaces` | View the active desktop, switch workspaces or focus a window |
+| `workspace awake -- COMMAND` | Prevent sleep for one local command |
 | `workspace power` | Set timers, schedule sleep prevention and manage triggers |
 | `workspace health` | Inspect resource use, dependencies and feature rollback |
 | `workspace dictation` | Start, finish or cancel a Hex dictation |

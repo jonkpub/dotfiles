@@ -34,6 +34,7 @@ bin/workspace search remove Projects/demo >/dev/null
 token=50726f6a656374732f64656d6f
 settings() { .build/workstation monitor "$root" "browse-index-$token" no no; }
 [[ $(settings) == *"names-$token"* ]]
+[[ $(settings) == *"codebase-$token"* && $(settings) == *"scans-$token"* ]]
 .build/workstation control "$root" "names-$token"
 for i in {1..50}; do
   if [[ $(settings) == *"unindex-$token"* ]]; then break; fi
@@ -41,4 +42,5 @@ for i in {1..50}; do
 done
 [[ $(settings) == *"unindex-$token"* ]]
 [[ $(bin/workspace screenshots --text) == *'Screenshot example.png'* ]]
+[[ $(settings) != *"codebase-$token"* && $(settings) != *"scans-$token"* ]]
 print 'Independent desktop switches and screenshot search passed'

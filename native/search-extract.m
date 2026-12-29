@@ -1,5 +1,6 @@
 // One bounded, local conversion per process. No path, URL, file picker or network.
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <PDFKit/PDFKit.h>
 #import <Vision/Vision.h>
@@ -17,6 +18,8 @@ static NSString *pdfText(NSData *input) {
     return text;
 }
 
+static NSString *recognize(VNImageRequestHandler *handler);
+
 static NSString *imageText(NSData *input) {
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)input, NULL);
     if (!src) return nil;
@@ -25,9 +28,45 @@ static NSString *imageText(NSData *input) {
     NSUInteger h = [metadata[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
     CFRelease(src);
     if (!w || !h || w > 8192 || h > 8192 || w * h > 16000000) return nil;
+    return recognize([[VNImageRequestHandler alloc] initWithData:input options:@{}]);
+}
+
+// Rasterize only the first page into a bounded, white grayscale buffer.
+// Use the embedded page coordinate transform to respect crops and rotation.
+static NSString *scanText(NSData *input) {
+    CGDataProviderRef src = CGDataProviderCreateWithCFData((__bridge CFDataRef)input);
+    if (!src) return nil;
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithProvider(src);
+    CGDataProviderRelease(src);
+    if (!doc) return nil;
+    CGPDFPageRef page = CGPDFDocumentIsUnlocked(doc) && CGPDFDocumentAllowsCopying(doc)
+        ? CGPDFDocumentGetPage(doc, 1) : NULL;
+    if (!page) { CGPDFDocumentRelease(doc); return nil; }
+    CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+    if (CGRectIsEmpty(box) || !isfinite(box.size.width) || !isfinite(box.size.height)) {
+        CGPDFDocumentRelease(doc); return nil;
+    }
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, 1600, 1600, 8, 1600, gray, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if (!ctx) { CGPDFDocumentRelease(doc); return nil; }
+    CGRect canvas = CGRectMake(0, 0, 1600, 1600);
+    CGContextSetGrayFillColor(ctx, 1, 1);
+    CGContextFillRect(ctx, canvas);
+    CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, canvas, 0, true));
+    CGContextDrawPDFPage(ctx, page);
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGPDFDocumentRelease(doc);
+    if (!image) return nil;
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+    CGImageRelease(image);
+    return recognize(handler);
+}
+
+static NSString *recognize(VNImageRequestHandler *handler) {
     VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
     request.recognitionLevel = VNRequestTextRecognitionLevelFast; request.usesLanguageCorrection = NO; request.recognitionLanguages = @[@"en-US"];
-    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:input options:@{}];
     if (![handler performRequests:@[request] error:NULL]) return nil;
     NSMutableString *text = [NSMutableString string];
     for (VNRecognizedTextObservation *item in request.results) {
@@ -52,6 +91,7 @@ int main(int argc, char **argv) {
             if (input.length < 8 || input.length > 4194304) return 1;
             NSString *result = nil;
             if (!strcmp(argv[1], "pdf")) result = pdfText(input);
+            if (!strcmp(argv[1], "scan")) result = scanText(input);
             if (!strcmp(argv[1], "image")) result = imageText(input);
             NSData *bytes = [result dataUsingEncoding:NSUTF8StringEncoding];
             if (!bytes || bytes.length > 65536) return 1;
