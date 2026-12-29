@@ -108,9 +108,15 @@ refreshed. The service does no continuous process sampling.
   Edit actions include favorites, new folder, rename, duplicate, clipboard
   copy/move, gzip and recoverable moves. Switchblade asks before writing.
   Undo a move, rename or workspace Trash from Locations. Workspace Trash is
-  private to the service, only for Projects and Downloads. It does not use
-  the system Trash. Moves require a shared volume. Local copies support up to 256 MiB. Gzip inputs
-  are limited to 16 MiB. Folder operations require an empty folder. Existing destinations are never replaced.
+  private to the service, only for Projects and Downloads. Linux also offers a separate
+  desktop Trash action for eligible same-device files. Restore those through
+  the desktop file manager. On macOS, eligible local files offer viewer actions.
+  Review populated local folders before moving, renaming or using private
+  Trash. The review checks up to 4,096 entries and 32 levels. Hidden files,
+  symlinks, packages and changed descendants can block the operation.
+  Moves require a shared volume. Plain copies over 32 MiB run in the background.
+  Refresh Files for progress, cancellation or interrupted-copy cleanup.
+  Gzip inputs remain limited to 16 MiB. Existing destinations are preserved.
 - **Search** uses bfd or fd for ordinary filename queries in Projects and
   dotfiles. To add an index, browse a trusted folder in Files and choose
   **Search settings for this folder**. Choose filenames, text or documents.
@@ -119,7 +125,13 @@ refreshed. The service does no continuous process sampling.
   utilities and Tesseract with English data for those optional features.
   Search in Files with `index:notes`, `text:release notes`, `kind:pdf` or
   `shots:example`. **Dotfiles Screenshots** searches indexed folders by
-  filename or screenshot metadata. Switchblade's built-in screenshot
+  filename or screenshot metadata. Try `fuzzy:rpt`, `path:demo/src` or
+  `symbol:stream_items` in Files. Symbol lookup requires approved text.
+  Save a local query with `workspace search save reports fuzzy:rpt`.
+  List with `workspace search saved`, run with `workspace files saved:reports --text`
+  and remove with `workspace search forget reports`. Saved queries persist locally.
+  The watcher retries after resource deferral. Use manual refresh if needed.
+  Switchblade's built-in screenshot
   command still uses Spotlight on macOS.
 - Index contents live under `~/.local/share/dev-stack/search.db`. The database
   contains local text in readable form. Filtering common secret names is
@@ -156,8 +168,15 @@ refreshed. The service does no continuous process sampling.
   xprintidle. `interface en0` matches an active interface with an IP address
   (Linux needs iproute2). A tunnel interface alone cannot verify VPN routing.
   Unsupported or unavailable sensors leave their triggers waiting. Join up to
-  four conditions with ` + `. The macOS prefix `display ` keeps the display
-  and system awake. Linux uses systemd-inhibit for idle and sleep.
+  four conditions with ` + `. Additional conditions include `below 20` and
+  `vpn Work` where supported. Prefix with `display ` for display and system.
+  Linux needs systemd-inhibit for idle and sleep. Display mode also requires
+  gio-unix-2.0 at build time and a running ScreenSaver D-Bus provider.
+  On macOS, `workspace power --start 'compare display 15'` compares a trial
+  decision with Amphetamine without adding an assertion. Match existing
+  rules first. Inspect `workspace power history --text` for the last 64
+  aggregate transitions. The optional `drive 15` requests disk idle prevention
+  across all drives and can increase power use.
   `workspace power --start 'ac + app Code'` arms an example trigger.
   Inspect with `workspace power --text` and use `--end ID`, `--pause ID`
   (toggles a trigger) or `--extend ID` (15 minutes). `workspace power --stop`
@@ -165,6 +184,13 @@ refreshed. The service does no continuous process sampling.
   Requests outlive the launcher. Reboot or loss of the assertion owner
   discards them. An unexpected inhibitor exit clears the active session
   collection on the next check, normally within five seconds.
+- **Health** shows the latest check, current dependencies and aggregate CPU
+  and RSS by process group. `workspace health --sample 10` prints ten samples
+  at one-second intervals without installing a collector. CPU intervals vary
+  by OS and RSS can count shared pages twice. Use `workspace health --rollback`
+  to preview the available switches. The plugin asks before pausing a feature.
+  Toolchain results are cached in memory for up to 30 seconds. Refresh forces
+  a new inventory. Install and sync invalidate the cache.
 - **Dictation** delegates microphone access and transcription to Hex.
   Start, finish and discard apply to the active Hex recording.
 

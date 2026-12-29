@@ -51,6 +51,16 @@ case $1 in
       [[ $class == 'WM_CLASS(STRING) = '* && ${class##*, } == "\"$2\"" ]]
     else exit 1; fi
     exit ;;
+  vpn)
+    [[ -n $2 && $2 != -* && $2 != *$'\n'* ]] || exit 2
+    if [[ $OSTYPE == darwin* ]]; then
+      # SystemConfiguration-managed VPN connections only.
+      /usr/sbin/scutil --nc status "$2" | awk 'NR==1 {ok=($0=="Connected")} END {exit !ok}'
+    elif (( $+commands[nmcli] )); then
+      LC_ALL=C nmcli -w 2 -t -e no -f TYPE,NAME connection show --active |
+        awk -v wanted="$2" '$0=="vpn:"wanted || $0=="wireguard:"wanted {found=1} END{exit !found}'
+    else exit 1; fi
+    exit ;;
   interface)
     [[ $2 =~ '^[a-zA-Z0-9_.-]{1,15}$' && $2 != (.|..) ]] || exit 2
     [[ -r /sys/class/net/$2/operstate ]] || exit 1
@@ -110,30 +120,46 @@ case $1 in
       exit 1
     fi
     exit ;;
-  rpc|owner|stop|list|remaining) ;;
+  rpc|owner|stop|list|remaining|power-stats|power-history) ;;
   *) exit 2 ;;
 esac
 zmodload zsh/system
 dir=$state/power
 [[ ${dir:A} == $dir && ! -L $dir ]] || exit 1
-if [[ ! -d $dir && $1 == (list|stop|remaining) ]]; then
-  case $1 in list) print '[]';; remaining) print 0;; esac
+if [[ ! -d $dir && $1 == (list|stop|remaining|power-stats|power-history) ]]; then
+  case $1 in list) print '[]';; remaining) print 0;; power-stats) print 'off 0 0 0 0 0';; esac
   exit 0
 fi
 mkdir -p "$dir"
 [[ -O $dir && ${dir:A} == $dir ]] || exit 1
-for f in lock request owner ready reply sessions remaining signal; do
-  [[ ! -L $dir/$f ]] || exit 1
+for f in lock request owner ready reply sessions remaining signal power-stats power-history; do
+  [[ ! -L $dir/$f && ( ! -e $dir/$f || ( $f == signal && -p $dir/$f ) || ( $f != signal && -f $dir/$f && -O $dir/$f ) ) ]] || exit 1
 done
-touch "$dir/lock" "$dir/owner"
+if [[ $1 == power-history ]]; then
+  if [[ -f $dir/power-history ]]; then tail -64 "$dir/power-history"; fi
+  exit 0
+fi
+if [[ $1 != (power-stats|list|remaining) ]]; then touch "$dir/lock" "$dir/owner"; fi
 owner_alive() {
   local probe
+  [[ -f $dir/owner && -f $dir/ready ]] || return 1
   if zsystem flock -t 0 -f probe "$dir/owner" 2>/dev/null; then
     zsystem flock -u "$probe"
     return 1
   fi
   [[ -f $dir/ready ]]
 }
+if [[ $1 == power-stats ]]; then
+  # No rule arguments, volume, application or device names in this summary.
+  if [[ -f $dir/power-stats ]]; then
+    read -r held n checks changes unknown started <"$dir/power-stats"
+    [[ $held == (off|awake|display|awakedisk|displaydisk) && $n == <-> &&
+       $checks == <-> && $changes == <-> && $unknown == <-> && $started == <-> ]] || exit 1
+    if ! owner_alive; then held=off; n=0; fi
+    print -r -- "$held $n $checks $changes $unknown $started"
+  else print 'off 0 0 0 0 0'; fi
+  exit 0
+fi
 if [[ $1 == (list|remaining) ]]; then
   if owner_alive && [[ -f $dir/sessions ]]; then
     if [[ $1 == list ]]; then cat "$dir/sessions"
@@ -179,12 +205,82 @@ fi
 # stale requests instead of reviving manual assertions after a crash.
 zsystem flock -t 0 -f guard "$dir/owner"
 ws=$2
+export WORKSPACE_POWER_PROTOCOL=2
 root=${0:A:h:h}
 rm -f "$dir/sessions" "$dir/signal" "$dir/remaining"
 mkfifo "$dir/signal"
 exec 8<>"$dir/signal"
 child=''
 scope=off
+checks=0 changes=0 unknown=0 started=0 last_sample=0 last_seen=unknown
+prior_trial=none
+last_observation=''
+last_stats=''
+if [[ -f $dir/power-stats ]]; then
+  read -r old_mode old_count checks changes unknown started <"$dir/power-stats"
+  [[ $checks == <-> && $changes == <-> && $unknown == <-> && $started == <-> ]] || exit 1
+fi
+# Never count a missing process or a failed system query as agreement.
+observe_amphetamine() {
+  [[ $OSTYPE == darwin* ]] || return 1
+  local pid
+  pid=$(/usr/bin/pgrep -x -u "$UID" Amphetamine) || return 1
+  [[ $pid == <-> ]] || return 1
+  /usr/bin/pmset -g assertions | awk -v pid="$pid" '
+    /Listed by owning process:/ {valid=1}
+    $1=="pid" && $2==pid"(Amphetamine):" {
+      if (/PreventUserIdleDisplaySleep/) display=1
+      else if (/PreventUserIdleSystemSleep|PreventSystemSleep/) system_on=1
+      else unfamiliar=1
+    }
+    END {
+      if (!valid || unfamiliar) exit 1
+      print display ? "display" : system_on ? "awake" : "off"
+    }'
+}
+record_power() {
+  local observed=none verdict=none current tmp
+  if [[ $trial != none ]]; then
+    if [[ $prior_trial == none ]]; then
+      checks=0 changes=0 unknown=0 started=$EPOCHSECONDS last_sample=0
+    fi
+    if [[ $prior_trial != $trial ]] || (( EPOCHSECONDS < last_sample || EPOCHSECONDS - last_sample >= 60 )); then
+      # Clock jumps and sleep gaps cannot count as continuous coverage.
+      if (( last_sample > 0 && EPOCHSECONDS < last_sample )); then
+        (( ++unknown ))
+      elif (( last_sample > 0 && EPOCHSECONDS - last_sample >= 120 )); then
+        (( unknown += (EPOCHSECONDS-last_sample)/60 - 1 ))
+      fi
+      last_seen=$(observe_amphetamine) || last_seen=unknown
+      last_sample=$EPOCHSECONDS
+      if [[ $last_seen == unknown ]]; then
+        (( ++unknown ))
+      else
+        (( ++checks ))
+        if [[ $trial != $last_seen ]]; then (( ++changes )); fi
+      fi
+    fi
+    observed=$last_seen
+    if [[ $observed == unknown ]]; then verdict=unknown
+    elif [[ $observed == $trial ]]; then verdict=match
+    else verdict=mismatch; fi
+  fi
+  prior_trial=$trial
+  current="$scope $count $checks $changes $unknown $started"
+  if [[ $current != $last_stats ]]; then
+    tmp=$(mktemp "$dir/summary.XXXXXXXX") || return 1
+    print -r -- "$current" > "$tmp" && mv "$tmp" "$dir/power-stats" || return 1
+    last_stats=$current
+  fi
+  # Record only changes. Cap the local timeline at 64 entries.
+  current="$scope $count $trial $observed $verdict"
+  if [[ $current != $last_observation ]]; then
+    tmp=$(mktemp "$dir/history.XXXXXXXX") || return 1
+    if [[ -f $dir/power-history ]]; then tail -63 "$dir/power-history" > "$tmp" || return 1; fi
+    print -r -- "$EPOCHSECONDS $current" >> "$tmp" && mv "$tmp" "$dir/power-history" || return 1
+    last_observation=$current
+  fi
+}
 release_power() {
   if [[ -n $child ]]; then
     exec 9>&-
@@ -222,6 +318,11 @@ while true; do
     action=$(<"$dir/request")
     unlink "$dir/request"
   fi
+  # Preserve the active collection if a new display inhibitor is refused.
+  previous=""
+  if [[ $OSTYPE != darwin* && $action == display-* && -f $dir/sessions ]]; then
+    previous=$(<"$dir/sessions")
+  fi
   if ! result=$("$ws" power-state "$root" "$action"); then
     if [[ $action == tick ]]; then exit 1; fi
     print failed > "$dir/reply"
@@ -229,8 +330,10 @@ while true; do
     action=tick
     result=$("$ws" power-state "$root" tick)
   fi
-  read -r desired delay count <<<"$result"
-  [[ $desired == (off|awake|display) && $delay == <-> && $count == <-> ]] || exit 1
+  read -r desired delay count trial <<<"$result"
+  trial=${trial:-none}
+  [[ $trial == (none|off|awake|display) ]] || exit 1
+  [[ $desired == (off|awake|display|awakedisk|displaydisk) && $delay == <-> && $count == <-> ]] || exit 1
   if [[ $desired != $scope ]]; then
     if [[ $desired == off ]]; then release_power
     else
@@ -238,22 +341,51 @@ while true; do
       # even after SIGKILL. Acquire the next mode before releasing the old one.
       rm -f "$dir/lease"
       mkfifo "$dir/lease"
+      ack=""
       if [[ $OSTYPE == darwin* ]]; then
         if [[ -x ${ws:h}/workspace-assertion ]]; then
           "${ws:h}/workspace-assertion" "$desired" 9>&- < "$dir/lease" &
         else
+          [[ $desired != *disk ]] || exit 1
           flags=-i
           if [[ $desired == display ]]; then flags=-di; fi
           /usr/bin/caffeinate "$flags" /bin/cat 9>&- < "$dir/lease" &
         fi
+      elif [[ $desired == display ]]; then
+        # The helper only acknowledges after logind and the session bus both
+        # grant their leases. A live process alone is insufficient evidence.
+        ack=$(mktemp "$dir/display.XXXXXXXX")
+        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Display session' \
+          "${ws:h}/workspace-display" --hold 9>&- < "$dir/lease" > "$ack" &
       else
         systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Workstation sessions' /bin/cat 9>&- < "$dir/lease" &
       fi
       next=$!
       exec 7>"$dir/lease"
       unlink "$dir/lease"
-      sleep 0.2
-      if ! kill -0 "$next" 2>/dev/null; then print failed > "$dir/reply"; exit 1; fi
+      confirmed=yes
+      if [[ -n $ack ]]; then
+        confirmed=no
+        for _ in {1..40}; do
+          if [[ $(<"$ack") == held ]]; then confirmed=yes; break; fi
+          kill -0 "$next" 2>/dev/null || break
+          sleep 0.05
+        done
+        unlink "$ack"
+      else sleep 0.2; fi
+      if [[ $confirmed != yes ]] || ! kill -0 "$next" 2>/dev/null; then
+        exec 7>&-
+        if [[ -n $previous && $previous != '[]' ]]; then
+          restore=$(mktemp "$dir/restore.XXXXXXXX")
+          print -rn -- "$previous" > "$restore"
+          mv "$restore" "$dir/sessions"
+          print failed > "$dir/reply"
+          delay=1
+          continue
+        fi
+        print failed > "$dir/reply"
+        exit 1
+      fi
       release_power
       exec 9>&7
       exec 7>&-
@@ -261,6 +393,8 @@ while true; do
     fi
     scope=$desired
   fi
+  # Diagnostics must never kill a session if the history cannot be written.
+  record_power || true
   if [[ $scope == off ]]; then print 0 > "$dir/remaining"
   else print "$delay" > "$dir/remaining"; fi
   if (( ! count )); then rm -f "$dir/ready"; fi

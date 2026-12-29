@@ -130,11 +130,19 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "audio")) return playing_audio();
     if (argc == 3 && !strcmp(argv[1], "usb")) return usb_present(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "volume")) return mounted(argv[2]);
-    if (argc != 2 || (strcmp(argv[1], "awake") && strcmp(argv[1], "display"))) return 2;
-    IOPMAssertionID system = kIOPMNullAssertionID, display = kIOPMNullAssertionID;
+    if (argc != 2) return 2;
+    const int want_display = !strcmp(argv[1], "display") || !strcmp(argv[1], "displaydisk");
+    const int want_disk = !strcmp(argv[1], "awakedisk") || !strcmp(argv[1], "displaydisk");
+    if (!want_display && !want_disk && strcmp(argv[1], "awake")) return 2;
+    IOPMAssertionID system = kIOPMNullAssertionID, display = kIOPMNullAssertionID, disk = kIOPMNullAssertionID;
     if (!acquire(kIOPMAssertionTypePreventUserIdleSystemSleep, &system)) return 1;
-    if (!strcmp(argv[1], "display") &&
-            !acquire(kIOPMAssertionTypePreventUserIdleDisplaySleep, &display)) {
+    if (want_display && !acquire(kIOPMAssertionTypePreventUserIdleDisplaySleep, &display)) {
+        IOPMAssertionRelease(system);
+        return 1;
+    }
+    // Request disk idle prevention from IOKit, without probing or writing files.
+    if (want_disk && !acquire(kIOPMAssertPreventDiskIdle, &disk)) {
+        if (display != kIOPMNullAssertionID) IOPMAssertionRelease(display);
         IOPMAssertionRelease(system);
         return 1;
     }
@@ -143,6 +151,7 @@ int main(int argc, char **argv) {
     do {
         n = read(STDIN_FILENO, buf, sizeof buf);
     } while (n > 0 || (n == -1 && errno == EINTR));
+    if (disk != kIOPMNullAssertionID) IOPMAssertionRelease(disk);
     if (display != kIOPMNullAssertionID) IOPMAssertionRelease(display);
     IOPMAssertionRelease(system);
     return n < 0;

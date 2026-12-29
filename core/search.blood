@@ -4,7 +4,8 @@ namespace workstation
 // path or return document contents as a result. Regular searches still use bfd.
 fn indexed_query(q: str) -> bool {
     q.starts_with("text:") || q.starts_with("shots:") || q.starts_with("index:") || q.starts_with("kind:") ||
-        q.starts_with("after:") || q.starts_with("before:")
+        q.starts_with("after:") || q.starts_with("before:") || q.starts_with("fuzzy:") ||
+        q.starts_with("path:") || q.starts_with("symbol:") || q.starts_with("saved:")
 }
 
 fn search_allowed(rel: str) -> bool {
@@ -128,14 +129,44 @@ fn search_hint() -> str {
     "Open Dotfiles Files, choose a folder and select Search settings for this folder."
 }
 
-fn search_index(root: str,q: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+// Disallow nested lookups and raw file searches. Aliases never extend scope.
+fn search_saved_valid(q: str) -> bool {
+    if q.len() > 120 || !indexed_query(q) || q.starts_with("saved:") || search_sensitive(q) { return false }
+    for i in 0..q.len() { if q.byte(i) < 32 || q.byte(i) == 127 { return false } }
+    !q.ends_with(":") || q == "shots:"
+}
+
+// Escape literal LIKE metacharacters, inserting wildcards only between complete
+// UTF-8 code points. A short pattern keeps worst-case match costs bounded.
+fn search_fuzzy(term: str) -> str fails { std.sys.IoError } {
+    if term.len() > 48 { fail problem("Use a shorter fuzzy search") }
+    let pattern = "%"
+    let start: u64 = 0
+    for end in 1..term.len()+1 {
+        if std.text.floor_char_boundary(term,end) != end { continue }
+        let ch = term[start..end].clone()
+        if ch == "%" || ch == "_" || ch == "!" { pattern.push("!") }
+        pattern.push("$ch%")
+        start = end
+    }
+    pattern
+}
+
+fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let out = "Indexed search\tApproved locations"
     let file = search_store(false)?
-    if !exists(file) || sql(file,"SELECT count(*) FROM scopes;",false)? == "0" {
+    if !exists(file) {
         row(mut out,"files","Set up local search","Choose a folder in Files","Opt-in",search_hint(),"go")
         return out
     }
-    if !search_guarded(file)? { fail problem("Remove and re-add legacy search locations to confirm access") }
+    let q = query.clone()
+    if q.starts_with("saved:") {
+        let name = q[6..q.len()].clone()
+        if !slug(name) || name.len() > 40 { fail problem("Invalid search name") }
+        q = unwire(sql(file,"SELECT hex(query) FROM saved_queries WHERE name=${search_literal(name)};",false)?)?
+        if !search_saved_valid(q) { fail problem("Unknown saved search") }
+        out = "Saved search\t$name"
+    }
     let mode = q.split(":")[0].clone()
     let term = std.text.lower(q[mode.len()+1..q.len()].trim())
     if term.is_empty() && mode != "shots" { fail problem("Enter a search term") }
@@ -143,7 +174,18 @@ fn search_index(root: str,q: str) -> str needs { std.sys.Fs, std.sys.Process, st
     let where_sql = "instr(name,$value)>0"
     // Exact filename, exact stem and prefix ahead of incidental substrings.
     let order = "CASE WHEN name=$value THEN 0 WHEN name=$value||'.'||ext THEN 1 WHEN instr(name,$value)=1 THEN 2 ELSE 3 END,length(name),name,catalog.rel"
-    if mode == "text" {
+    if mode == "fuzzy" {
+        where_sql = "name LIKE ${search_literal(search_fuzzy(term)?)} ESCAPE '!'"
+        order = "CASE WHEN name=$value THEN 0 WHEN instr(name,$value)=1 THEN 1 WHEN instr(name,$value)>0 THEN 2 ELSE 3 END,length(name),name,catalog.rel"
+    } else if mode == "path" {
+        where_sql = "instr(lower(catalog.rel),$value)>0"
+    } else if mode == "symbol" {
+        // Restrict code search to approved text and favor declarations. The
+        // FTS match limits the candidate set before exact identifier matching.
+        let phrase = "\"${std.text.replace(term,"\"","\"\"")}\""
+        where_sql = "ext IN ('blood','rs') AND body MATCH ${search_literal(phrase)} AND instr(lower(body),$value)>0"
+        order = "CASE WHEN instr(lower(body),'fn '||$value||'(')>0 OR instr(lower(body),'struct '||$value||' ')>0 OR instr(lower(body),'enum '||$value||' ')>0 THEN 0 ELSE 1 END,rank,catalog.rel"
+    } else if mode == "text" {
         let phrase = "\"${std.text.replace(term,"\"","\"\"")}\""
         where_sql = "body MATCH ${search_literal(phrase)}"
         order = "rank,modified DESC,catalog.rel"
@@ -156,7 +198,16 @@ fn search_index(root: str,q: str) -> str needs { std.sys.Fs, std.sys.Process, st
         order = "modified DESC,catalog.rel"
     }
     else if mode == "shots" { where_sql = "shot=1 AND $where_sql"; order = "modified DESC,catalog.rel" }
-    let matches = sql(file,"SELECT hex(catalog.rel),sig,hex(scope),approved.identity FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80;",false)?
+    // Use one read transaction and one SQLite process per ordinary query.
+    // Only probe the schema separately to diagnose legacy catalogs on error.
+    let result = try sql(file,"BEGIN; SELECT EXISTS(SELECT 1 FROM scopes); SELECT hex(catalog.rel),sig,hex(scope),approved.identity FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80; COMMIT;",false)
+    if result.is_err() && !search_guarded(file)? { fail problem("Remove and re-add legacy search locations to confirm access") }
+    let matches = result.ok() ?? fail problem("Cannot read the search catalog. Check the query or run workspace search repair")
+    if matches == "0" {
+        row(mut out,"files","Set up local search","Choose a folder in Files","Opt-in",search_hint(),"go")
+        return out
+    }
+    let checked = Map.new<str,str>()
     let paths: Vec<str> = []
     let rels: Vec<str> = []
     let signatures: Vec<str> = []
@@ -165,7 +216,8 @@ fn search_index(root: str,q: str) -> str needs { std.sys.Fs, std.sys.Process, st
         let fields = hit.split("|")
         if fields.len() != 4 || fields[3].is_empty() { continue }
         let scope = unwire(fields[2])?
-        if search_scope_id(root,scope) != fields[3] { continue }
+        if !checked.contains(scope) { checked.insert(scope.clone(),search_scope_id(root,scope)) }
+        if (checked.get_cloned(scope) ?? "") != fields[3] { continue }
         let rel = unwire(fields[0])?
         if !search_allowed(rel) { continue }
         let path = (try browse_path(root,rel)).ok() ?? ""
@@ -259,10 +311,13 @@ fn search_scan(root: str,file: str,scope: str,mode: u64,add: bool,identity: str)
         }
     }
     if search_scope_id(root,scope) != identity { fail problem("Search location changed. Refresh to reconcile") }
+    // An idle reconciliation must not acquire the SQLite writer lock or
+    // populate a temporary table for every filename.
+    if !add && changed == 0 && retained == previous.len() { return 0 }
     query.push("DELETE FROM catalog WHERE scope=$key AND rel NOT IN (SELECT rel FROM seen);")
     // FTS5 keeps deleted terms in segments unless rebuilt. Reclaim those terms
     // in the same secure-delete transaction as replaced and removed documents.
-    if previous.len() > retained {
+    if mode >= 1 && previous.len() > retained {
         query.push("INSERT INTO catalog(catalog) VALUES('rebuild');")
     }
     query.push("COMMIT;")
@@ -287,20 +342,43 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
         return sql(file,"SELECT (SELECT count(*) FROM scopes)||' locations, '||(SELECT count(*) FROM catalog)||' files, '||(SELECT count(*) FROM scopes WHERE content>=1)||' text locations'||CASE WHEN EXISTS(SELECT 1 FROM scopes WHERE content=2) THEN ' (including PDF/OCR)' ELSE '' END;",false)?
     }
     if !exists(file) && !add { fail problem(search_hint()) }
+    if action == "saved" {
+        if sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_queries';",false)? == "0" { return "No saved searches" }
+        let names = sql(file,"SELECT name FROM saved_queries ORDER BY name;",false)?
+        return if names.is_empty() { "No saved searches" } else { names }
+    }
     let fd = std.sys.Fs.open("$file.lock",.ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.lock(fd,.ExclusiveNonBlocking)?
+    // Two independent foreground watchers may wake at the same time.
+    std.sys.Fs.lock(fd,if action == "refresh-watch" { .Exclusive } else { .ExclusiveNonBlocking })?
     if action == "clear" {
         for suffix in ["-wal","-shm","-journal",""] {
             if exists("$file$suffix") { std.sys.Fs.remove("$file$suffix")? }
         }
         return "Search catalog cleared"
     }
+    if action == "save" || action == "forget" {
+        let name = location.split("\t")[0].clone()
+        if !slug(name) || name.len() > 40 { fail problem("Use a short lowercase search name") }
+        let key = search_literal(name)
+        if action == "forget" {
+            if name != location { fail problem("Invalid search name") }
+            let _ = sql(file,"PRAGMA secure_delete=ON; DELETE FROM saved_queries WHERE name=$key;",true)?
+            return "Saved search removed"
+        }
+        if name.len() >= location.len() { fail problem("Specify a query") }
+        let q = location[name.len()+1..location.len()].clone()
+        if !search_saved_valid(q) { fail problem("Enter a supported indexed query") }
+        let _ = sql(file,"BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS saved_queries(name TEXT PRIMARY KEY,query TEXT NOT NULL); INSERT INTO saved_queries VALUES($key,${search_literal(q)}); COMMIT;",true)?
+        return "Run saved:$name in Files"
+    }
     if add {
         if !search_allowed(location) || !directory(browse_path(root,location)?) { fail problem("Select a visible directory") }
         let _ = sql(file,"BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS scopes(rel TEXT PRIMARY KEY,content INTEGER); CREATE VIRTUAL TABLE IF NOT EXISTS catalog USING fts5(scope UNINDEXED,rel UNINDEXED,sig UNINDEXED,name UNINDEXED,ext UNINDEXED,shot UNINDEXED,modified UNINDEXED,body); COMMIT;",true)?
     }
-    let _ = sql(file,"CREATE TABLE IF NOT EXISTS approved(path TEXT PRIMARY KEY,identity TEXT UNIQUE NOT NULL);",true)?
+    if action != "refresh-watch" {
+        let _ = sql(file,"CREATE TABLE IF NOT EXISTS approved(path TEXT PRIMARY KEY,identity TEXT UNIQUE NOT NULL);",true)?
+    }
     let scopes = sql(file,"SELECT hex(rel),content,coalesce(identity,'') FROM scopes LEFT JOIN approved ON path=rel;",false)?
     let key = search_literal(location)
     if action == "remove" {
@@ -322,6 +400,13 @@ fn search_manage(root: str,action: str,location: str) -> str needs { std.sys.Fs,
         if add && (location == path || location.starts_with("$path/") || path.starts_with("$location/")) { fail problem("Remove overlapping location first") }
         if (action == "refresh" || action == "refresh-watch" || action == "repair") && (location.is_empty() || path == location) {
             matched = true
+            // Preserve explicit actions and small filename updates. Background
+            // document extraction and large scans yield to battery/CPU pressure.
+            // Revoked or detached scopes must still purge immediately.
+            if action == "refresh-watch" && !fields[2].is_empty() && search_scope_id(root,path) == fields[2] {
+                let expensive = fields[1] == "2" || sql(file,"SELECT EXISTS(SELECT 1 FROM catalog WHERE scope=$key LIMIT 1 OFFSET 255);",false)? == "1"
+                if expensive && !job_success("$root/bin/workspace-search",["budget"]) { return "Catalog deferred" }
+            }
             updated += search_scan(root,file,path,as_num(fields[1]),false,fields[2])?
         }
     }

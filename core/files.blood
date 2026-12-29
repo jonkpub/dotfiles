@@ -99,6 +99,7 @@ fn files_page(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std
     }
     if op.starts_with("find-") { return search_files(root,unwire(op[5..op.len()])?)? }
     let parts = op.split("-")
+    if parts.len()==3 && parts[1]=="tree" { return file_review(root,unwire(parts[2])?)? }
     if parts.len()==3 && parts[1]=="index" { return search_options(root,unwire(parts[2])?)? }
     if (parts.len()==3 || parts.len()==4) && (parts[1]=="m" || parts[1]=="n") { return file_name_page(root,parts)? }
     if parts.len() != 3 { fail problem("Invalid page") }

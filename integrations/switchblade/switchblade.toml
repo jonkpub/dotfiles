@@ -2,7 +2,7 @@ schema = 2
 abi = 1
 slug = "dotfiles"
 title = "Dotfiles"
-version = "0.4.0"
+version = "0.5.0"
 icon = "terminal"
 tint = "teal"
 wasm = "plugin.wasm"
@@ -76,6 +76,12 @@ name = "power"
 title = "Dotfiles Power"
 mode = "view"
 keywords = ["awake", "display", "sleep", "timer", "power"]
+
+[[commands]]
+name = "health"
+title = "Dotfiles Health"
+mode = "view"
+keywords = ["system health", "rollback", "CPU", "memory", "dependencies"]
 
 [[commands]]
 name = "maintenance"

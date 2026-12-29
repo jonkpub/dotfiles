@@ -8,7 +8,30 @@ ws=${WS:-$root/.build/workstation}
 case ${1:-status} in
   add|add-text|add-docs|remove) [[ $# == 2 ]] || exit 2 ;;
   refresh) [[ $# -le 2 ]] || exit 2 ;;
-  clear|repair|status) [[ $# -le 1 ]] || exit 2 ;;
+  budget)
+    # Called only for expensive watcher reconciliations. Keep headless
+    # machines without a battery eligible. A manual refresh overrides this.
+    export LC_ALL=C
+    if [[ $OSTYPE == darwin* ]]; then
+      battery=$(/usr/bin/pmset -g batt)
+      [[ "$battery" != *'Battery Power'* ]] || exit 1
+      cpus=$(/usr/sbin/sysctl -n hw.activecpu)
+      read -r _ load _ <<< "$(/usr/sbin/sysctl -n vm.loadavg)"
+    else
+      for source in /sys/class/power_supply/*(N); do
+        if [[ -r $source/status && $(<"$source/status") == Discharging ]]; then exit 1; fi
+      done
+      cpus=$(getconf _NPROCESSORS_ONLN)
+      read -r load _ < /proc/loadavg
+    fi
+    [[ "$cpus" == <1-> && "$load" == <->.<-> ]] || exit 1
+    (( load < 1.5 * cpus )) || exit 1
+    exit 0 ;;
+  save)
+    [[ $# == 3 && -n "$2" && "$2" != *$'\t'* ]] || exit 2
+    exec "$ws" search-index "$root" save "$2"$'\t'"$3" ;;
+  forget) [[ $# == 2 ]] || exit 2 ;;
+  clear|repair|saved|status) [[ $# -le 1 ]] || exit 2 ;;
   watch)
     [[ $# == 2 ]] || exit 2
     folder=$("$ws" search-index "$root" watch-path "$2")
@@ -17,6 +40,7 @@ case ${1:-status} in
     exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" ;;
   *)
     print 'workspace-search add|add-text|add-docs|remove|watch LOCATION | refresh [LOCATION] | status | repair | clear'
+    print 'workspace-search save NAME QUERY | saved | forget NAME. Find with saved:NAME in Files.'
     print 'add indexes filenames. add-text also stores small txt, md, blood and rs files locally in SQLite. Choose trusted local folders only.'
     print 'add-docs also stores PDF and image text. Run bin/build-search-extract to prepare local extraction.'
     exit 2 ;;

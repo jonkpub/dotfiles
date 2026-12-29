@@ -13,7 +13,7 @@ print 'private' > "$HOME/Projects/demo/.env"
 ln -s "$HOME/Documents" "$HOME/Projects/demo/redirect"
 panel() { "$ws" monitor "$root" "$1" no no "${@:2}"; }
 token() { print -rn -- "$1" | od -An -tx1 | tr -d ' \n'; }
-for page in processes maintenance startup power workspaces dictation files; do
+for page in health health-rollback processes maintenance startup power workspaces dictation files; do
   panel "$page" | awk -F'\t' 'NR==1 && NF!=2 {exit 1} NR>1 && NF!=6 {exit 1} END{if(NR<2)exit 1}'
 done
 folder=$(panel "browse-0-$(token Projects/demo)")
@@ -35,7 +35,7 @@ if [[ $OSTYPE == darwin* ]]; then
   "$ws" control "$root" stop >/dev/null
   [[ $("$root/bin/workspace-host" remaining) == 0 ]]
 else
-  if panel power | grep -F 'display-' >/dev/null; then exit 1; fi
+  if DBUS_SESSION_BUS_ADDRESS="" panel power | grep -F 'display-' >/dev/null; then exit 1; fi
 fi
 for bad in 'Projects/demo/redirect' 'Projects/../Documents' 'Projects/demo/.env' 'Library'; do
   if panel "browse-0-$(token "$bad")" >/dev/null 2>&1; then exit 1; fi

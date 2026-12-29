@@ -84,7 +84,7 @@ launcher is on the compositor's PATH.
 
 ## Reuse the verified build
 
-Last verified Switchblade build was **v0.1.6** in the ARM64 live VM. Reuse is
+Last verified Switchblade build was **v0.1.8** in the ARM64 live VM. Reuse is
 optional. Sign into GitHub with write access to the dotfiles repository and
 open [Releases](https://github.com/jonkpub/dotfiles/releases). Download the
 Linux ARM64 draft archive and its matching SHA-256 file into an empty directory.

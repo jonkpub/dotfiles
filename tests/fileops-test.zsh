@@ -150,3 +150,129 @@ cmp "$HOME/$large" "$copy"
 reject "filegzip-$large_id"
 [[ ! -e "$HOME/$large.gz" ]]
 print 'Workstation file operations passed'
+
+# A recursive review is explicit, metadata-only and invalidated by edits to
+# nested files, including changes that leave the parent directory untouched.
+tree=Projects/inbox
+tree_id=$(token "$tree")
+mkdir -p "$HOME/$tree/items"
+print original > "$HOME/$tree/items/note.txt"
+review() { panel "browse-tree-$tree_id"; }
+review | grep -F '2 entries' >/dev/null
+pending=$(review | awk -F'\t' '/^filetrash-/{print $1}')
+[[ $pending == *-v* ]]
+reject "filetrash-$tree_id"
+print revised > "$HOME/$tree/items/note.txt"
+reject "$pending"
+ln -s "$HOME/Documents" "$HOME/$tree/items/linked"
+review | grep -F 'Folder unavailable for edits' >/dev/null
+unlink "$HOME/$tree/items/linked"
+mkdir "$HOME/$tree/items/Hidden.app"
+review | grep -F 'Folder unavailable for edits' >/dev/null
+rmdir "$HOME/$tree/items/Hidden.app"
+print sample > "$HOME/$tree/items/.private"
+review | grep -F 'Folder unavailable for edits' >/dev/null
+unlink "$HOME/$tree/items/.private"
+rename=$(panel "browse-n-$tree_id-$(token Revised)" | awk -F'\t' '/^filerename-/{print $1}')
+control "$rename"
+[[ $(<"$HOME/Projects/Revised/items/note.txt") == revised ]]
+control "$(undo_id)"
+control "$(review | awk -F'\t' '/^filecut-/{print $1}')"
+move_id=$(panel "browse-0-$download_id" | awk -F'\t' '/^filemove-/{print $1}')
+control "$move_id"
+[[ $(<"$HOME/Downloads/inbox/items/note.txt") == revised ]]
+control "$(undo_id)"
+control "$(review | awk -F'\t' '/^filetrash-/{print $1}')"
+[[ ! -e "$HOME/$tree" ]]
+control "$(undo_id)"
+[[ $(<"$HOME/$tree/items/note.txt") == revised ]]
+print 'Confirmed folder moves, workspace Trash and recovery passed'
+
+# A large copy returns before publishing its destination. Exercise the
+# asynchronous channel without requiring developer tools or network access.
+async=Projects/sub/async.bin
+async_copy="$HOME/Projects/sub/Copy of async.bin"
+dd if=/dev/zero of="$HOME/$async" bs=1048576 count=33 2>/dev/null
+print tail >>"$HOME/$async"
+control "fileduplicate-$(token "$async")"
+progress="$HOME/.local/share/workstation/file-ops/copy-status"
+wait_copy() {
+  local i
+  for i in {1..300}; do
+    [[ -f $progress && $(head -n 1 "$progress") == "$1" ]] && return 0
+    sleep .05
+  done
+  cat "$progress" >&2
+  return 1
+}
+wait_copy Copied
+cmp "$HOME/$async" "$async_copy"
+panel files | grep -F 'Last copy' >/dev/null
+job=$(sed -n 2p "$progress")
+reject "filecancel-$job-v${job[1,20]}"
+print 'Background file copy and stale cancellation passed'
+
+# Simulate a worker crash after writing a private scratch file. The recorded
+# inode must match before offering recovery, even after a same-name swap.
+journal=$HOME/.local/share/workstation/file-ops
+staging="$HOME/Projects/sub/.workspace-copy-12345"
+print 'unfinished' > "$staging"
+if [[ $OSTYPE == darwin* ]]; then
+  identity=$(stat -f '%d %i' "$staging")
+else
+  identity=$(stat -c '%d %i' "$staging")
+fi
+printf '%s\n%s\n%s\n%s' "$job" 'Projects/sub/Copy of async.bin' "${staging:t}" "$identity" > "$journal/copy-intent"
+printf 'Copying\n%s\n1 / 10 bytes' "$job" > "$journal/copy-status"
+cleanup_id=$(panel files | awk -F'\t' '/^filecleanup-/{ print $1 }')
+[[ $cleanup_id == filecleanup-* ]]
+mv "$staging" "$staging.kept"
+print 'other' > "$staging"
+reject "$cleanup_id"
+[[ $(<"$staging") == other ]]
+unlink "$staging"
+mv "$staging.kept" "$staging"
+control "$cleanup_id"
+[[ ! -e "$staging" && ! -e "$journal/copy-intent" ]]
+cmp "$HOME/$async" "$async_copy"
+print 'Interrupted copy cleanup preserved original and destination'
+
+# Exercise the desktop handoff only inside an isolated home. Never launch
+# a real viewer or touch a system user's Trash in the test suite.
+export XDG_DATA_HOME="$HOME/.local/share"
+handoff="$HOME/Projects/With spaces #1.txt"
+print scratch > "$handoff"
+handoff_id=$(token 'Projects/With spaces #1.txt')
+handoff_page() { panel "browse-0-$handoff_id"; }
+if [[ $OSTYPE == darwin* ]]; then
+  handoff_page | grep -F 'Open with TextEdit' >/dev/null
+  ql=$(handoff_page | awk -F'\t' '/^filequicklook-/{print $1}')
+  [[ -n $ql ]]
+  print replaced >"$handoff"
+  reject "$ql"
+  reject "filedesktoptrash-$handoff_id"
+  print unrelated > "$HOME/Projects/preview.pdf"
+  panel "browse-0-$(token Projects/preview.pdf)" | grep -F 'Open with Preview' >/dev/null
+  print 'Viewer choices and stale Quick Look rejection passed'
+elif [[ $OSTYPE == linux* ]]; then
+  command_id=$(handoff_page | awk -F'\t' '/^filedesktoptrash-/{print $1}')
+  [[ -n $command_id ]]
+  reject "filedesktoptrash-$handoff_id"
+  print revised > "$handoff"
+  reject "$command_id"
+  command_id=$(handoff_page | awk -F'\t' '/^filedesktoptrash-/{print $1}')
+  trash="$XDG_DATA_HOME/Trash"
+  mkdir -p "$HOME/other"
+  ln -s "$HOME/other" "$trash"
+  reject "$command_id"
+  unlink "$trash"
+  [[ -f $handoff ]]
+  mkdir -p "$trash/files"
+  print retained > "$trash/files/With spaces #1.txt"
+  control "$command_id"
+  [[ ! -e "$handoff" && $(<"$trash/files/With spaces #1.txt") == retained ]]
+  [[ $(<"$trash/files/With spaces #1.txt.1") == revised ]]
+  grep -F '/Projects/With%20spaces%20%231.txt' "$trash/info/With spaces #1.txt.1.trashinfo" >/dev/null
+  grep -q '^DeletionDate=' "$trash/info/With spaces #1.txt.1.trashinfo"
+  print 'Desktop Trash, URI escaping and no overwrite passed'
+fi

@@ -66,7 +66,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
                 if s.page != path { request(mut s,path,false) }
             }
         }
-        .Refresh { .. } => { let page = s.page.clone(); request(mut s, page, false) }
+        .Refresh { .. } => { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
         .Action { id, item_id } => {
             if s.saving { return }
             s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetrash-") || item_id.starts_with("filerename-") || naming(s.page))
@@ -76,7 +76,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
                 request(mut s, item_id, false)
             }
             else if id == "sync" { request(mut s, "sync", true) }
-            else if id == "refresh" { let page = s.page.clone(); request(mut s, page, false) }
+            else if id == "refresh" { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
             else { request(mut s, "$id/$item_id", true) }
         }
         .HttpDone { id, result } => {
@@ -86,7 +86,8 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
             s.saving = false
             match result {
                 .Ok(r) => {
-                    if r.status != 200 { s.error = "Workspace request failed (${r.status}). Refresh and retry."; return }
+                    if r.status == 403 { s.error = "Pairing refused. Run workspace switchblade --apply."; return }
+                    if r.status != 200 { s.error = "Request failed (${r.status}). Refresh and check the current state before retrying."; return }
                     let body = (try std.bytes.to_str(r.body)).ok() ?? ""
                     if saved {
                         plugin.Notify.toast(std.text.trim(body))
@@ -146,7 +147,7 @@ pub fn draw(s: State) -> plugin.View {
     let prompt = if naming(s.page) { "Enter a new name…" }
         else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }
         else if shots_page(s.page) { "Search screenshots in indexed folders…" }
-        else if files { "Filename, text:words, index:name, kind:ext, shots:…" }
+        else if files { "Find files · index: fuzzy: path: symbol: saved: text: shots:…" }
         else { "Search dotfiles…" }
     plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { .Host }, loading: loading, error: s.error.clone(),
         sections: [plugin.section("$detail · $title",items)], detail: !overview, can_go_back: !overview,

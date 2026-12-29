@@ -55,7 +55,7 @@ case $op in
   sync|scan) if [[ -n $project ]]; then args+=("$project"); fi ;;
   configs) if [[ $json == no ]]; then op=config; fi ;;
   dashboard)
-    [[ $tab == (files|processes|workspaces|power|maintenance|startup|dictation|status|review|projects|upstreams|config|toolchain|integrations) ]] || usage 2
+    [[ $tab == (files|processes|workspaces|power|health|maintenance|startup|dictation|status|review|projects|upstreams|config|toolchain|integrations) ]] || usage 2
     if [[ $terminal == no && ( $(uname) == Darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ) ]]; then
       exec "$root/bin/workspace-switchblade" --open "$tab"
     fi

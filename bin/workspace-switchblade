@@ -15,7 +15,7 @@ dest="$config/extensions/dotfiles"
 if [[ "$mode" == --refresh ]]; then exec bin/workspace-query status; fi
 if [[ "$mode" == --open ]]; then
   tab="$2"
-  [[ "$tab" == (files|screenshots|processes|workspaces|power|maintenance|startup|dictation|status|review|projects|upstreams|config|integrations|toolchain) ]] || exit 2
+  [[ "$tab" == (files|screenshots|processes|workspaces|power|health|maintenance|startup|dictation|status|review|projects|upstreams|config|integrations|toolchain) ]] || exit 2
   [[ -x "$host" && -f "$dest/plugin.wasm" ]] || { print -u2 'Run workspace switchblade --apply first.'; exit 1; }
   if ! "$host" ctl status 2>/dev/null | grep -q '"running":true'; then
     if [[ "$host" == *.app/Contents/MacOS/switchblade ]]; then

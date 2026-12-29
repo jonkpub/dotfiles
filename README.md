@@ -68,6 +68,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 | `workspace maintenance` | Check cache sizes, refresh the map and inspect sync health |
 | `workspace workspaces` | View the active desktop, switch workspaces or focus a window |
 | `workspace power` | Set timers, schedule sleep prevention and manage triggers |
+| `workspace health` | Inspect resource use, dependencies and feature rollback |
 | `workspace dictation` | Start, finish or cancel a Hex dictation |
 | `workspace apps` | Preview optional [desktop tools](docs/dev-stack.md#desktop-tools) |
 

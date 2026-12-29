@@ -16,6 +16,8 @@ usage() {
   cat <<'USAGE'
 workspace setup [--apply] [--daily] [--host] [--no-sync] [--no-switchblade]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
+workspace health [--text | --rollback | --sample COUNT]
+workspace search save NAME QUERY | saved | forget NAME
 workspace service [--check | --apply | --status | --remove]
 workspace power --start RULE | --stop | --end ID | --extend ID | --pause ID
 workspace feature files|search|power [on|off|status]
@@ -32,7 +34,13 @@ case "$command_name" in
   help|--help|-h) usage; exit 0 ;;
   feature) [[ $# -ge 1 && $# -le 2 ]] || exit 2; exec "$root/.build/workstation" feature "$1" "${2:-status}" ;;
   search) exec "$bin/workspace-search" "$@" ;;
-  files|screenshots|processes|workspaces|power|maintenance|startup|dictation)
+  health|files|screenshots|processes|workspaces|power|maintenance|startup|dictation)
+    if [[ $command_name == health && $# -gt 0 ]]; then
+      case $1 in
+        --sample) [[ $# == 2 && $2 == <1-120> ]] || exit 2; exec "$root/.build/workstation" sample "$2" ;;
+        --rollback) [[ $# == 1 ]] || exit 2; exec "$root/.build/workstation" monitor "$root" health-rollback no no ;;
+      esac
+    fi
     if [[ $command_name == power && $# -gt 0 ]]; then
       case "$1" in
         --start) [[ $# == 2 ]] || exit 2; exec "$root/.build/workstation" power-start "$root" "$2" ;;

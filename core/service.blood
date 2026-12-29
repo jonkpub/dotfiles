@@ -29,7 +29,7 @@ fn route(head: str, key: str) -> str {
     if path.len() > 1100 || !path.starts_with("/v1/") { return "" }
     let op = path[4..path.len()].clone()
     if request[0] == "GET" {
-        if panel(op) { return op.clone() }
+        if panel(op) || op == "toolchain-refresh" { return op.clone() }
         if op.starts_with("review-") && slug(op) { return op.clone() }
         for name in ["status","projects","upstreams","toolchain","config","integrations","summary","review"] {
             if op == name { return op.clone() }
@@ -48,6 +48,7 @@ fn route(head: str, key: str) -> str {
 }
 
 fn adapter(root: str, op: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "health" { return readiness_page(root,false,true) }
     let parts = op.split("/")
     if op == "sync" || parts[0] == "install" {
         let _ = process("$root/bin/workspace-action",["queue",op.clone()])?
@@ -75,7 +76,40 @@ fn adapter(root: str, op: str) -> str needs { std.sys.Process, std.sys.Fs, std.s
     monitor_command(root,op,[],false,false,true)?
 }
 
-fn serve_one(peer: std.os.Fd, root: str, key: str)
+// Keep at most one read-only tool inventory per server. Never cache a
+// credential, a search result, permissions, actions or a failed response.
+struct ToolSnapshot { at: u64 = 0, body: str = "" }
+
+fn reusable_snapshot(op: str,now: u64,entry: ToolSnapshot) -> bool {
+    op == "toolchain" && !entry.body.is_empty() && now >= entry.at && now-entry.at < 30000
+}
+
+fn service_response(root: str,op: str,mut tools: ToolSnapshot)
+    -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "toolchain" || op == "toolchain-refresh" {
+        if reusable_snapshot(op,millis_now(),tools) { return tools.body.clone() }
+        tools.body = ""
+        let body = adapter(root,"toolchain")?
+        if body.len() < 131072 {
+            tools.body = body.clone()
+            tools.at = millis_now()
+        }
+        return body
+    }
+    if op == "sync" || op.starts_with("install/") { tools.body = "" }
+    adapter(root,op)?
+}
+
+test "tool inventory cache respects refresh, expiry and backwards clock adjustments" {
+    let t = ToolSnapshot { at: 10, body: "inventory" }
+    assert reusable_snapshot("toolchain",30009,t)
+    assert !reusable_snapshot("toolchain",30010,t)
+    assert !reusable_snapshot("toolchain",9,t)
+    assert !reusable_snapshot("toolchain-refresh",100,t)
+    assert !reusable_snapshot("files",100,t)
+}
+
+fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot)
     needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
     std.sys.Net.set_nonblocking(peer,true)?
@@ -88,7 +122,7 @@ fn serve_one(peer: std.os.Fd, root: str, key: str)
         let head = try { buf.to_str()? } catch { std.Malformed { .. } => return }
         if !head.contains("\r\n\r\n") { continue }
         let op = route(head,key)
-        let body = if op.is_empty() { "" } else { (try adapter(root,op)).ok() ?? "" }
+        let body = if op.is_empty() { "" } else { (try service_response(root,op,mut tools)).ok() ?? "" }
         let code = if op.is_empty() { "403 Forbidden" } else if body.is_empty() { "503 Unavailable" } else { "200 OK" }
         let out = "HTTP/1.1 $code\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
         std.sys.Net.send(peer,std.bytes.of_str(out))?
@@ -102,9 +136,10 @@ fn serve(root: str, path: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, s
     if key.len() != 64 { return }
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(47651),std.sys.ListenOptions { backlog: 16 })?
     defer std.sys.Net.close_quiet(move listener)
+    let tools = ToolSnapshot {}
     while true {
         let peer = std.sys.Net.accept(listener)?
-        try { serve_one(peer,root,key)? } catch { std.sys.IoError { .. } => () }
+        try { serve_one(peer,root,key,mut tools)? } catch { std.sys.IoError { .. } => () }
         std.sys.Net.close_quiet(move peer)
     }
 }

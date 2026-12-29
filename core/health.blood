@@ -17,6 +17,7 @@ fn health_words(line: str) -> Vec<str> {
 }
 
 fn health_links(mut out: str, op: str) {
+    if op != "health" { row(mut out,"health","System Health","Dependencies and rollback","","","go") }
     if op != "processes" { row(mut out,"processes","Processes","CPU, memory and duplicate names","","","go") }
     if op != "maintenance" { row(mut out,"maintenance","Maintenance","Caches and daily job","","","go") }
     if op != "startup" { row(mut out,"startup","Startup","User jobs and services","","","go") }

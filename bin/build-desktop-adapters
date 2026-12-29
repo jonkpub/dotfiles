@@ -11,6 +11,9 @@ trap 'rm -rf -- "$stage"' EXIT
 if [[ $OSTYPE == darwin* ]]; then
   "${CC:-cc}" -O2 -Wall -Wextra -x objective-c native/workspace-assertion.c -o "$stage/workspace-assertion" \
     -framework IOKit -framework CoreFoundation -framework CoreGraphics -framework CoreAudio -framework AppKit
+elif command -v pkg-config >/dev/null && pkg-config --exists gio-unix-2.0; then
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-display.c \
+    $(pkg-config --cflags --libs gio-unix-2.0) -o "$stage/workspace-display"
 fi
 bin/build-search-watch
 bin/build-search-extract

@@ -2,68 +2,124 @@
 
 Use the resident Blood workstation service for state and policy, Switchblade for interaction, and small platform adapters for OS operations. Keep the CLI usable without the launcher. Ship each replacement independently. See [desktop usage](dev-stack.md#desktop-panels) for the implemented commands.
 
-## Release checklist v1
+## Delivery and acceptance criteria
+
+Use the checklist below as the
+baseline and sections 0–4 as the detailed acceptance criteria. Track the exact
+build and platform for every result. Keep personal settings and traces outside Git.
+
+### 1. Establish a repeatable comparison
+
+- Close the cancelled macOS private-file checks on [PR 15](https://github.com/jonkpub/dotfiles/pull/15).
+  Rerun the affected jobs against the reviewed head. Verify installation, upgrade,
+  rollback and pairing with a clean user account. Test a real logout and reboot,
+  including Spaceman Dev starting once and classic staying disabled.
+- Record the installed power rules, Finder workflows, Spotlight callers and shortcuts.
+  For each, record expected outcome, permissions, fallback, test case, result and
+  any remaining dependency. A missing permission or untested caller stays open.
+- Verify the Blood-backed Switchblade Health view after login. Show service health,
+  last successful check, remaining dependencies and a rollback action with preview.
+  Keep evidence local, bounded and free of file names, queries and clipboard content.
+- Establish idle, active and battery baselines before tuning. Compare equivalent
+  workloads with the new feature on and off. Separate first-run indexing from steady state.
+
+### 2. Run three implementation tracks in parallel
+
+| Track | First deliverable | Follow-up | Evidence required before retirement |
+| --- | --- | --- | --- |
+| Power | Compare Blood decisions with installed Amphetamine rules without acquiring duplicate assertions | Fill trigger gaps, drive keep-alive, notifications, shortcuts, automation and a single launcher control with owner and expiry | Seven days with no unexplained mismatches, actual sleep and display transitions, no leaked assertions and a successful rollback |
+| Files | Journal copy, move, rename and undo for populated folders, batches and large files with cancellation | System Trash, external Reveal, accessible navigation, drag and drop, providers, desktop and sharing | No lost data or silent overwrites in fault tests, verified metadata and undo, and every required external caller working without Finder |
+| Search | Reconcile dropped events and permission changes, enforce CPU and battery limits and test rank quality | Tags, saved searches, content and OCR on approved fixtures, screenshot command routing, provider and application queries | All essential results, zero out-of-scope results, tested recovery and no required client still dependent on the index being retired |
+
+Start the seven-day comparison for each candidate only after its required features
+work. Repeat the affected tests after any behavior change. Search stays limited
+to the two approved filename scopes. Use synthetic data for everything else
+until additional locations and content modes have separate approval.
+
+### 3. Test the integration and measure improvements
+
+- Exercise actions from all 16 panels, including denied permissions, unavailable
+  service, stale selections and cancellation. Test keyboard-only and assistive
+  access. Prototype a companion Blood file window only if Switchblade cannot
+  provide the required gestures, accessibility or multi-location navigation.
+- Use macOS hardware for display, lid, battery, mounted drives, iCloud and login.
+  Use Debian under Unkernel for repeatable service and filesystem faults. Repeat
+  the latest build on an actual Omarchy desktop and native Mac hardware for
+  Hyprland, graphics, portals, hotkeys, inhibitors and resume.
+- Target warm filename p95 below 100 ms and local update visibility under two
+  seconds on an agreed corpus. Compare recall and top-five relevance, idle CPU,
+  memory, wakeups, writes and energy. Report regressions as well as gains.
+- Independently isolate iCloud dependency churn and the OpenCode renderer.
+  Compare equivalent runs after one reversible change at a time. Keep cloud
+  projects in place until a move has a reviewed manifest, backup and approval.
+  Check the effect of hiding the browser surface before changing any app settings.
+
+### 4. Decide independently for each service
+
+Retire in the order power, file workflows, search. A blocked track does not
+block improvements elsewhere. Require a tested restore path before changing
+defaults. Record any OS delegation explicitly. Keeping Finder or Spotlight for
+a required system client is an open dependency even when the Blood UI is preferred.
+After each approved switch, check login, exercise representative tasks and
+restore the previous configuration immediately on data, privacy or sleep failures.
+
+## Release checklist v2
 
 **Retirement blocked for all three services.** The following records implementation
-and test coverage for Switchblade extension 0.4.0. There is no automatic cutover.
+and test coverage for Switchblade extension 0.5.0. There is no automatic cutover.
 A passing fixture covers only the stated behavior.
 
 | Capability | macOS | Debian ARM64 VM | Omarchy ARM64 live VM | Remaining evidence |
 | --- | --- | --- | --- | --- |
-| Plugin and local service | 15 live panels loaded, three views rendered | Service and CLI | 15 panels on live Hyprland and systemd | Interactive shortcuts and native GPU |
+| Plugin and local service | 16 live panels loaded | Service and CLI | 16 panels on live Hyprland and systemd | Interactive shortcuts and native GPU |
 | Manual and overlapping sessions | IOKit assertions and release verified | Mock inhibitor | Real logind acquire and release, overlap fixture | Physical sleep, display and crash behavior |
 | Combined power triggers | Parser, timers and selected transitions | Fixture | Fixture | Power source, peripherals, network, idle, audio, lid and lock |
-| File copy, move, rename, clipboard and gzip | Disposable files | Disposable files | Disposable files | Populated folders, multi-select, cross-volume and broader ACL coverage |
-| Private Trash and undo | Collision and stale source tests | Same tests | Same tests | System Trash integration and full crash recovery |
+| File copy, move, rename, clipboard and gzip | Disposable files | Disposable files | Disposable files | Folder duplication, multi-select, cross-volume and broader ACL coverage |
+| Private Trash and undo | Collision and stale source tests | Same tests | Same tests | macOS Trash, provider restore and crash recovery |
 | Desktop and provider workflows | Finder fallback | Pending | Pending | Drag and drop, tabs, desktop icons, network, iCloud, sharing, extensions |
-| Scoped file and content search | SQLite FTS5 | SQLite FTS5 | SQLite FTS5 | Full metadata, ranking, saved searches and system clients |
-| Watcher changes and deletions | FSEvents | inotify | inotify | Event loss, sustained load, offline volumes and battery policy |
+| Scoped file and content search | SQLite FTS5 | SQLite FTS5 | SQLite FTS5 | Tags, ranking, saved-search interoperability and system clients |
+| Watcher changes and deletions | FSEvents | inotify | inotify | Long outages, sustained load, offline volumes and battery use |
 | PDF text and image extraction | PDFKit and Vision | Poppler and Tesseract | Poppler and Tesseract | Scanned PDFs, other languages and more formats |
 | Screenshot lookup | Standalone command | Filename fixture | Captured desktop PNG | Built-in command and other Spotlight users still need testing |
 | Feature switches | Tested | Tested | Tested | Full service rollback and login on each OS |
 
-### Omarchy desktop verification
+### Integration evidence
 
-The [Omarchy 4.6.3 ARM64 release](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
-booted on Apple Virtualization with the official kernel and Try desktop layers,
-software rendering, a RAM overlay and a test initramfs hook. The ISO was
-SHA-256 verified and read-only. The live image lacked Zsh and Clang. A second run installed the guest's
-Omarchy packages, built from source with Linux ARM64 Blood 0.0.26 and
-passed all 17 Blood tests and seven desktop suites. The manual setup used
-`--no-sync` with cached dependencies. Online bootstrap and bare-metal Mac
-hardware remain unverified. See [Omarchy on a Mac](omarchy-mac.md).
-In a separate ARM64 VM run, Switchblade and its plugin built from source.
-All 15 commands were found and opened in the hidden launcher with plugin
-rows and no reported layout warnings. Demo rendering and seven motion checks
-passed. The upstream suite passed 2,623 tests across eight batches including
-reruns with ARM64 updater fixtures, an isolated clipboard and Noto Sans.
-The helper reproduced the launcher and plugin byte-for-byte using cached
-upstream downloads. Archive installation and repeat-install protection passed.
-These checks cover panel loading. Individual actions, visible window
-behavior and physical hardware still require separate testing.
+Last verified Switchblade build was **v0.1.8**. Resolve the newest stable release
+for each new build. The macOS arm64 host used the notarized upstream app.
+The [Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
+ran on Apple Virtualization with a read-only SHA-256 checked ISO, software
+rendering and a RAM overlay. Both the launcher and extension were compiled
+in that guest. See [Omarchy on a Mac](omarchy-mac.md) for fresh builds.
 
-Hyprland 0.57.2 rejected the old dispatcher. The updated Blood service switched
-workspaces and returned, and moved focus between two Foot windows through its
-loopback API. The same API acquired and released a systemd sleep and idle
-inhibitor. The guest also indexed and found a real grim screenshot. Service
-restart and removal passed. The VM was powered off after testing.
+- macOS passed 21 Blood tests and 23 Zsh suites. All 16 commands were invoked
+  with the launcher hidden. Inspecting a hidden window can return the previous
+  frame. Verify the intended content before relying on individual actions.
+- Omarchy passed 21 Blood tests, 13 desktop suites and Git/SQLite checks.
+  Hyprland workspace switching and window focus worked. The guest granted
+  a logind sleep and idle block and emitted both ScreenSaver Inhibit and
+  UnInhibit. The owner reported zero sessions after stop. Authenticated
+  pause and resume worked for each feature. All 16 plugin commands loaded
+  without layout warnings. Service removal left the unit inactive.
+- Debian ARM64 under Unkernel ran 13 desktop suites, service authentication
+  and Git/SQLite checks. Repeating the desktop suites with the Omarchy
+  profile checks configuration only. Desktop behavior was tested separately
+  in the Omarchy VM. Online installation and native hardware remain open.
+- Folder and copy tests use disposable fixtures. Linux desktop Trash tests
+  validate same-device placement, escaping and collision handling. Restoration
+  through the actual desktop file manager remains open. Viewer choices and
+  stale requests were checked without opening personal files.
 
-The fileops, parity, search, search-watch, search-documents, panels and power
-suites passed in the guest. The panel and power suites still use fixtures for
-specific command paths. The live checks above were separate from those fixtures.
+Run `bin/build-core`, `bin/build-switchblade` and the suites in `tests/` on a
+disposable checkout. Run `python3 tests/benchmark-search.py` for a synthetic
+500-file text corpus. The event measurement uses a separate one-file scope.
+These figures include query process startup and exclude any claim about a
+full personal library. Large background refreshes can defer under load.
 
-The updated macOS build passed 18 Blood tests. Switchblade v0.1.7 loaded
-all 15 panels using the live service. This verifies rows and layout, not
-every action. Timed overlapping power assertions were released independently.
-The Debian ARM64 guest passed eight desktop suites and Git/SQLite checks.
-Its second run used a simulated Omarchy profile. Run `bin/build-core`, `bin/build-switchblade`
-and the suites in `tests/` on a disposable checkout to repeat. Linux test
-dependencies are listed in the core bootstrap workflow.
-
-A synthetic macOS smoke benchmark with 85 text files and 20 warm queries
-measured 21.1 ms p95 for filenames and 19.8 ms for text, including process
-startup. The initial text index took 182 ms. These numbers do not measure
-system-wide performance, energy or a normal week of use.
+| Platform | Initial index | Warm filename p95 | Warm text p95 | Change visible |
+| --- | ---: | ---: | ---: | ---: |
+| macOS | 956 ms | 12.36 ms | 11.66 ms | 221 ms |
+| Omarchy VM with RAM overlay | 21 ms | 4.08 ms | 3.49 ms | 167 ms |
 
 Before any retirement, record real-session test results, verified fallback,
 login and rollback, an inventory of existing power triggers, and seven days
