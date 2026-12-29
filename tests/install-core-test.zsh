@@ -28,7 +28,7 @@ assert_owned_link() {
 make_minimal_source() {
   local destination="$1" source_file relative_path
   mkdir -p -- "$destination"
-  for relative_path in AGENTS.md bin/runtime.zsh bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
+  for relative_path in AGENTS.md bin/runtime.zsh lib/private_files.py bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
     source_file="$ROOT/$relative_path"
     mkdir -p -- "$destination/${relative_path:h}"
     cp "$source_file" "$destination/$relative_path"
@@ -328,5 +328,25 @@ if HOME="$symlink_home" DOTFILES_SOURCE_DIR="$symlink_source" zsh "$INSTALLER" >
   fail "expected symlink manifest source rejection"
 fi
 grep -Fq 'regular tracked file' "$TEMP_ROOT/symlink-source.out" || fail "missing symlink-source rejection"
+
+
+# Private map publication rejects hardlinks and untrusted writable ancestors.
+shared_home="$TEMP_ROOT/shared-map-home"
+mkdir -p "$shared_home/.local/share/workstation"
+chmod 777 "$shared_home/.local"
+if HOME="$shared_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >"$TEMP_ROOT/shared-map.out" 2>&1; then
+  fail 'expected writable ancestor refusal'
+fi
+assert_missing "$shared_home/.local/share/workstation/SYSTEM_MAP.md"
+chmod 700 "$shared_home/.local"
+map_sentinel="$TEMP_ROOT/map-sentinel.md"
+print -- '<!-- managed-by: dotfiles-system-map-v1 -->' >"$map_sentinel"
+print -- '# original sentinel' >>"$map_sentinel"
+cp "$map_sentinel" "$TEMP_ROOT/map-original.md"
+ln "$map_sentinel" "$shared_home/.local/share/workstation/SYSTEM_MAP.md"
+if HOME="$shared_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >"$TEMP_ROOT/hard-map.out" 2>&1; then
+  fail 'expected hardlinked map refusal'
+fi
+cmp -s "$map_sentinel" "$TEMP_ROOT/map-original.md" || fail 'hardlinked map modified sentinel'
 
 print -- 'install-core tests: PASS'

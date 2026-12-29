@@ -24,7 +24,7 @@ fi
 if command -v getconf >/dev/null; then getconf GNU_LIBC_VERSION >/dev/null 2>&1 || die "requires glibc; use a compatible provider image"; fi
 [[ $(uname -m) == x86_64 ]] || die 'headless stack currently verified/pinned for Linux x86_64 (Thorn has no ARM64 pin)'
 [[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && $(cd "$HOME" && pwd -P) == "$HOME" ]] || die 'HOME must be a canonical absolute directory'
-printf 'Profile: %s. CLI packages, pinned Blood/Thorn/Casket, Node 24, locked PsychoScript, 11 Blood tools, headless planner.\n' "$profile"
+printf 'Profile: %s. CLI packages, pinned Blood/Thorn/Casket, Node 24, locked PsychoScript, 17 Blood tools, headless planner.\n' "$profile"
 [[ "$profile" == agent ]] && printf 'Add OpenCode, a local canonical context pointer and anomaly-stack skill.\n'
 printf 'No desktop UI, provider credentials, shell replacement, service startup, or upstream enrollment.\n'
 [[ "$apply" == yes ]] || exit 0
@@ -82,7 +82,7 @@ blood --version; thorn --version; node --version
 cd "$root"; npm ci --ignore-scripts --no-audit --no-fund
 bin/build-core
 # Rebuild all utilities, not only if one is missing, on a partial previous install.
-missing=no; for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm; do if [[ ! -x "$root/.build/blood-bin/$tool" ]] || ! "$root/.build/blood-bin/$tool" --version >/dev/null; then missing=yes; fi; done
+missing=no; for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bhash bwc bsed blood-sd blood-loc bbat; do if [[ ! -x "$root/.build/blood-bin/$tool" ]] || ! "$root/.build/blood-bin/$tool" --version >/dev/null; then missing=yes; fi; done
 [[ "$missing" == no && -f "$root/.build/blood-bin/.blood-version" && $(cat "$root/.build/blood-bin/.blood-version") == 0.0.26 ]] || bin/build-blood-tools
 # Safe persistent links, not shell startup edits. Do not replace user files.
 link(){ local source=$1 target=$2; if [[ -L "$target" && $(readlink "$target") == "$source" ]]; then return; fi; if [[ -e "$target" || -L "$target" ]]; then printf 'Keeping existing %s\n' "$target"; return; fi; ln -s -- "$source" "$target"; }
@@ -91,7 +91,7 @@ for tool in blood blood-dev; do link "$store/blood/$tool" "$dest/$tool"; done
 link "$store/thorn/thorn" "$dest/thorn"
 # Casket release layout is checked during setup rather than assumed.
 casket_path=$(find "$store/casket" -type f -name casket -perm -u+x -print -quit); [[ -n "$casket_path" ]] || die 'Casket executable absent from verified archive'; link "$casket_path" "$dest/casket"
-for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm; do "$root/.build/blood-bin/$tool" --version >/dev/null; link "$root/.build/blood-bin/$tool" "$dest/$tool"; done
+for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bhash bwc bsed blood-sd blood-loc bbat; do "$root/.build/blood-bin/$tool" --version >/dev/null; link "$root/.build/blood-bin/$tool" "$dest/$tool"; done
 link "$root/bin/workspace" "$dest/workspace"; link "$root/bin/dev-stack" "$dest/dev-stack"
 if [[ "$profile" == agent ]]; then
   bin/workspace apps --apply --only opencode

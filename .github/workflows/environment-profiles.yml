@@ -25,28 +25,5 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
-          export HOME="$(mktemp -d)"
-          export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
-          git clone --no-hardlinks "$GITHUB_WORKSPACE" "$HOME/dotfiles"
-          cd "$HOME/dotfiles"
-          # Use the tested source revision; no remote update during CI.
-          bash environments/setup.sh headless --apply --skip-packages
-          test ! -e "$HOME/AGENTS.md"
-          test ! -e "$HOME/.zshrc"
-          test ! -e "$HOME/.gitconfig"
-          bash environments/verify.sh headless
-          bash environments/setup.sh agent --apply --skip-packages --provider codex
-          bash environments/verify.sh agent
-          test -L "$HOME/.codex/AGENTS.md"
-          test -L "$HOME/AGENTS.md"
-          test -L "$HOME/.agents/skills/anomaly-stack"
-          test ! -e "$HOME/.zshrc"
-          test ! -e "$HOME/.gitconfig"
-          printf "%s\n" "user-owned provider guidance" > "$HOME/.codex/AGENTS.md.preserve"
-          rm "$HOME/.codex/AGENTS.md"
-          mv "$HOME/.codex/AGENTS.md.preserve" "$HOME/.codex/AGENTS.md"
-          bash environments/setup.sh agent --apply --skip-packages --provider codex
-          grep -Fxq "user-owned provider guidance" "$HOME/.codex/AGENTS.md"
-          bash environments/verify.sh agent
-          export PATH="$HOME/.local/bin:$PATH"
-          dev-stack doctor --json
+          expected=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
+          bash environments/test-clean-home.sh "$expected"
