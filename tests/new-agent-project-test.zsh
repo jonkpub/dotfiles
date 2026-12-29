@@ -41,4 +41,14 @@ if HOME="$test_home" zsh "$HELPER" --kind project --name 'Not A Slug' >"$TEMP_RO
 fi
 grep -Fq 'lowercase letters, digits, and hyphens' "$TEMP_ROOT/slug.out" || fail "missing invalid-slug refusal"
 
+mkdir -p "$TEMP_ROOT/shared-home/Projects/labs" "$TEMP_ROOT/linked-home" "$TEMP_ROOT/outside"
+chmod 777 "$TEMP_ROOT/shared-home/Projects"
+ln -s "$TEMP_ROOT/outside" "$TEMP_ROOT/linked-home/Projects"
+for unsafe_home in "$TEMP_ROOT/shared-home" "$TEMP_ROOT/linked-home"; do
+  if HOME="$unsafe_home" zsh "$HELPER" --kind project --name unsafe --apply >"$TEMP_ROOT/unsafe.out" 2>&1; then
+    fail 'expected unsafe project ancestor refusal'
+  fi
+done
+[[ ! -e "$TEMP_ROOT/shared-home/Projects/labs/unsafe" ]] || fail 'created in shared ancestor'
+[[ ! -e "$TEMP_ROOT/outside/labs" ]] || fail 'followed linked project ancestor'
 print -- 'new-agent-project tests: PASS'

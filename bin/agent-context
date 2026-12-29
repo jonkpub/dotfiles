@@ -123,13 +123,7 @@ adapter_state() {
   local id="$1" adapter_file marker
   adapter_file="$(adapter_path "$id")"
   marker="$(adapter_marker "$id")"
-  if [[ ! -e "$adapter_file" && ! -L "$adapter_file" ]]; then
-    print -r -- missing
-  elif [[ -f "$adapter_file" ]] && grep -Fqx -- "$marker" "$adapter_file"; then
-    print -r -- managed
-  else
-    print -r -- user-owned
-  fi
+  private_files adapter-state "$adapter_file" "$marker"
 }
 
 readiness() {
@@ -158,28 +152,16 @@ emit_json() {
 }
 
 create_adapter() {
-  local id="$1" adapter_file directory temporary
+  local id="$1" adapter_file
   adapter_file="$(adapter_path "$id")"
-  directory="$adapter_file:h"
-  mkdir -p -- "$directory"
-  temporary="$(mktemp "$directory/.$id-adapter.XXXXXX")"
-  adapter_contents "$id" >"$temporary"
-  chmod 600 "$temporary"
-  mv -- "$temporary" "$adapter_file"
+  adapter_contents "$id" | private_files create "$adapter_file"
   print -- "CREATE  [$id adapter] $adapter_file"
 }
 
 backup_and_append() {
-  local id="$1" adapter_file backup_dir backup
+  local id="$1" adapter_file backup
   adapter_file="$(adapter_path "$id")"
-  backup_dir="$STATE_ROOT/backups"
-  mkdir -p -- "$backup_dir"
-  chmod 700 "$STATE_ROOT:h:h" "$STATE_ROOT:h" "$STATE_ROOT" "$backup_dir" 2>/dev/null || true
-  backup="$backup_dir/$id-$(date -u '+%Y%m%dT%H%M%SZ').md"
-  cp -p -- "$adapter_file" "$backup"
-  print >>"$adapter_file"
-  adapter_contents "$id" >>"$adapter_file"
-  chmod 600 "$adapter_file" "$backup"
+  backup="$(adapter_contents "$id" | private_files merge-adapter "$adapter_file" "$STATE_ROOT/backups" "$id" "$(adapter_marker "$id")")"
   print -- "MERGED  [$id adapter] $adapter_file (backup: $backup)"
 }
 
@@ -191,7 +173,13 @@ apply_adapter() {
     managed) print -- "KEEP    [$id adapter] $(adapter_path "$id")" ;;
     missing) create_adapter "$id" ;;
     user-owned)
-      (( MERGE_EXISTING )) && backup_and_append "$id" || print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      if (( MERGE_EXISTING )); then
+        backup_and_append "$id"
+      else
+        print -- "HOLD    [$id adapter] existing user-owned file: $(adapter_path "$id")"
+      fi
+      ;;
+    unsafe) print -- "HOLD    [$id adapter] unsafe adapter entry: $(adapter_path "$id")"
       ;;
   esac
 }

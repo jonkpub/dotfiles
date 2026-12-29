@@ -5,7 +5,8 @@ setopt errexit nounset pipefail
 
 ROOT="$0:A:h:h"
 HELPER="$ROOT/bin/agent-context"
-TEMP_ROOT="$(mktemp -d "$TMPDIR/agent-context-test.XXXXXX")"
+unset XDG_STATE_HOME
+TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/agent-context-test.XXXXXX")"
 TEMP_ROOT="$TEMP_ROOT:A"
 trap 'rm -rf -- "$TEMP_ROOT"' EXIT INT TERM
 
@@ -39,4 +40,38 @@ rg -Fq 'MERGED  [gemini adapter]' "$TEMP_ROOT/merge.out" || fail 'Gemini merge m
 rg -Fq '<!-- managed-by: workstation-agent-adapter-v1; adapter: gemini -->' "$test_home/.gemini/GEMINI.md" || fail 'Gemini marker missing'
 [[ -n "$(print -r -- "$test_home/.local/state/workstation/agent-adapters/backups"/gemini-*.md(N))" ]] || fail 'Gemini backup missing'
 
+# Unsafe leaf and parent entries are never a merge candidate.
+outside="$TEMP_ROOT/untouched.md"
+print -- '# untouched sentinel' >"$outside"
+rm -- "$test_home/.gemini/GEMINI.md"
+ln -s -- "$outside" "$test_home/.gemini/GEMINI.md"
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --json >"$TEMP_ROOT/unsafe.json"
+rg -Fq '"adapterState":"unsafe","readiness":"adapter-unsafe"' "$TEMP_ROOT/unsafe.json" || fail 'unsafe readiness was not classified'
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/unsafe.out"
+rg -Fq 'HOLD    [gemini adapter] unsafe adapter entry' "$TEMP_ROOT/unsafe.out" || fail 'symlink not held'
+rm -- "$test_home/.gemini/GEMINI.md"
+ln -- "$outside" "$test_home/.gemini/GEMINI.md"
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/hardlink.out"
+rg -Fq 'HOLD    [gemini adapter] unsafe adapter entry' "$TEMP_ROOT/hardlink.out" || fail 'hardlink not held'
+[[ "$(<"$outside")" == '# untouched sentinel' ]] || fail 'unsafe leaf modified outside data'
+rm -- "$test_home/.gemini/GEMINI.md"
+chmod 777 "$test_home/.gemini"
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply >"$TEMP_ROOT/shared.out"
+rg -Fq 'HOLD    [gemini adapter] unsafe adapter entry' "$TEMP_ROOT/shared.out" || fail 'shared parent not held'
+[[ ! -e "$test_home/.gemini/GEMINI.md" ]] || fail 'created file in shared parent'
+chmod 700 "$test_home/.gemini"
+print -- '# legitimate preferences' >"$test_home/.gemini/GEMINI.md"
+backup_dir="$test_home/.local/state/workstation/agent-adapters/backups"
+backup_count=( "$backup_dir"/gemini-*.md(N) )
+HOME="$test_home" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/second-merge.out"
+new_backups=( "$backup_dir"/gemini-*.md(N) )
+(( ${#new_backups} == ${#backup_count} + 1 )) || fail 'backup was clobbered'
+print -- '# preferences remain' >"$test_home/.gemini/GEMINI.md"
+mkdir -p "$TEMP_ROOT/linked-state-target"
+ln -s "$TEMP_ROOT/linked-state-target" "$TEMP_ROOT/linked-state"
+if HOME="$test_home" XDG_STATE_HOME="$TEMP_ROOT/linked-state" PATH="$test_bin:/opt/homebrew/bin:/usr/bin:/bin" /bin/zsh "$HELPER" --apply --merge-existing >"$TEMP_ROOT/linked-state.out" 2>&1; then
+  fail 'expected linked backup state refusal'
+fi
+[[ "$(<"$test_home/.gemini/GEMINI.md")" == '# preferences remain' ]] || fail 'adapter modified without a safe backup'
+[[ ! -e "$TEMP_ROOT/linked-state-target/workstation" ]] || fail 'backup followed linked ancestor'
 print -- 'agent-context tests: PASS'

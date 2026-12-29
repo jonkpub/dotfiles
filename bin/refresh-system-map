@@ -81,62 +81,20 @@ ORGANIZATION_POLICY="$DOTFILES_DIR/config/workstation/organization.md"
 OUTPUT_DIR="$HOME/.local/share/workstation"
 OUTPUT_FILE="$OUTPUT_DIR/SYSTEM_MAP.md"
 
-map_is_owned() {
-  local file="$1" first_line
-  [[ -f "$file" && ! -L "$file" ]] || return 1
-  IFS= read -r first_line < "$file" || return 1
-  [[ "$first_line" == "$MANAGED_MARKER" ]]
+MAP_STATE="$(private_files map-state "$OUTPUT_FILE" "$MANAGED_MARKER")" || {
+  print -u2 -- "${PROGRAM}: refusing unsafe output directory ancestor or file: $OUTPUT_FILE"; exit 1
 }
-
-legacy_map_is_recognized() {
-  local file="$1"
-  [[ -f "$file" && ! -L "$file" ]] || return 1
-  grep -Fqx '# System Map' "$file" &&
-    grep -Fqx 'Map scope: local, private, and safe for ordinary agent context.' "$file" &&
-    grep -Fqx '## Current workstation' "$file" &&
-    grep -Fqx '## File and project placement' "$file" &&
-    grep -Fqx '## Working rules' "$file" &&
-    grep -Fqx '## Refresh policy' "$file"
-}
-
-directory_chain_is_safe() {
-  local component path="$HOME" relative="${OUTPUT_DIR#$HOME/}"
-  for component in ${(s:/:)relative}; do
-    path="$path/$component"
-    if [[ -e "$path" || -L "$path" ]]; then
-      [[ -d "$path" && ! -L "$path" ]] || return 1
-    fi
-  done
-}
-
-if ! directory_chain_is_safe; then
-  print -u2 -- "${PROGRAM}: refusing unsafe output directory ancestor: $OUTPUT_DIR"; exit 1
-fi
-if [[ -e "$OUTPUT_FILE" || -L "$OUTPUT_FILE" ]] && ! map_is_owned "$OUTPUT_FILE"; then
-  if [[ "$MODE" != "adopt-legacy" ]] || ! legacy_map_is_recognized "$OUTPUT_FILE"; then
-    print -u2 -- "${PROGRAM}: refusing to replace non-owned system map: $OUTPUT_FILE"; exit 1
-  fi
-fi
-
 if [[ "$MODE" == "adopt-legacy" ]]; then
-  if map_is_owned "$OUTPUT_FILE"; then
-    print -u2 -- "${PROGRAM}: system map is already managed: $OUTPUT_FILE"; exit 1
-  fi
-  if ! legacy_map_is_recognized "$OUTPUT_FILE"; then
-    print -u2 -- "${PROGRAM}: refusing to adopt an unrecognized map: $OUTPUT_FILE"; exit 1
+  if [[ "$MAP_STATE" != legacy ]]; then
+    print -u2 -- "${PROGRAM}: refusing to adopt an unrecognized or already managed map: $OUTPUT_FILE"; exit 1
   fi
   print -- "ADOPT $OUTPUT_FILE"
-  TEMP_FILE="$(mktemp "$OUTPUT_DIR/.SYSTEM_MAP.md.XXXXXXXX")"
-  trap '[[ -n "${TEMP_FILE:-}" ]] && rm -f -- "$TEMP_FILE"' EXIT INT TERM
-  { print -- "$MANAGED_MARKER"; cat -- "$OUTPUT_FILE"; } >"$TEMP_FILE"
-  chmod 600 "$TEMP_FILE"
-  if ! directory_chain_is_safe || ! legacy_map_is_recognized "$OUTPUT_FILE"; then
-    print -u2 -- "${PROGRAM}: map changed during legacy adoption"; exit 1
-  fi
-  mv -f -- "$TEMP_FILE" "$OUTPUT_FILE"
-  TEMP_FILE=""
+  private_files write-map "$OUTPUT_FILE" "$MANAGED_MARKER" legacy </dev/null
   print -- "adopted legacy local system map: $OUTPUT_FILE"
   exit 0
+fi
+if [[ "$MAP_STATE" != missing && "$MAP_STATE" != managed ]]; then
+  print -u2 -- "${PROGRAM}: refusing to replace non-owned system map: $OUTPUT_FILE"; exit 1
 fi
 
 typeset -a planned_directories
@@ -160,40 +118,6 @@ if [[ "$MODE" == "check" ]]; then
   print -- "System-map preflight complete; no files were changed."
   exit 0
 fi
-
-typeset -a created_directories
-typeset -i output_directory_created=0
-rollback_directories() {
-  local rollback_directory
-  for rollback_directory in ${(O)created_directories}; do
-    rmdir -- "$rollback_directory" 2>/dev/null || true
-  done
-}
-for directory in "$HOME/.local" "$HOME/.local/share" "$OUTPUT_DIR"; do
-  if [[ ! -e "$directory" && ! -L "$directory" ]]; then
-    parent="${directory:h}"
-    if [[ ! -d "$parent" || -L "$parent" ]]; then
-      print -u2 -- "${PROGRAM}: output parent changed during apply: $parent"
-      rollback_directories; exit 1
-    fi
-    mkdir -- "$directory"
-    created_directories+=("$directory")
-    [[ "$directory" == "$OUTPUT_DIR" ]] && output_directory_created=1
-  elif [[ ! -d "$directory" || -L "$directory" ]]; then
-    print -u2 -- "${PROGRAM}: output directory changed during apply: $directory"
-    rollback_directories; exit 1
-  fi
-done
-(( output_directory_created )) && chmod 700 "$OUTPUT_DIR"
-
-TEMP_FILE=""
-REFRESH_SUCCESS=0
-cleanup() {
-  [[ -n "${TEMP_FILE:-}" ]] && rm -f -- "$TEMP_FILE"
-  (( REFRESH_SUCCESS )) || rollback_directories
-}
-trap cleanup EXIT INT TERM
-TEMP_FILE="$(mktemp "$OUTPUT_DIR/.SYSTEM_MAP.md.XXXXXXXX")"
 
 branch=$("$GIT_BIN" -C "$DOTFILES_DIR" branch --show-current 2>/dev/null || print "unknown")
 changes=$("$GIT_BIN" -C "$DOTFILES_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
@@ -260,22 +184,11 @@ if [[ -f "$summary" && ! -L "$summary" ]]; then
 fi
 agentd=no
 if [[ -f "$HOME/Projects/labs/agentd/STATUS.md" ]]; then agentd=yes; fi
-{
+map_content="$(
   print -r -- "$MANAGED_MARKER"
   "$planner" map "$refreshed_at" "$os" "$DOTFILES_DIR" "$branch" "$changes" \
     "$workstation_profile" "$publication_status" "$tailnet_status" "$exchange_status" \
     "$agentd" "${(j: :)available}" "$(<"$ORGANIZATION_POLICY")" "${(F)helpers}" "${(F)skills}" "$maintenance"
-} >"$TEMP_FILE"
-grep -Fxq '## Refresh policy' "$TEMP_FILE" || exit 1
-chmod 600 "$TEMP_FILE"
-
-if ! directory_chain_is_safe; then
-  print -u2 -- "${PROGRAM}: output directory changed during apply"; exit 1
-fi
-if [[ -e "$OUTPUT_FILE" || -L "$OUTPUT_FILE" ]] && ! map_is_owned "$OUTPUT_FILE"; then
-  print -u2 -- "${PROGRAM}: system map changed to a non-owned path during apply"; exit 1
-fi
-mv -f -- "$TEMP_FILE" "$OUTPUT_FILE"
-TEMP_FILE=""
-REFRESH_SUCCESS=1
+)"
+print -r -- "$map_content" | private_files write-map "$OUTPUT_FILE" "$MANAGED_MARKER" "$MAP_STATE"
 print -- "refreshed local system map: $OUTPUT_FILE"

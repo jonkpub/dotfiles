@@ -60,14 +60,7 @@ if (( ${#fields} != 2 )); then
 fi
 TARGET="$HOME/$fields[1]"
 PROJECT_NOTE=$fields[2]
-for parent in "$HOME/Projects" "${TARGET:h}"; do
-  [[ ! -L "$parent" ]] || { print -u2 -- "Unsafe project parent: $parent"; exit 1; }
-done
-
-if [[ -e "$TARGET" || -L "$TARGET" ]]; then
-  print -u2 -- "$PROGRAM: target already exists; refusing to reuse it: $TARGET"
-  exit 1
-fi
+private_files project-check "$TARGET"
 
 README="$TARGET/README.md"
 print -- "mode: $MODE"
@@ -82,8 +75,11 @@ if [[ "$MODE" == dry-run ]]; then
   exit 0
 fi
 
-mkdir -p -- "${TARGET:h}"
-mkdir -- "$TARGET"
+GIT_BIN=""
+if [[ "$KIND" == project ]]; then
+  GIT_BIN="$(command -v git || true)"
+  [[ -n "$GIT_BIN" ]] || { print -u2 -- "$PROGRAM: Git is required for durable projects"; exit 1; }
+fi
 {
   print -- "# $NAME"
   print
@@ -93,12 +89,6 @@ mkdir -- "$TARGET"
   print
   print -- '- Created as agent-owned work.'
   print -- '- Add project-specific goals, decisions, and verification notes here.'
-} >"$README"
-
-if [[ "$KIND" == project ]]; then
-  GIT_BIN="$(command -v git || true)"
-  [[ -n "$GIT_BIN" ]] || { print -u2 -- "$PROGRAM: Git is required for durable projects"; exit 1; }
-  "$GIT_BIN" -C "$TARGET" init -q -b main
-fi
+} | private_files project-create "$TARGET" "$GIT_BIN"
 
 print -- "Created $KIND project: $TARGET"
