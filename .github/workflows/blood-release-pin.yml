@@ -3,6 +3,13 @@ on:
   schedule:
     - cron: '17 9,21 * * *'
   workflow_dispatch:
+    inputs:
+      validate_only:
+        description: Test the current pin without publishing
+        type: boolean
+        default: false
+  pull_request:
+    paths: ['.github/workflows/blood-release-pin.yml', '.github/workflows/environment-profiles.yml', 'environments/test-*.sh', 'environments/test_candidate_gate.py', 'bin/build-blood-tools', 'tools.js', 'build/blood.js', 'core/SHA256SUMS']
 permissions:
   contents: read
 concurrency:
@@ -10,12 +17,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
       changed: ${{ steps.refresh.outputs.changed }}
       base: ${{ steps.refresh.outputs.base }}
+      expected: ${{ steps.refresh.outputs.expected }}
+      check: ${{ steps.refresh.outputs.check }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,27 +33,42 @@ jobs:
         id: refresh
         run: |
           echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          python3 environments/refresh_blood_pin.py
-          if git diff --quiet; then echo 'changed=false' >> "$GITHUB_OUTPUT"; else echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+          # PRs and validation-only dispatches never discover or publish a new pin.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$VALIDATE_ONLY" != true ]]; then
+            python3 environments/refresh_blood_pin.py
+          fi
+          expected=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
+          [[ "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "expected=$expected" >> "$GITHUB_OUTPUT"
+          changed=false; check=false
+          if ! git diff --quiet; then changed=true; check=true; fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$VALIDATE_ONLY" == true ]]; then check=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "check=$check" >> "$GITHUB_OUTPUT"
+        env:
+          VALIDATE_ONLY: ${{ inputs.validate_only }}
       - name: Install test tools
-        if: steps.refresh.outputs.changed == 'true'
+        if: steps.refresh.outputs.check == 'true'
         run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        if: steps.refresh.outputs.changed == 'true'
+        if: steps.refresh.outputs.check == 'true'
         with:
           node-version: 24
       - name: Verified compiler, migration and test gates
-        if: steps.refresh.outputs.changed == 'true'
+        if: steps.refresh.outputs.check == 'true'
         run: |
           old=$(git show HEAD:core/SHA256SUMS | sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p')
           new=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
           export OLD_BLOOD="$old" NEW_BLOOD="$new"
           bin/with-blood --fetch bash -eu -o pipefail -c '
             blood --version
-            for dir in core dashboard; do
-              (cd "$dir"; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
-            done
-            (cd dashboard; blood pkg update; blood check)
+            [[ $(blood --version) == "blood $NEW_BLOOD "* ]]
+            if [[ "$OLD_BLOOD" != "$NEW_BLOOD" ]]; then
+              for dir in core dashboard; do
+                (cd "$dir"; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
+              done
+              (cd dashboard; blood pkg update; blood check)
+            fi
             bin/build-core
             bin/build-blood-tools
             stage=$(mktemp -d "$PWD/.build/dashboard.XXXXXXXX")
@@ -69,14 +93,62 @@ jobs:
           git diff --check
           git diff --binary > "$RUNNER_TEMP/blood-pin.patch"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.refresh.outputs.changed == 'true'
+        if: steps.refresh.outputs.check == 'true'
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}/blood-pin.patch
           retention-days: 1
-  publish:
+  clean-home:
     needs: validate
-    if: needs.validate.outputs.changed == 'true'
+    if: needs.validate.outputs.check == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}
+      - name: Run real candidate headless and agent setup
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
+          bash environments/test-clean-home.sh "$EXPECTED" "$RUNNER_TEMP/blood-pin.patch"
+  macos-stack:
+    needs: validate
+    if: needs.validate.outputs.check == 'true'
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - name: Build and test actual candidate using Thorn
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          test -f "$RUNNER_TEMP/blood-pin.patch"
+          if [[ -s "$RUNNER_TEMP/blood-pin.patch" ]]; then
+            git apply --check "$RUNNER_TEMP/blood-pin.patch"
+            git apply "$RUNNER_TEMP/blood-pin.patch"
+          fi
+          bash environments/test-macos-blood-stack.sh "$EXPECTED"
+  publish:
+    needs: [validate, clean-home, macos-stack]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.validate.outputs.changed == 'true' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
