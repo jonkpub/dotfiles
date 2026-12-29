@@ -48,9 +48,11 @@ provider-specific setup guidance; explicitly select the provider only when known
 ## Repository branches
 
 For personally owned repositories, preserve the existing default stable branch
-(`main` or `master`) and maintain a separate `dev` integration branch. Initialize
-a new repository's stable branch, make its first reviewed commit, then create
-`dev` from that commit. Never rename a default branch merely to standardize it.
+(normally `main` or `master`) and maintain a separate `dev` integration branch.
+Initialize a new repository's stable branch, make its first reviewed commit,
+then create `dev` from that commit. Never rename an existing nonstandard default
+merely to standardize it; if its `dev` is missing, preview with `--base EXACT_DEFAULT`
+and require `--expect EXACT_SHA` from the preview when applying.
 
 - Inspect Git status and the remote refs before starting. Preserve existing
   local work and branches; do not reset, force-push, delete, or silently advance

@@ -61,7 +61,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 ### Repository branch policy
 
 The shared [agent context](AGENTS.md#repository-branches) treats the existing
-default `main` or `master` as stable, with `dev` for integration and focused
+default (usually `main` or `master`) as stable, with `dev` for integration and focused
 feature PRs. Stable remains the release branch. Existing branches and open PRs
 are not rewritten.
 
@@ -76,12 +76,22 @@ workspace branches OWNER/REPO --apply --expect SHA_FROM_PREVIEW
 The command requires Python 3 and GitHub CLI only when invoked. It is a dry run
 by default, creates only a missing remote `dev` ref at the existing stable
 commit, and refuses non-owned repos, forks, archived repos, an occupied
-`dev/` namespace, empty repositories, and unsupported default branches.
+`dev/` namespace and empty repositories. For an existing nonstandard default
+branch, preview with `--base EXACT_DEFAULT`; creation requires the identical
+base and the SHA from preview:
+
+```sh
+workspace branches OWNER/REPO --base EXACT_DEFAULT
+workspace branches OWNER/REPO --base EXACT_DEFAULT --apply --expect SHA_FROM_PREVIEW
+```
+
+A repository with an existing `dev` is already compliant with the branch-presence
+policy, including those with a nonstandard default; it is never modified.
 It never uploads local files, changes the default branch, or updates an
 existing `dev`. For a new repository, use the helper after the first stable
 commit has been authorized and published. Setup and provider installation do
 not run this command. Use the full SHA printed in the preview to pin creation;
-`--expect` is optional with `--apply`.
+`--expect` is optional only for `main` or `master`.
 
 Use `bin/workspace` directly until `~/.local/bin` is on PATH. Config opens the
 repository source in your editor. **Linked** files use it immediately.

@@ -13,7 +13,7 @@ usage() {
 workspace setup [--apply] [--daily] [--host] [--no-sync]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
 workspace configs | edit NAME
-workspace branches OWNER/REPO [--apply] [--expect SHA]
+workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
 workspace apps [--apply] | code | graft | pdf FILE | dictate | vocabulary --apply | route
 Setup previews by default. Apps, daily sync and vocabulary are opt-in.
 USAGE

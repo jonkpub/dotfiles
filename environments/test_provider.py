@@ -48,6 +48,30 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual((home/'.codex/AGENTS.md').read_text(),'private')
             self.assertIn('no provider',provider.bridge(home,'cursor'))
 
+    def test_shared_branch_policy_reaches_provider_context_bridges(self):
+        # Agent profile setup links home AGENTS.md to the tracked source; cloud
+        # providers use the same canonical .agent install, then these bridges.
+        # Test the real policy text, not a duplicated provider-specific copy.
+        root = Path(__file__).resolve().parent.parent
+        shared = root / 'AGENTS.md'
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / 'AGENTS.md').symlink_to(shared)
+            for name, relative in (('codex', '.codex/AGENTS.md'),
+                                   ('opencode', '.config/opencode/AGENTS.md')):
+                with self.subTest(provider=name):
+                    self.assertIn('bridged', provider.bridge(home, name))
+                    adapter = home / relative
+                    self.assertEqual(adapter.resolve(), shared)
+                    self.assertIn('## Repository branches', adapter.read_text())
+                    self.assertIn('workspace branches OWNER/REPO', adapter.read_text())
+            self.assertIn('bridged', provider.bridge(home, 'antigravity'))
+            self.assertIn('@~/AGENTS.md', (home / '.gemini/GEMINI.md').read_text())
+            self.assertIn('## Repository branches', (home / 'AGENTS.md').read_text())
+            self.assertIn('no provider', provider.bridge(home, 'cursor'))
+            self.assertIn('AGENTS.md', provider.GUIDANCE['cursor'])
+            self.assertFalse((home / '.cursor').exists())
+
     def test_cli_auto_bridge_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

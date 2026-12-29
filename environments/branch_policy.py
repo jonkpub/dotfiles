@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 STABLE = {"main", "master"}
 DEV_REF = "refs/heads/dev"
@@ -54,12 +55,26 @@ def dev_state(api, prefix):
     return None
 
 
-def run(repository, apply=False, expected=None, api=gh_api, emit=print):
+def valid_branch(branch):
+    # Git ref components must be safe both as a ref and as URL path segments.
+    return (
+        isinstance(branch, str) and bool(branch) and branch != "@"
+        and not branch.startswith("-") and not branch.endswith(".")
+        and ".." not in branch and "@{" not in branch
+        and not re.search(r"[\x00-\x20\x7f~^:?*\[\\]", branch)
+        and all(part and not part.startswith(".") and not part.endswith(".lock")
+                for part in branch.split("/"))
+    )
+
+
+def run(repository, apply=False, expected=None, base=None, api=gh_api, emit=print):
     match = REPO.fullmatch(repository)
     if not match or match.group(2) in (".", ".."):
         raise PolicyError("name exactly one GitHub repository as OWNER/REPO")
     if expected is not None and (not apply or not SHA.fullmatch(expected)):
         raise PolicyError("--expect requires --apply and a full lowercase commit SHA")
+    if base is not None and not valid_branch(base):
+        raise PolicyError("--base must be an exact valid branch name")
     owner, _ = match.groups()
     # Explicit naming is the per-repository allowlist. Require the authenticated
     # personal owner, not collaborator, organization access or inherited fork.
@@ -83,17 +98,26 @@ def run(repository, apply=False, expected=None, api=gh_api, emit=print):
     if any(repo.get(flag) is not False for flag in ("fork", "archived", "disabled")):
         raise PolicyError("fork, archived, disabled or unknown repository state; refusing changes")
     stable = repo.get("default_branch")
-    if not isinstance(stable, str) or stable not in STABLE:
-        raise PolicyError("default stable branch must already be main or master; refusing to rename it")
     existing = dev_state(api, prefix)
     if existing:
         emit(f"{repository}: dev already exists at {existing}; unchanged")
         return
+    if not valid_branch(stable):
+        raise PolicyError("GitHub did not report a valid default branch; refusing changes")
+    if base is not None and base != stable:
+        raise PolicyError("--base must match the repository's current exact default branch")
+    if stable not in STABLE and base is None:
+        raise PolicyError("nonstandard default branch; specify its exact name with --base (no rename)")
+    if stable not in STABLE and apply and expected is None:
+        raise PolicyError("nonstandard default requires --expect with the SHA from preview")
     # An empty repository has no stable commit, even if default_branch names one.
-    tip = as_commit_ref(api(f"{prefix}/git/ref/heads/{stable}"), f"refs/heads/{stable}")
+    # Quote each path character safely; slash separators are part of the ref.
+    tip = as_commit_ref(api(f"{prefix}/git/ref/heads/{quote(stable, safe='/')}"), f"refs/heads/{stable}")
     emit(f"{repository}: create dev from {stable} at {tip}")
     if not apply:
-        emit("dry run only; use --apply to create dev (optionally --expect with this SHA)")
+        emit("dry run only; use --apply to create dev"
+             + (" with --base and --expect with this SHA" if stable not in STABLE
+                else " (optionally --expect with this SHA)"))
         return
     if expected is not None and expected != tip:
         raise PolicyError("stable tip changed since the planned SHA; preview again")
@@ -117,7 +141,7 @@ def run(repository, apply=False, expected=None, api=gh_api, emit=print):
     found = dev_state(api, prefix)
     if found != tip:
         raise PolicyError("dev creation response received, but exact branch tip not verified; no further changes")
-    emit(f"{repository}: dev verified at {found}; {stable} remains the default")
+    emit(f"{repository}: dev verified at {found}; no default branch change requested")
 
 
 def main():
@@ -125,9 +149,10 @@ def main():
     parser.add_argument("repository", metavar="OWNER/REPO", help="explicit GitHub target; no bulk discovery")
     parser.add_argument("--apply", action="store_true", help="create the missing remote dev ref")
     parser.add_argument("--expect", metavar="SHA", help="require stable to match a previously planned tip")
+    parser.add_argument("--base", metavar="BRANCH", help="exact existing default branch; required for nonstandard defaults")
     args = parser.parse_args()
     try:
-        run(args.repository, args.apply, args.expect)
+        run(args.repository, args.apply, args.expect, args.base)
     except PolicyError as exc:
         print(f"branch policy: {exc}", file=sys.stderr)
         return 1

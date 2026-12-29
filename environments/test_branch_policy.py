@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 import subprocess
 import json
 import os
@@ -41,7 +42,7 @@ class Fixture:
             return self.repo
         if endpoint == f"{PREFIX}/git/matching-refs/heads/dev" and method == "GET":
             return list(self.rows) if isinstance(self.rows, list) else self.rows
-        if endpoint == f"{PREFIX}/git/ref/heads/{self.repo['default_branch']}" and method == "GET":
+        if endpoint == f"{PREFIX}/git/ref/heads/{quote(self.repo['default_branch'], safe='/')}" and method == "GET":
             if self.empty:
                 raise PolicyError("empty")
             return ref(self.repo["default_branch"], self.tip)
@@ -58,8 +59,8 @@ class Fixture:
             return self.rows[-1]
         raise AssertionError(f"unexpected API call: {endpoint}, {method}")
 
-    def run(self, apply=False, expected=None, repo=REPO):
-        return run(repo, apply, expected, api=self.api, emit=self.output.append)
+    def run(self, apply=False, expected=None, repo=REPO, base=None):
+        return run(repo, apply, expected, base, api=self.api, emit=self.output.append)
 
     def writes(self):
         return [row for row in self.calls if row[1] != "GET"]
@@ -84,7 +85,7 @@ class BranchPolicyTests(unittest.TestCase):
                 self.assertEqual(f.writes(), [(f"{PREFIX}/git/refs", "POST", {"ref": DEV_REF, "sha": TIP})])
                 self.assertEqual(f.rows, [ref("dev")])
                 self.assertEqual(f.calls[-1][0], f"{PREFIX}/git/matching-refs/heads/dev")
-                self.assertIn(f"{stable} remains the default", f.output[-1])
+                self.assertIn("no default branch change requested", f.output[-1])
                 f.run(True)
                 self.assertEqual(len(f.writes()), 1)
 
@@ -139,11 +140,58 @@ class BranchPolicyTests(unittest.TestCase):
                         f.run(True)
                     self.assertEqual(f.writes(), [])
 
-    def test_missing_or_nonstandard_stable_and_empty_refused(self):
-        f = Fixture("trunk")
-        with self.assertRaisesRegex(PolicyError, "main or master"):
+    def test_nonstandard_default_requires_explicit_base_and_pinned_sha(self):
+        for stable in ("lilybranch", "feature/coastal-learning-world", "integration/aurora", "integration/multi-game"):
+            with self.subTest(stable=stable):
+                f = Fixture(stable)
+                with self.assertRaisesRegex(PolicyError, "nonstandard default"):
+                    f.run()
+                with self.assertRaisesRegex(PolicyError, "nonstandard default"):
+                    f.run(True)
+                with self.assertRaisesRegex(PolicyError, "exact default"):
+                    f.run(True, TIP, base="other")
+                with self.assertRaisesRegex(PolicyError, "requires --expect"):
+                    f.run(True, base=stable)
+                with self.assertRaisesRegex(PolicyError, "stable tip changed"):
+                    f.run(True, OTHER, base=stable)
+                f.run(base=stable)
+                self.assertIn(f"create dev from {stable} at {TIP}", f.output[-2])
+                self.assertEqual(f.writes(), [])
+                f.run(True, TIP, base=stable)
+                self.assertEqual(f.rows, [ref("dev")])
+                self.assertEqual(len(f.writes()), 1)
+                self.assertIn("no default branch change requested", f.output[-1])
+
+    def test_existing_dev_reported_even_when_default_is_nonstandard(self):
+        for stable in ("integration/aurora", "dev", None):
+            with self.subTest(stable=stable):
+                f = Fixture(stable)
+                f.rows = [ref("dev", OTHER)]
+                f.run(True)
+                self.assertEqual(f.rows, [ref("dev", OTHER)])
+                self.assertEqual(f.writes(), [])
+                self.assertIn("unchanged", f.output[-1])
+
+    def test_nonstandard_default_url_ref_escaped_safely(self):
+        f = Fixture("integration/feature#5")
+        f.run(True, TIP, base="integration/feature#5")
+        self.assertIn((f"{PREFIX}/git/ref/heads/integration/feature%235", "GET", None), f.calls)
+        self.assertEqual(f.rows, [ref("dev")])
+
+    def test_invalid_default_or_base_refused(self):
+        for branch in ("", "x/?query", "x/../trunk", "x/.git", "x//y", "x.lock",
+                       "-x", "x@{y", "x y", "x\ny", "x\\y"):
+            with self.subTest(branch=branch):
+                f = Fixture(branch)
+                with self.assertRaises(PolicyError):
+                    f.run(True, TIP, base=branch)
+                self.assertEqual(f.calls, [])
+        f = Fixture("x/../trunk")
+        with self.assertRaisesRegex(PolicyError, "valid default branch"):
             f.run(True)
         self.assertEqual(f.writes(), [])
+
+    def test_empty_refused(self):
         f = Fixture()
         f.empty = True
         with self.assertRaises(PolicyError):
