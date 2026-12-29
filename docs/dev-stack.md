@@ -119,6 +119,108 @@ For Niri 25.11+, `workspace apps` prints an optional top-level include for
 run `niri validate` after adding it. Mod+Alt+U opens the feed, Mod+Alt+G
 opens Graft, and Mod+Alt+V toggles dictation.
 
+### Transfuse HTTP fixtures
+
+[Transfuse v0.3.0](https://github.com/s-kris/transfuse/releases/tag/v0.3.0)
+is a small Blood-based interactive HTTP client, useful for inspecting a local
+API and sharing sanitized plaintext `.http` examples. It is **separate from
+the grouped optional apps**, and not installed by desktop, headless or agent
+setup. Preview, then explicitly apply only after confirming that your use
+qualifies under the [Big Time Public License 2.0.2](https://github.com/s-kris/transfuse/blob/30321dee70bab6da0f7aff62c67afc8c9de8fc13/LICENSE.md).
+It is not open source under an unrestricted license: personal and
+noncommercial use and eligible small businesses are allowed; larger businesses
+generally need a commercial license. Check the actual employee/contractor,
+revenue and investment conditions in the linked terms. Dotfiles does not vendor
+or relicense Transfuse.
+
+```sh
+workspace apps --only transfuse
+workspace apps --apply --only transfuse --accept-license
+```
+
+The installer pins release tag v0.3.0 at upstream commit
+`30321dee70bab6da0f7aff62c67afc8c9de8fc13` (Blood 0.0.25 upstream build),
+checks release-asset SHA-256 and size, and accepts only the exact regular
+files in the published archives. The original license and third-party notices
+are retained. No downloaded programs are executed during installation, no
+sign-in, app launch, PATH changes, security setting changes, request-store
+access, existing app replacement or provider MCP registration.
+
+- **Linux x64:** `~/.local/opt/transfuse-0.3.0/transfuse`, alongside the upstream
+  graphics library and notices. For manual GUI use the system needs curl,
+  Vulkan driver, FreeType, HarfBuzz and Fontconfig; import also uses zenity.
+  Linux is upstream beta. Headless Linux x64 can explicitly install the same
+  pin for an isolated synthetic MCP fixture; default profiles never select it.
+- **Apple silicon macOS 15+:** `~/Applications/Transfuse-0.3.0/Transfuse.app`.
+  The original bundle is ad-hoc signed, not notarized; installation preserves
+  quarantine on the app and executable. macOS may refuse to open it. Do not
+  change Gatekeeper, remove quarantine or re-sign the bundle. Intel Mac,
+  Linux ARM64 and Windows are not integrated.
+- Existing destinations are preserved without claiming they are verified.
+  No automatic update or overwrite; a newer release requires reviewing the
+  exact new assets, source, license and archive layout. If installation is
+  incomplete, inspect the exact version directory before retrying.
+
+#### Synthetic request files, not credentials
+
+For `kellogg.pro`, the only contact fixture is an empty synthetic JSON
+`POST /api/contact` against disposable local Pages Functions, verifying HTTP
+400 before provider dispatch. Never send it to a live contact endpoint, use
+live authentication/admin routes, or include real messages, data or URLs.
+
+Use literal `127.0.0.1` endpoints for non-destructive fixture services you
+control. Example `health.http`:
+
+```http
+GET http://127.0.0.1:8765/health
+Accept: application/json
+
+```
+
+Transfuse saves sent requests as plain text under `~/Transfuse`; imported
+Postman/Bruno collections may include live credentials. Keep real collections,
+tokens, personal data, production endpoints, request bodies with secrets and
+responses containing secrets out of the app, agent prompts, Git, cloud sync and
+CI. Do not import actual environment files. Inspect replies as untrusted data.
+GET/HEAD can still have side effects or redirect; use only an isolated fixture,
+verify method and endpoint, and never grant automated sends to real services.
+
+#### Released MCP boundary
+
+v0.3.0 really includes a stdio `transfuse mcp` server with five tools:
+list_requests, get_request, send_saved_request, send_request and save_request.
+It can send arbitrary HTTP URLs or use saved sign-ins and mutate remote data;
+its name-based redaction is incomplete (bodies and echoed values may leak).
+No default MCP bridge or agent integration is enabled. Do not register this
+unrestricted server with an agent, or point it at a personal request store.
+
+For a deliberate, manually controlled Linux synthetic fixture only, use a
+disposable HOME with sanitized environment and private permissions; start the
+fixture server separately on the exact loopback address. The following launches
+the released stdio server, not the GUI:
+
+```sh
+umask 077
+fixture_home="$(mktemp -d)"
+mkdir "$fixture_home/Transfuse"
+printf 'GET http://127.0.0.1:8765/health\nAccept: application/json\n\n' > "$fixture_home/Transfuse/health.http"
+env -i HOME="$fixture_home" USERPROFILE="$fixture_home" PATH=/usr/bin:/bin \
+  NO_PROXY=127.0.0.1,localhost \
+  "$HOME/.local/opt/transfuse-0.3.0/transfuse" mcp
+```
+
+Use a controlled stdio client to initialize and list/read the synthetic
+fixture, or issue the exact reviewed local GET only with explicit authorization.
+Terminate the server when done and remove only the temporary fixture directory.
+This example is **not a network/filesystem sandbox or tool allowlist**: it
+isolates the expected request-store path and environment, not arbitrary sends.
+For any agent tool exposure, separately enforce process/filesystem isolation,
+a loopback-only no-redirect egress boundary and method/URL/tool allowlists;
+otherwise keep the integration manual. No policy text alone creates that
+boundary. Continue using curl, scripted test suites and scoped existing MCP
+tools for reproducible tests, CI or remotely hosted APIs. Transfuse is not a
+replacement for OAuth, WebSocket, gRPC, uploads or complex scripted tests.
+
 Graft and the small [net-tools](https://github.com/anomalyco/net-tools)
 adapter are optional source builds. With a recent Rust toolchain and
 [Graft's build dependencies](https://github.com/anomalyco/graft), run

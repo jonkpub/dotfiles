@@ -5,8 +5,18 @@ setopt errexit nounset pipefail
 root="${0:A:h:h}"
 apply=no only=all
 if [[ ${1:-} == --apply ]]; then apply=yes; shift; fi
+# The restricted-license Transfuse app is never part of the grouped install.
+# Dispatch before desktop/Homebrew selection, including explicit Linux fixture use.
+if [[ $# -ge 2 && "$1" == --only && "$2" == transfuse ]]; then
+  shift 2
+  typeset -a selected
+  selected=()
+  [[ "$apply" == yes ]] && selected+=(--apply)
+  exec python3 -I "$root/lib/transfuse_install.py" "${selected[@]}" "$@"
+fi
 if [[ $# == 2 && "$1" == --only && "$2" == (opencode|hex|darkline|darkline-cli) ]]; then only="$2"; shift 2; fi
-(( $#==0 )) || { print -u2 'Usage: workspace apps [--apply] [--only opencode|hex|darkline|darkline-cli]'; exit 2; }
+(( $#==0 )) || { print -u2 'Usage: workspace apps [--apply] [--only opencode|hex|darkline|darkline-cli]
+       workspace apps [--apply] --only transfuse [--accept-license]'; exit 2; }
 os="$(uname -s)"
 case "$(uname -m)" in
   x86_64) arch=x64 ;;
@@ -25,6 +35,7 @@ case "$os" in
   *) exit 2 ;;
 esac
 fi
+if [[ "$only" == all ]]; then print 'Transfuse 0.3.0 is separate: workspace apps --only transfuse (explicit license opt-in)'; fi
 print 'Keep existing commands. No sign-in, model download, autostart or changes to existing settings.'
 [[ "$apply" == yes ]] || exit 0
 if [[ "$os" == Darwin ]] && command -v brew >/dev/null; then

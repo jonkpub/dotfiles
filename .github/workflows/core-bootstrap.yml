@@ -83,6 +83,7 @@ jobs:
       - name: Validate and test the portable core
         run: |
           export TMPDIR="${TMPDIR:-/tmp}"
+          python3 -m unittest discover -s environments -p 'test_transfuse.py'
           for script in bin/* tests/*.zsh; do
             if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
           done
@@ -110,6 +111,7 @@ jobs:
       - name: Validate native descriptor and ACL behavior
         run: |
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
+          python3 -m unittest discover -s environments -p 'test_transfuse.py'
           zsh tests/private-file-test.zsh
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh
