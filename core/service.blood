@@ -63,7 +63,8 @@ fn adapter(root: str, op: str) -> str needs { std.sys.Process, std.sys.Fs, std.s
             let name = unwire(op[6..op.len()])?
             if feature_off("search") { return feature_disabled("search") }
             if name.len()<2 || name.len()>224 || name != cell(name) { fail problem("Invalid filename") }
-            return search_index(root,"index:$name",true)?
+            // Root can display five suggestions. Do not send the full Files list.
+            return search_index(root,"index:$name",true,5)?
         }
         return search_files(root,unwire(op[5..op.len()])?,true)?
     }

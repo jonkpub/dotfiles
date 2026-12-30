@@ -116,7 +116,9 @@ priv fn file_suggestions(s: State) -> plugin.View {
         let f = line.split("\t")
         let .Some(meta) = preview_info(f) else { continue }
         let excerpt = preview_text(s,f[0])
-        let text = if excerpt.is_empty() { "${f[2]} · ${meta.modified.split("T")[0]}" } else { excerpt.clone() }
+        // Compact Root rows can hide the accessory. Put the size and date
+        // before the path so a long folder name cannot push them offscreen.
+        let text = if excerpt.is_empty() { "${meta.size} · ${meta.modified.split("T")[0]} · ${f[2]}" } else { excerpt.clone() }
         let details = meta.kind != "indexed" && meta.kind != "ask"
         let menu: Vec<plugin.Action> = [plugin.action("preview",if details { "File details" } else { "Preview text" },icon: "eye")]
         items.push(plugin.item(f[0],f[1],subtitle: text,accessory: meta.size.clone(),

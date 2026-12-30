@@ -63,7 +63,8 @@ XML
   [[ "$("$sdk/.build/switchblade" --version)" == "switchblade ${tag#v} (local)" ]] ||
     { print -u2 'The built ARM64 launcher does not match the selected stable release.'; exit 1; }
   if [[ "${SWITCHBLADE_RUN_TESTS:-}" == batch ]]; then
-    # Same test inputs as the upstream Linux build, sized for the live VM.
+    # A live ISO stores both the object cache and the compiler database in
+    # RAM. Discard each batch's private copies without touching user caches.
     (cd "$sdk" && bash -eu <<'BASH'
 ROOT=$PWD
 source scripts/toolchain.sh
@@ -71,8 +72,13 @@ ensure_std_store
 mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
 tests+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
 for ((i=0; i<${#tests[@]}; i+=4)); do
-  "$BLOOD" --db .blood/store test "${tests[@]:i:4}"
-  rm -rf .blood/store/k2-tests
+  (
+    batch=$(mktemp -d "${TMPDIR:-/tmp}/switchblade-tests.XXXXXXXX")
+    trap 'rm -rf -- "$batch"' EXIT
+    printf 'SDK tests: starting at file %d of %d\n' "$((i+1))" "${#tests[@]}"
+    BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_CACHE_DIR="$batch/cache" \
+      "$BLOOD" --db "$batch/store" test "${tests[@]:i:4}"
+  )
 done
 bash scripts/test-linux-host.sh
 BASH

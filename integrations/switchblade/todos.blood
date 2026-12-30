@@ -104,6 +104,7 @@ priv fn task_save(mut s: State,op: str,id: str,title: str) needs { plugin.Store 
         return
     }
     s.tasks = move next
+    s.awaiting_filter_edit = true
     s.task_edit = ""
     s.task_draft = ""
     s.task_error = ""
@@ -221,7 +222,7 @@ priv fn task_view(s: State,findings: Vec<plugin.ListItem>,title: str,detail: str
     if !s.task_blocked && s.tasks.items.len()<TASK_LIMIT { menu.push(move add) }
     for a in panel_actions(s.page) { menu.push(a.clone()) }
     plugin.list(placeholder: if review { "Review · Filter tasks and findings…" } else { "Filter to-dos…" },
-        filter: .Host,sections: move sections,actions: move menu,detail: review,loading: s.pending.is_some(),
+        filter: panel_filter(s),sections: move sections,actions: move menu,detail: review,loading: s.pending.is_some(),
         can_go_back: true,error: s.task_error.clone(),
         empty: .Some(plugin.empty("No matching to-dos",message: "Clear the filter or add a task.",icon: "checkmark.circle")))
 }

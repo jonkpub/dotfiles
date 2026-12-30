@@ -53,12 +53,12 @@ build, use this command **instead** of the last line above:
 SWITCHBLADE_RUN_TESTS=batch bin/build-switchblade --linux-arm64
 ```
 
-This runs up to eight test files per invocation. Use a persistent build
-volume with room for compiler caches and temporary objects. A live ISO
-can store both in RAM. The 8 GiB test VM ran out of memory in three
-groups. We verified those files separately: one group in two batches of
-four and two groups after freeing the VM's disposable compiler cache.
-If the build exits early, give the guest more memory and rerun it.
+Batch mode runs up to four SDK test files at a time with one compiler
+worker, followed by the native host tests. Each batch uses a fresh compiler
+store and object cache under `TMPDIR`, then removes both. This takes longer
+but limits memory use on a live ISO. Choose a writable scratch directory
+outside the checkout. A persistent build volume helps if space is tight.
+
 The build adjusts the SDK target and updater fixtures for `linux-arm64`,
 removes display variables for clipboard tests and selects Noto Sans for
 font metrics. It leaves the upstream signature-checking tests enabled.
@@ -95,8 +95,8 @@ inspect both before proceeding.
 
 ## Reuse the verified build
 
-The last verified launcher was **v0.1.19**, upstream commit
-`2c2b99507e9f2e746a9eefec31c98e16cee9368f`, built with Blood 0.0.27,
+The last verified launcher was **v0.1.20**, upstream commit
+`c965d63343dcf76cd9dd92de07166436193af330`, built with Blood 0.0.28,
 Clang 19.1.7 and wgpu-native v29.0.1.1 in an Omarchy 4.6.3 ARM64 live VM.
 This is an unsigned local-channel build. It includes the launcher,
 notices, installer and README. It contains no paired module or service key.
@@ -186,8 +186,8 @@ done
 
 Look for `Omarchy` in the summary and `hyprctl` with the active desktop under
 Workspaces. Open [Widgets](dev-stack.md#dashboard-and-widgets) to arrange the
-three cards. If the service cannot see the compositor, run these commands from
-the active desktop and retry.
+Apps, Review and System cards. If the service cannot see the compositor,
+run these commands from the active desktop and retry.
 
 ```bash
 systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY XDG_CURRENT_DESKTOP

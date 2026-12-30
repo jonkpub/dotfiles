@@ -230,7 +230,7 @@ fn search_body_granted() -> str {
     "(scopes.content IN (1,2,3,4) AND (ext IN ('txt','md','blood','rs') OR (scopes.content IN (2,4) AND ext IN ('jpg','jpeg','png')) OR (ext='pdf' AND (scopes.content=4 OR (scopes.content=2 AND substr(catalog.sig,1,6)='layer:'))) OR (scopes.content=3 AND ext IN ('c','cc','cpp','h','hpp','go','java','js','jsx','py','swift','ts','tsx'))))"
 }
 
-fn search_index(root: str,query: str,interactive: bool = false) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+fn search_index(root: str,query: str,interactive: bool = false,limit: u64 = 80) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let out = "Indexed search\tApproved locations"
     let file = search_store(false)?
     if !exists(file) {
@@ -298,13 +298,32 @@ fn search_index(root: str,query: str,interactive: bool = false) -> str needs { s
         row(mut out,"files","Set up local search","Choose a folder in Files","Opt-in",search_hint(),"go")
         return out
     }
+    let hits = matches.lines()
+    let shown = Set.new<str>()
+    // Root usually needs one small access check. If too many of the best
+    // candidates have changed, check the remainder in one more batch.
+    // The first line is the scope count marker, not a catalog row.
+    let split = 1 + 2*limit
+    if hits.len() > split {
+        append_matches(root,mode,hits.slice(1,split),interactive,limit,mut shown,mut out)?
+        if shown.len() < limit {
+            append_matches(root,mode,hits.slice(split,hits.len()),interactive,limit,mut shown,mut out)?
+        }
+    } else { append_matches(root,mode,hits,interactive,limit,mut shown,mut out)? }
+    if metadata && shown.len() < limit { metadata_matches(root,file,term,mut out,mut shown)? }
+    if shown.is_empty() { row(mut out,"files","No current matches","Run bin/workspace-search refresh to reconcile changes","","","go") }
+    out
+}
+
+priv fn append_matches(root: str,mode: str,hits: Vec<str>,interactive: bool,limit: u64,mut shown: Set<str>,mut out: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let checked = Map.new<str,str>()
     let paths: Vec<str> = []
     let rels: Vec<str> = []
     let signatures: Vec<str> = []
     let scopes: Vec<str> = []
     let previewable: Vec<bool> = []
-    for hit in matches.lines() {
+    for hit in hits {
         let fields = hit.split("|")
         if fields.len() != 5 || fields[3].is_empty() { continue }
         let scope = unwire(fields[2])?
@@ -321,7 +340,6 @@ fn search_index(root: str,query: str,interactive: bool = false) -> str needs { s
         previewable.push(fields[4] == "1")
     }
     let allowed = search_access(root,paths)?
-    let shown = Set.new<str>()
     for i in 0..paths.len() {
         if !allowed[i] || !search_snapshot(paths[i],signatures[i]) { continue }
         if mode == "shots" && !search_shot(root,paths[i],signatures[i],search_shot_hint(std.text.lower(rels[i]))) { continue }
@@ -332,10 +350,10 @@ fn search_index(root: str,query: str,interactive: bool = false) -> str needs { s
             preview_row(mut out,rels[i],scopes[i],checked.get_cloned(scopes[i]) ?? "",info,previewable[i])
         } else { file_row(mut out,rels[i],false) }
         let _ = shown.insert(rels[i].clone())
+        // Count only accessible, current matches. A stale file near the
+        // top of the ranking must not take a slot from a valid suggestion.
+        if shown.len() >= limit { break }
     }
-    if metadata && shown.len() < 80 { metadata_matches(root,file,term,mut out,mut shown)? }
-    if shown.is_empty() { row(mut out,"files","No current matches","Run bin/workspace-search refresh to reconcile changes","","","go") }
-    out
 }
 
 priv fn search_scope_access(root: str,scope: str,identity: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {

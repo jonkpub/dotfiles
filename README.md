@@ -55,7 +55,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 
 | Command | What it does |
 | --- | --- |
-| `workspace dashboard` | Open the 16-tile [Switchblade dashboard](docs/dev-stack.md#dashboard-and-widgets) |
+| `workspace dashboard` | Open [System](docs/dev-stack.md#dashboard-and-widgets) for health, Toolbelt and sync |
 | `workspace updates` | Read open findings in the terminal |
 | `workspace sync` | Refresh the upstreams and local map |
 | `workspace configs` | List file names and link status |
@@ -301,8 +301,8 @@ workspace switchblade --apply     # pair and start the service
 workspace switchblade --start     # start hidden, with an empty native file index
 workspace switchblade --show      # show the verified launcher
 workspace service --status        # local health and finding count
-workspace dashboard               # open Dotfiles Status
-workspace dashboard --tab review  # browse findings
+workspace dashboard               # open System
+workspace dashboard --tab review  # manage to-dos and findings
 workspace updates --detail        # terminal fallback
 ```
 
@@ -312,14 +312,18 @@ app directly can index your home directory. Use the commands above for
 launch and login shortcuts. The Files panel searches only the locations
 you enroll in Blood unless you explicitly request a wider walk.
 
-Search Switchblade for **Dotfiles Status**. Type to filter the dashboard,
-then press Return to open a panel. Open **Widgets** to arrange the
-**Dotfiles**, **File index** and **Power** cards on the home screen.
-The cards show counts and status without exposing names or paths.
-Confirm an action to resolve, dismiss or defer a finding, open
-a config, install an integration or sync. Refresh Status to check a job.
-The service reads the current monitor state on demand. Daily upstream
-fetches remain optional through `bin/schedule-stack --apply`.
+New pairings start with **Apps · Review · System** if there is no saved
+widget layout. Open Apps to find a system application. Use Review to
+add a local to-do or resolve, defer or dismiss a finding. In System,
+check health, Toolbelt versions, configuration links and upstream sync.
+Use [Widgets or a reversible preview](docs/dev-stack.md#dashboard-and-widgets)
+to change a saved layout. Press Tab from an empty search to open chat.
+
+Type a filename to see [approved matches and previews](docs/dev-stack.md#filename-previews).
+Open **Dotfiles Files** for a split view. A filename-only grant shows
+metadata; **Preview text** reads an eligible file once. Content indexing
+requires separate approval. Daily upstream fetches remain optional through
+`bin/schedule-stack --apply`.
 
 The [Blood service](core/service.blood) runs under launchd or systemd
 as your user. It binds to `127.0.0.1:47651`. Each installation pairs a

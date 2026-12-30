@@ -47,7 +47,7 @@ Repeat runs reuse the expected origin without pulling over changes.
 ### Choose integrations
 
 Open **Dotfiles Integrations** and select a tool and mode. Confirm the
-action to run it in the background. Refresh **Dotfiles Status** for the
+action to run it in the background. Refresh **Dotfiles System** for the
 result. Only one integration or manual sync runs at a time. Interactive
 installers can also run from the terminal with `workspace apps`.
 
@@ -149,10 +149,11 @@ restore UI state; the wrapper refuses it. Custom socket overrides are unsupporte
 
 ### Optional shortcuts and rollback
 
-`workspace routing --pin screenshots files power` previews root pins;
-add `--hide-builtins` to hide duplicate root results (only Search Files
-has a matching Linux built-in). Alternatively preview
-aliases with `workspace routing files=find reveal=show`. Aliases affect
+`workspace routing --pin apps review status` previews root pins. You can
+also pin `todos`, `health`, `toolchain`, `screenshots`, `files` and `power`.
+For the last three, add `--hide-builtins` to hide duplicate root results.
+Only Search Files has a corresponding Linux built-in. To preview aliases,
+use `workspace routing files=find reveal=show`. Aliases affect
 ranking. Pins select the exact extension command. Neither changes global
 hotkeys or disables system services. With the launcher **quit**, repeat the
 same command and order with `--apply DIGEST --quit-confirmed`, using the
@@ -164,40 +165,108 @@ shortcuts and application callers after changes.
 
 ### Dashboard and widgets
 
-Open **Dotfiles Status** or run `workspace dashboard`. Its four rows group
-project reviews, desktop tools, system controls and setup. Type to filter
-the 16 tiles, then press Return. **Sync upstreams** asks for confirmation.
-The separate **Dotfiles Reveal** command accepts a temporary selection
-from the file manager. It has no dashboard tile.
+New pairings with no saved widget layout start with **Apps · Review · System**.
+An upgrade preserves your existing order and disabled cards. With an empty
+search and the first result selected, press Up, then Left or Right and Return.
+In a Dotfiles panel use Command on macOS or Control on Linux plus **1** for
+Apps, **2** for Review or **3** for System. **Actions** lists the shortcuts
+available in the current view. Finish or cancel a form before switching.
+Switchblade can leave your previous filter in the search box. The new
+panel opens in full. Select the old text and replace it to filter that panel.
+In System, an exact tile title takes priority over matches in descriptions.
+Files and Screenshots link to each other. Power, Startup, Processes and
+Maintenance link to System Health.
 
-Open **Widgets** in Switchblade. Press Return to toggle a card and use
-Option/Alt + Up or Down to move it. The home screen has three slots.
-Move a card above other active widgets if it does not appear. Setup and
-routing preserve the order and disabled cards. With an empty search and
-the first result selected, press Up to focus the cards, Left or Right to
-choose one and Return to open its panel.
+| Home card | What it shows | What Return opens |
+| --- | --- | --- |
+| Apps | Browse | Searchable system applications |
+| Review | Open tasks and workstation findings | New to-do, priorities, findings and completed tasks |
+| System | Platform and sync state | Health, Toolbelt, configuration, sync and desktop tools |
+| To-dos | Local task counts | All tasks, including completed ones |
+| File index | Catalog and location counts | Files |
+| Power | Blood hold and session count | Power |
 
-| Card | What it shows | Opens | Refresh while visible |
-| --- | --- | --- | --- |
-| Dotfiles | Open findings and sync status | Dashboard | 60 seconds |
-| File index | Counts from the existing catalog | Files | 120 seconds |
-| Power | Blood's sleep prevention and session count | Power | 60 seconds |
+The last three cards are optional. Open **Widgets** to toggle a card with
+Return or move it with Option/Alt + Up or Down. Root shows up to three.
+To adopt the new row in a saved layout, preview `workspace routing --home`.
+This explicitly enables Apps, Review and System, including any of the three
+you disabled. Other slots keep their order and enabled states. If no layout
+exists yet, save one in Widgets first. Quit Switchblade and keep the full
+preview digest, including its suffix.
 
-These are snapshots. Open a panel and choose **Refresh** for the latest
-state. **Check sync** means the sources need attention even if the review
-queue is empty. Open **Upstreams** to inspect them. **Check service**
-means the card could not load. Run `workspace service --status` before
-retrying. **No hold** can coexist with a comparison session or another app's
-sleep assertion. The cards never enumerate folders, start a scan or show
-paths, search terms, rules or app names. Paused features report **Paused**.
-The service accepts these read-only requests with the usual local credential:
+```sh
+workspace routing --home --apply DIGEST --quit-confirmed
+# To undo, quit again and use the same digest.
+workspace routing --home --rollback DIGEST --quit-confirmed
+```
+
+Rollback checks the exact layout, location and permissions. If you changed
+the layout afterward, use Widgets to restore just the cards you want.
+
+**Ask AI:** press Tab on an empty Root search to open chat. With text in
+the search box, Tab can accept a completion or submit the text. Open chat
+first if you want to review a prompt before sending. The extension sends
+no tasks or previews to an AI service.
+
+**Apps** shows up to 48 eligible system applications, 14 per page. Use
+**More apps** or type part of a name to search directly (up to 12 matches).
+The adapter checks `/System/Applications` and its Utilities folder on
+macOS, or `/usr/share/applications` with simple `/usr/bin` launchers on
+Linux. It excludes untrusted entries. Review the path before confirming.
+The adapter checks the selection again before launch.
+
+**Review** combines open to-dos and findings from enrolled projects. Use
+**New to-do** or Command/Control + N. Enter a single line of up to 180 UTF-8
+bytes. On a task, Return marks it done; use **Actions** to pin, edit or
+delete it. Deletion requires confirmation. Use **All to-dos** to reopen
+a completed task. The local list holds 48 tasks including completed ones.
+Use `workspace dashboard --tab todos` to open it directly. Tasks remain
+available if the workstation service is offline. They use Switchblade's
+per-plugin storage on this device. Keep that storage private; avoid entering
+secrets. Task titles stay out of home cards and workstation requests.
+
+**System** opens with `workspace dashboard` or **Dotfiles System**. Filter
+the grid and press Return. **System Health** shows the enabled or paused
+state of Files, Search and Power. Open it for resource use, dependencies
+and rollback. **Toolbelt** counts tools on the service's PATH; open it
+for versions, repository pins and release comparisons. The service can
+reuse tool results for 30 seconds. **Refresh** probes again. A newer release
+does not change a repository pin. **Up to date** and **Out of sync** group
+upstream snapshots by sync health and pending reviews. A missing, failed,
+future-dated or more than 48-hour-old sync needs attention. **Sync upstreams**
+requires confirmation. The separate **Dotfiles Reveal** command consumes a
+temporary file-manager selection.
+
+Home cards show snapshots. Review, System, To-dos and Power request a
+refresh every minute while visible; Apps and File index use two minutes.
+**Check service** or **Offline** means the workstation could not answer.
+Run `workspace service --status`. **No hold** can coexist with a comparison
+session or another app's sleep assertion. The cards do not scan folders or
+show paths, queries or task names. For authenticated terminal checks use
 `bin/workspace-query summary`, `bin/workspace-query card-files` and
 `bin/workspace-query card-power`.
 
-In a panel, open **Actions** for **Dashboard** or **Refresh**. Files and
-Screenshots link to each other. Power, Startup, Processes and Maintenance
-link to System Health. Select a row to see the details and whether its
-action requires confirmation.
+### Filename previews
+
+Type part of a name in Root for up to five one-line results. Use at least
+two characters. Names with spaces need an extension (try `weekly plan.md`).
+Switchblade can leave its own search command highlighted. Use the arrow
+keys to select the filename before pressing Return for **Preview text**.
+For a larger preview, open **Dotfiles Files** and move between results
+to update the detail pane.
+
+- A filename-only grant shows location, modification date and size. Choose
+  **Preview text** (Command/Control + Y in Files) for a one-time read of
+  a supported text file up to 64 KiB. This does not index its contents.
+- With an approved content index, typing an exact filename in Root or
+  selecting a result in Files can show up to 420 bytes of indexed text.
+  The service rechecks the grant, access and file identity. Search again
+  if the file changed. It filters suspected secrets, but this check can
+  miss sensitive data.
+- Switchblade sends Root queries to the inline provider. The extension
+  sends plausible names only to the paired loopback service. Neither a
+  path nor a command prefix triggers a wider walk. Use the Files panel
+  for the search modes below.
 
 ## Desktop panels
 

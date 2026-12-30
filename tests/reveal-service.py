@@ -151,8 +151,25 @@ def exercise(home, executable, port):
         blocked.write_text("a" * 500 + "\npassword: fixture")
         long_name = "weekly-" + "a" * 168 + ".txt"
         chosen.with_name(long_name).write_text("weekly summary")
+        reports = [chosen.with_name(f"report-{i:02}.txt") for i in range(18)]
+        for report in reports:
+            report.write_text("Draft report")
         invoke("search-index", ROOT, "remove", "Projects")
         invoke("search-index", ROOT, "add-text", "Projects")
+        reports[0].write_text("Changed since indexing")
+        reports[1].chmod(0)
+        try:
+            def visible_reports(source):
+                return [line.split("\t")[1] for line in lookup("report-", source).splitlines()[1:]]
+
+            assert visible_reports("names") == [report.name for report in reports[2:7]]
+            assert visible_reports("find") == [report.name for report in reports[2:]]
+            for report in reports[2:10]:
+                report.write_text("Changed before second query")
+            assert visible_reports("names") == [report.name for report in reports[10:15]]
+            assert visible_reports("find") == [report.name for report in reports[10:]]
+        finally:
+            reports[1].chmod(0o600)
         for source in ("names", "find"):
             long_key = selection(long_name, source, "indexed")
             assert call("GET", "peek-" + long_key) == "Preview\tweekly summary"

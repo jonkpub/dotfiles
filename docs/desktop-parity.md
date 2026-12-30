@@ -37,7 +37,7 @@ until additional locations and content modes have separate approval.
 
 ### 3. Test the integration and measure improvements
 
-- Exercise actions from all 17 panels, including denied permissions, unavailable
+- Exercise each panel and inline search, including denied permissions, unavailable
   service, stale selections and cancellation. Test keyboard-only and assistive
   access. Exercise the on-demand macOS Files window for
   gestures, accessibility and multi-location navigation.
@@ -65,12 +65,12 @@ restore the previous configuration immediately on data, privacy or sleep failure
 ## Release checklist v4
 
 **Keep Amphetamine, Finder and Spotlight enabled.** These checks cover
-extension 0.8.0 in isolated profiles. The terminal and native fallbacks
+extension 0.9.0 in isolated profiles. The terminal and native fallbacks
 remain usable independently.
 
 | Capability | Verified with | Limits and fallback |
 | --- | --- | --- |
-| Managed launcher | macOS and Omarchy: 17 panels, authenticated service, cold start, reuse, empty native index through rescan, routing and rollback | Keep the terminal commands available. Test real shortcuts, login, native graphics and third-party extensions separately. |
+| Managed launcher | macOS and Omarchy: 19 panels, authenticated service, cold start, reuse, empty native index through rescan, routing and rollback | Keep the terminal commands available. Test real shortcuts, login, native graphics and third-party extensions separately. |
 | Power sessions | macOS assertions, bounded comparisons and command release; Omarchy logind, ScreenSaver D-Bus and nonzero command exit; synthetic overlap and owner-loss tests | Keep Amphetamine. Exercise lid, lock, display, battery, peripherals and actual sleep/wake on hardware. Historical counters without timestamps cannot demonstrate continuous coverage. |
 | Drive activity | macOS simulated mount, cancellation, expiry and feature revocation | The foreground reader has strict USB HFS+ requirements. No physical drive result or guarantee of disk activity. |
 | Files | Disposable files and folders, batch rename, case-only APFS rename, notes, single-member ZIP, transfer fault injection and undo | Keep Finder for providers, sharing extensions, unsupported metadata, network volumes and desktop behavior. Large folder trees and cross-volume folder moves remain limited. |
@@ -82,27 +82,41 @@ remain usable independently.
 ### Integration evidence
 
 Each build resolves the current stable Switchblade release. We verified
-**v0.1.19** ([`2c2b995`](https://github.com/anomalyco/switchblade/commit/2c2b99507e9f2e746a9eefec31c98e16cee9368f))
+**v0.1.20** ([`c965d63`](https://github.com/anomalyco/switchblade/commit/c965d63343dcf76cd9dd92de07166436193af330))
 on Apple Silicon and Omarchy ARM64. The host and plugin SDK used Blood
-0.0.27; the workstation kept its separate Blood 0.0.26 pin. The macOS
+0.0.28; the workstation kept its separate Blood 0.0.26 pin. The macOS
 host passed signature and notarization checks. The
 [Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
 ran under Apple Virtualization with Hyprland 0.57.2, software Vulkan and
 a volatile overlay. Both launcher and extension were built in that guest.
 All 47 workstation suites and 33 native host suites passed there. The
-Linux SDK run covered 3,160 tests across 311 files, including the groups
-rerun after memory pressure. Four extension view tests passed on both hosts.
+Linux SDK run covered 3,165 tests across 311 files. Three groups passed
+on rerun with fresh compiler caches after memory pressure. All 12 extension
+tests passed on macOS and Linux. The platform builds produced different
+WebAssembly bytes with matching import and export signatures.
 See [fresh builds and archive recovery](omarchy-mac.md#build-switchblade-on-arm64-linux).
 
-- Both hosts rendered all 17 commands, including the 16-tile dashboard,
-  with no layout audit warnings. The [three home cards](dev-stack.md#dashboard-and-widgets)
-  preserved a custom order and disabled card through routing and rollback.
-  In Hyprland, keyboard activation opened the dashboard, Files and Power.
-  A real logind hold showed **System awake**. Filtering the dashboard to
-  Power opened the active session. Stopping it cleared the inhibitor and
-  restored **No hold**. Pausing features and stopping the test service
-  replaced old counts with **Paused** and **Check service**. A rescan
-  left the managed native index empty.
+- Both hosts rendered 19 panel commands and the 20-tile System grid with
+  zero layout warnings. [Apps, Review and System](dev-stack.md#dashboard-and-widgets)
+  appeared on a fresh pairing. Routing, upgrading and rolling back preserved
+  custom order and disabled cards. After a rescan, the managed launcher's
+  native file index still contained zero entries.
+- In Hyprland, keyboard navigation opened all three home destinations.
+  Filtering System to Power opened the active session. Switching panels
+  from an empty result list showed the new destination. We pinned, edited,
+  completed, reopened and deleted sample tasks, including cancellation of
+  a deletion. An offline task survived service recovery. Tab opened chat
+  from an empty search without submitting a prompt.
+- The optional Power card showed **System awake** during a real logind hold
+  and **No hold** after release. File index and Power displayed **Paused**
+  when disabled and **Check service** while disconnected.
+- We entered synthetic filenames in Root and Files. Partial matches showed
+  size, date and path. For an exact match, an existing text grant allowed
+  an excerpt. With filename access alone we tested a one-time read. Moving
+  the selection replaced the excerpt. Disabling search or removing the
+  location blocked the old selection. The live ISO gives overlay folders
+  and files different device IDs. We verified that the catalog skipped
+  those files, then used a private tmpfs for the single-volume tests.
 - Real hosts exercised three extension pins and restoration of prior settings.
   The Linux catalog provided one duplicate command (Search Files); macOS
   also provided Search Screenshots and Keep Awake. Hiding affects root
@@ -143,14 +157,15 @@ load before relying on these point measurements.
 
 | Platform | Initial index | Warm filename p95 | Warm text p95 | Change visible |
 | --- | ---: | ---: | ---: | ---: |
-| macOS | 1,289 ms | 63.47 ms | 74.04 ms | 447 ms |
-| Omarchy VM with RAM overlay | 129 ms | 11.96 ms | 12.60 ms | 233 ms |
+| macOS, two runs | 347–350 ms | 16.60–17.43 ms | 17.02–17.36 ms | 357 ms |
+| Omarchy VM with RAM overlay | 291 ms | 16.98 ms | 17.38 ms | 189 ms |
 
-In a separate macOS test, 24 rounds of three concurrent card requests and
-one dashboard request took 0.08 seconds of service CPU time in total. The
-slowest endpoint's p95 was 54.81 ms. During the following idle minute,
-the service used less than 0.5% CPU and answered all four requests again.
-This measurement excludes the launcher and child processes.
+A separate macOS test issued 24 rounds of four concurrent requests:
+summary, file count, power state and dashboard. The service used 0.12 CPU
+seconds over 96 requests. Endpoint p95 ranged from 21.01 to 36.52 ms.
+During the following idle minute the service measured 0.0% CPU and
+answered all four requests again. This excludes the launcher and child
+processes.
 
 Limit the current evaluation to filenames in `dotfiles/core` and
 `dotfiles/docs`. Exclude hidden and generated paths. Use disposable data

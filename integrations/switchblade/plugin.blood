@@ -3,6 +3,8 @@ namespace dotfiles
 pub struct State {
     pub widget: bool = false
     pub inline_search: bool = false
+    pub awaiting_filter_edit: bool = false
+    pub dashboard_query: str = ""
     pub preview: Preview = Preview {}
     pub app_offset: u64 = 0
     pub tasks: TaskList = TaskList {}
@@ -58,10 +60,26 @@ priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http, plugi
     }
 }
 
+// Switchblade retains the search field across views in one command.
+// Show the destination in full, then hand filtering back to the host on
+// the next edit. Do not copy the previous query into items or keywords.
+priv fn panel_filter(s: State) -> plugin.FilterMode {
+    if s.awaiting_filter_edit { .Plugin } else { .Host }
+}
+
+priv fn navigate(mut s: State,page: str) needs { plugin.Http, plugin.Store } {
+    if s.saving { return }
+    s.awaiting_filter_edit = true
+    s.dashboard_query = ""
+    request(mut s,page,false)
+}
+
 pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, plugin.Store } {
     match ev {
         .Launch { trigger, .. } => {
             s.history = []
+            s.awaiting_filter_edit = false
+            s.dashboard_query = ""
             s.widget = trigger is .Widget { .. }
             s.inline_search = trigger is .Inline { .. }
             if s.inline_search { s.page = "filenames"; return }
@@ -81,6 +99,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, pl
             request(mut s, page, false)
         }
         .Back => {
+            if s.saving { return }
             if apps_page(s.page) && s.app_offset>0 { s.app_offset -= APP_PAGE; return }
             if task_page(s.page) && !s.task_edit.is_empty() {
                 s.task_edit = ""
@@ -89,11 +108,16 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, pl
                 return
             }
             let previous = (try s.history.pop()).ok() ?? if s.page.starts_with("browse-") || s.page.starts_with("find-") { "files" } else { "status" }
-            request(mut s,previous,false)
+            navigate(mut s,previous)
         }
         .Query { text, composing } => {
             if composing || s.saving { return }
+            s.awaiting_filter_edit = false
             let q = text.trim()
+            if s.page == "status" && !s.inline_search {
+                s.dashboard_query = std.text.lower(q)
+                return
+            }
             if s.inline_search {
                 let term = filename_query(q)
                 if term.is_empty() {
@@ -169,7 +193,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, pl
             s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetransfer-") || item_id.starts_with("filetrash-") || item_id.starts_with("filedesktoptrash-") || item_id.starts_with("filebatch-") || item_id.starts_with("filerename-") || naming(s.page))
             if id == "home" {
                 s.history = []
-                request(mut s,"status",false)
+                navigate(mut s,"status")
             }
             else if id == "go" || id == "jump-files" || id == "jump-shots" || id == "jump-health" || id == "jump-apps" || id == "jump-review" {
                 if s.history.len() >= 32 { s.history = [] }
@@ -182,7 +206,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, pl
                     "jump-review" => "review"
                     _ => item_id.clone()
                 }
-                request(mut s,next,false)
+                navigate(mut s,next)
             }
             else if id == "sync" { request(mut s, "sync", true) }
             else if id == "refresh" { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
@@ -309,7 +333,7 @@ pub fn draw(s: State) -> plugin.View {
         else if panel == "review" { "Filter findings…" }
         else if panel == "toolchain" { "Filter tools and versions…" }
         else { "Filter this panel…" }
-    plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { .Host }, loading: loading, error: s.error.clone(),
+    plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { panel_filter(s) }, loading: loading, error: s.error.clone(),
         sections: [plugin.section(caption(panel,title,detail),items)], detail: true, can_go_back: true,
         empty: .Some(plugin.empty("No matches",message: "Change the filter or refresh the panel.",icon: "magnifyingglass")),
         actions: panel_actions(panel))

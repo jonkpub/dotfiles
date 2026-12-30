@@ -40,7 +40,7 @@ test "an empty queue is not an all-clear when a sync is overdue" {
 test "dashboard keeps search terms, stable targets and sync confirmation" {
     let data = "0 open\tmacOS · Current\nreview\tReview\tFindings\t0 open\t\tgo\nsync\tSync upstreams\tNever synced\tReady\t\tsync\nother\tUnexpected\t\t\t\tcontrol"
     let .Grid(grid) = draw(State { data }) else { assert false; return }
-    assert grid.columns == 5 && grid.filter is .Host && grid.items.len() == 2
+    assert grid.columns == 5 && grid.filter is .Plugin && grid.items.len() == 2
     assert grid.items[0].icon == "checkmark.circle.fill" && grid.items[0].tint == "green"
     assert grid.items[0].keywords[0] == "Findings"
     assert grid.items[0].id == "review" && grid.items[0].actions[0].id == "go"
@@ -171,6 +171,51 @@ priv fn preview_reply(n: u64,text: str) -> plugin.Event {
     .HttpDone { id: plugin.ReqId { raw: n },result: .Ok(plugin.HttpResponse { status: 200,body: std.bytes.of_str(text) }) }
 }
 
+test "System opens the exact panel before matching other tiles by keyword" {
+    provide { PanelHttp,PanelNotify,EmptyTasks } {
+        let s = State { data: "0 open\tCurrent\nhealth\tSystem Health\tPower, Files, Search\t3/3 enabled\t\tgo\npower\tPower\tKeep awake sessions\tNo hold\t\tgo\nfiles\tFiles\tBrowse folders\tReady\t\tgo" }
+        for (word,target) in [(" POWER ","power"),("Files","files"),("sessions","power"),("no hold","power"),("enabled","health")] {
+            on(mut s,.Query { text: word.clone(),composing: false })
+            let .Grid(result) = draw(s) else { assert false; return }
+            assert result.items.len() == 1 && result.items[0].id == target
+        }
+        on(mut s,.Query { text: "pow",composing: false })
+        let .Grid(partial) = draw(s) else { assert false; return }
+        assert partial.items.len()==2
+        on(mut s,.Action { id: "go",item_id: "power" })
+        assert s.dashboard_query.is_empty() && s.page=="power"
+    }
+}
+
+test "Navigation prevents a retained search from hiding the destination until the next edit" {
+    provide { PanelHttp,PanelNotify,EmptyTasks } {
+        let s = State { page: "status" }
+        assert panel_filter(s) is .Host
+        on(mut s,.Action { id: "go",item_id: "toolchain" })
+        on(mut s,preview_reply(1,"Toolbelt\tTools\nblood\tBlood\t0.0.26\tInstalled\tStable\t"))
+        let .List(tools) = draw(s) else { assert false; return }
+        assert tools.filter is .Plugin && tools.sections[0].items.len()==1
+        on(mut s,.Query { text: "b",composing: true })
+        assert panel_filter(s) is .Plugin
+        on(mut s,.Query { text: "blood",composing: false })
+        assert panel_filter(s) is .Host
+        on(mut s,.Back)
+        let .Grid(dash) = draw(s) else { assert false; return }
+        assert dash.filter is .Plugin && s.page == "status"
+        on(mut s,.Action { id: "jump-review",item_id: "" })
+        let .List(review) = draw(s) else { assert false; return }
+        assert review.filter is .Plugin && s.page == "review"
+        on(mut s,.Query { text: "",composing: false })
+        assert panel_filter(s) is .Host
+        on(mut s,.Action { id: "home",item_id: "" })
+        assert panel_filter(s) is .Plugin && s.history.is_empty()
+        s.saving = true
+        s.history.push("apps")
+        on(mut s,.Back)
+        assert s.page == "status" && s.history.len()==1
+    }
+}
+
 test "Preview follows selection, rejects obsolete responses and reads filename-only text on request" {
     provide { PanelHttp,PanelNotify,EmptyTasks } {
         let stamp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -206,6 +251,7 @@ test "Preview follows selection, rejects obsolete responses and reads filename-o
         on(mut root,preview_reply(1,rows))
         let .Inline(matches) = draw(root) else { assert false; return }
         assert matches.items[0].completion == "ab.md" && matches.items[1].accessory == "126 B"
+        assert matches.items[1].subtitle == "126 B · 2026-01-01 · Projects/ac.md"
         assert root.preview.pending == .Some(plugin.ReqId { raw: 2 })
         on(mut root,.Query { text: "ab",composing: false })
         on(mut root,preview_reply(2,"Preview\tOld excerpt"))
