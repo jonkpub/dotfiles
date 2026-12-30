@@ -22,7 +22,7 @@ and are symlinked into each installed harness's skill directory (for example
 `~/.gemini/config/skills/`, `~/.config/opencode/skills/`,
 `~/.codex/skills/`, and `~/.hermes/skills/`). Skills that maintain an ecosystem
 map (such as `anomaly-stack/SYSTEM_MAP.md`) are surfaced automatically in the
-generated private System Map by `bin/refresh-system-map`.
+generated private System Map by `refresh-system-map`.
 
 The registry is deliberately conservative. A tool that is not detected, whose
 context behavior has not been verified, or whose existing user-owned file
@@ -31,10 +31,10 @@ silently enabled.
 
 ## Anomaly maintenance
 
-For an enrolled project, use `~/dotfiles/bin/dev-stack opportunities` and
+For an enrolled project, use `dev-stack opportunities` and
 verify each candidate against the actual dependency pin. See the
 [maintenance skill](../../skills/anomaly-stack/SKILL.md) and
-[operator guide](../../docs/dev-stack.md). Fetched skill snapshots remain
+[operator guide](https://github.com/jonkpub/workstation/blob/main/docs/dev-stack.md). Fetched skill snapshots remain
 outside the active skills directory until their exact revision is approved.
 
 ## Adapter ownership
@@ -55,9 +55,9 @@ unchanged; this bridge applies only to the default Hermes profile.
 
 ## Responsibilities
 
-- `bin/agent-context`: detects supported local CLIs, reports context readiness,
+- `agent-context`: detects supported local CLIs, reports context readiness,
   and creates or merges only the minimal required adapters.
-- `bin/refresh-system-map`: includes this registry in the private System Map.
+- `refresh-system-map`: includes this registry in the private System Map.
 - Agent Console: shows context readiness separately from a local `--version`
   runtime check, and only offers local launches when both are healthy.
 

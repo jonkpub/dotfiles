@@ -28,16 +28,12 @@ assert_owned_link() {
 make_minimal_source() {
   local destination="$1" source_file relative_path
   mkdir -p -- "$destination"
-  for relative_path in AGENTS.md bin/runtime.zsh lib/private_files.py bin/refresh-system-map profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
+  for relative_path in AGENTS.md profiles/common/zsh/.zshenv profiles/common/zsh/.zprofile profiles/common/zsh/.profile profiles/common/zsh/.zshrc profiles/common/git/.gitconfig profiles/common/tmux/.tmux.conf profiles/common/bash/workflow.bash profiles/darwin/Brewfile profiles/linux/packages.txt profiles/omarchy/packages.txt config/starship.toml config/atuin/config.toml config/broot/conf.hjson config/broot/verbs.hjson config/workstation/organization.md config/workstation/principles.md config/workstation/git-workflow.md config/workstation/project-lifecycle.md config/workstation/machine-roles.md config/workstation/safety.md config/workstation/agent-integrations.md config/workstation/agent-exchange.md; do
     source_file="$ROOT/$relative_path"
     mkdir -p -- "$destination/${relative_path:h}"
     cp "$source_file" "$destination/$relative_path"
   done
-  chmod +x "$destination/bin/refresh-system-map"
-  mkdir "$destination/.build"
-  cp "$ROOT/.build/workstation" "$destination/.build/"
   git -C "$destination" init -q
-  print "/.build/" >> "$destination/.git/info/exclude"
   git -C "$destination" config user.name 'install-core test'
   git -C "$destination" config user.email 'install-core-test@example.invalid'
   git -C "$destination" add -A
@@ -52,19 +48,21 @@ assert_missing "$test_home/AGENTS.md"
 assert_missing "$test_home/.zshenv"
 assert_missing "$test_home/.config"
 grep -Fq 'Dry run complete; no files were changed.' "$TEMP_ROOT/dry-run.out" || fail "missing dry-run confirmation"
-grep -Fq "MKDIR   $test_home/.local" "$TEMP_ROOT/dry-run.out" || fail "dry run did not plan local state directory"
-grep -Fq "MKDIR   $test_home/.local/share" "$TEMP_ROOT/dry-run.out" || fail "dry run did not plan local share directory"
-grep -Fq "MKDIR   $test_home/.local/share/workstation" "$TEMP_ROOT/dry-run.out" || fail "dry run did not plan workstation directory"
-grep -Fq "CHMOD   700 $test_home/.local/share/workstation" "$TEMP_ROOT/dry-run.out" || fail "dry run did not plan workstation permissions"
-grep -Fq "CREATE  $test_home/.local/share/workstation/SYSTEM_MAP.md" "$TEMP_ROOT/dry-run.out" || fail "dry run did not plan map creation"
 assert_missing "$test_home/.local"
-
 HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >"$TEMP_ROOT/apply.out"
 assert_owned_link "$test_home/AGENTS.md" "$ROOT/AGENTS.md"
-assert_owned_link "$test_home/.zshenv" "$ROOT/profiles/common/zsh/.zshenv"
-assert_owned_link "$test_home/.zprofile" "$ROOT/profiles/common/zsh/.zprofile"
-assert_owned_link "$test_home/.profile" "$ROOT/profiles/common/zsh/.profile"
-assert_owned_link "$test_home/.zshrc" "$ROOT/profiles/common/zsh/.zshrc"
+if grep -Fxq 'selected profile: omarchy' "$TEMP_ROOT/apply.out"; then
+  assert_owned_link "$test_home/.local/share/dotfiles/bash/workflow.bash" "$ROOT/profiles/common/bash/workflow.bash"
+  assert_missing "$test_home/.zshrc"
+  assert_missing "$test_home/.config/starship.toml"
+else
+  assert_owned_link "$test_home/.zshenv" "$ROOT/profiles/common/zsh/.zshenv"
+  assert_owned_link "$test_home/.zprofile" "$ROOT/profiles/common/zsh/.zprofile"
+  assert_owned_link "$test_home/.profile" "$ROOT/profiles/common/zsh/.profile"
+  assert_owned_link "$test_home/.zshrc" "$ROOT/profiles/common/zsh/.zshrc"
+  assert_owned_link "$test_home/.config/starship.toml" "$ROOT/config/starship.toml"
+  assert_missing "$test_home/.local"
+fi
 assert_owned_link "$test_home/.config/dotfiles/git/portable.gitconfig" "$ROOT/profiles/common/git/.gitconfig"
 [[ -f "$test_home/.gitconfig" && ! -L "$test_home/.gitconfig" ]] || fail "expected writable local Git wrapper"
 grep -Fq '# managed-by: dotfiles-git-wrapper-v1' "$test_home/.gitconfig" || fail "missing Git wrapper ownership marker"
@@ -73,7 +71,6 @@ HOME="$test_home" git config --global user.email 'install-core-test@example.inva
 cmp -s "$TEMP_ROOT/original-portable-gitconfig" "$ROOT/profiles/common/git/.gitconfig" || fail "global Git write changed portable tracked configuration"
 grep -Fq 'install-core-test@example.invalid' "$test_home/.gitconfig" || fail "global Git write did not stay in local wrapper"
 assert_owned_link "$test_home/.tmux.conf" "$ROOT/profiles/common/tmux/.tmux.conf"
-assert_owned_link "$test_home/.config/starship.toml" "$ROOT/config/starship.toml"
 assert_owned_link "$test_home/.config/atuin/config.toml" "$ROOT/config/atuin/config.toml"
 assert_owned_link "$test_home/.config/broot/conf.hjson" "$ROOT/config/broot/conf.hjson"
 assert_owned_link "$test_home/.config/broot/verbs.hjson" "$ROOT/config/broot/verbs.hjson"
@@ -83,25 +80,9 @@ assert_missing "$test_home/.config/opencode"
 assert_missing "$test_home/.config/ws-guardian"
 assert_missing "$test_home/Library/LaunchAgents"
 assert_missing "$test_home/.local/bin/node"
-[[ -f "$test_home/.local/share/workstation/SYSTEM_MAP.md" ]] || fail "expected refreshed system map"
-grep -Fq '<!-- managed-by: dotfiles-system-map-v1 -->' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing system-map ownership marker"
-grep -Fq '## Organization policy' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing organization policy section"
-grep -Fq '### Project lifecycle' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing embedded organization-policy heading"
-grep -Fq '~/dotfiles/config/workstation/git-workflow.md' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing Git-workflow context source"
-grep -Fq '~/dotfiles/config/workstation/agent-integrations.md' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing native-agent integration source"
-grep -Fq '~/dotfiles/config/workstation/agent-exchange.md' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing Agent Exchange source"
-if rg -q '^# Organization Policy$' "$test_home/.local/share/workstation/SYSTEM_MAP.md"; then
-  fail "organization policy resets rendered Markdown heading hierarchy"
-fi
-grep -Fq 'Projects/_scratch/YYYY-MM-topic' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing temporary-project placement guidance"
-grep -Fq 'never automatically sweep or reorganize them' "$test_home/.local/share/workstation/SYSTEM_MAP.md" || fail "missing inbox safety guidance"
-if SENTINEL_WORKSTATION_SECRET='do-not-render-this-value' HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >/dev/null; then
-  if rg -Fq 'do-not-render-this-value' "$test_home/.local/share/workstation/SYSTEM_MAP.md"; then
-    fail "system map rendered an environment secret sentinel"
-  fi
-else
-  fail "system-map refresh failed during secret-sentinel check"
-fi
+assert_missing "$test_home/.local/share/workstation"
+HOME="$test_home" zsh "$INSTALLER" --apply >"$TEMP_ROOT/repeat.out"
+if grep -Eq "^(CREATE|LINK)" "$TEMP_ROOT/repeat.out"; then exit 1; fi
 if rg -q 'antigravity|PNPM_HOME|/opt/homebrew' "$ROOT/profiles/common/zsh"; then
   fail "portable core shell sources contain machine-specific runtime paths"
 fi
@@ -164,25 +145,6 @@ if HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --profile "$mi
 fi
 grep -Fq 'does not match this workstation' "$TEMP_ROOT/profile-mismatch.out" || fail "missing profile-mismatch rejection"
 
-map_directory="$test_home/.local/share/workstation"
-HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --check >"$TEMP_ROOT/refresh-existing-check.out"
-grep -Fq "REFRESH $test_home/.local/share/workstation/SYSTEM_MAP.md" "$TEMP_ROOT/refresh-existing-check.out" || fail "existing map preflight did not report refresh"
-if grep -Fq 'CHMOD   700' "$TEMP_ROOT/refresh-existing-check.out"; then
-  fail "existing map preflight planned an unnecessary mode change"
-fi
-chmod 755 "$map_directory"
-HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >"$TEMP_ROOT/refresh-existing-dir.out"
-if stat -f '%Lp' "$map_directory" >/dev/null 2>&1; then
-  map_mode="$(stat -f '%Lp' "$map_directory")"
-else
-  map_mode="$(stat -c '%a' "$map_directory")"
-fi
-if [[ "$map_mode" != '755' ]]; then
-  fail "refresh changed permissions on an existing map directory"
-fi
-
-HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >"$TEMP_ROOT/reapply.out"
-grep -Fq 'KEEP    [provider-neutral agent context]' "$TEMP_ROOT/reapply.out" || fail "missing idempotence output"
 
 existing_git_home="$TEMP_ROOT/existing-git-home"
 mkdir -p -- "$existing_git_home"
@@ -217,97 +179,65 @@ cp "$nested_source/AGENTS.md" "$nested_source/child/AGENTS.md"
 cp "$nested_source/config/workstation/organization.md" "$nested_source/child/config/workstation/organization.md"
 nested_source_home="$TEMP_ROOT/nested-source-home"
 mkdir -p -- "$nested_source_home"
-if HOME="$nested_source_home" DOTFILES_SOURCE_DIR="$nested_source/child" zsh "$ROOT/bin/refresh-system-map" --check >"$TEMP_ROOT/nested-source.out" 2>&1; then
+if HOME="$nested_source_home" DOTFILES_SOURCE_DIR="$nested_source/child" zsh "$INSTALLER" >"$TEMP_ROOT/nested-source.out" 2>&1; then
   fail "expected nested source rejection"
 fi
 grep -Fq 'must be the Git worktree root' "$TEMP_ROOT/nested-source.out" || fail "missing nested-source rejection"
-
 relative_home="$TEMP_ROOT/relative-home"
 if HOME='relative-home' DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" >"$TEMP_ROOT/relative-home.out" 2>&1; then
   fail "expected relative HOME rejection"
 fi
 grep -Fq 'absolute, canonical, non-root' "$TEMP_ROOT/relative-home.out" || fail "missing relative-HOME rejection"
 
-foreign_map_home="$TEMP_ROOT/foreign-map-home"
-mkdir -p -- "$foreign_map_home/.local/share/workstation"
-print -- '# a user-owned map' >"$foreign_map_home/.local/share/workstation/SYSTEM_MAP.md"
-if HOME="$foreign_map_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >"$TEMP_ROOT/foreign-map.out" 2>&1; then
-  fail "expected foreign map rejection"
-fi
-grep -Fq '# a user-owned map' "$foreign_map_home/.local/share/workstation/SYSTEM_MAP.md" || fail "foreign map was changed"
-assert_missing "$foreign_map_home/AGENTS.md"
-grep -Fq 'non-owned system map' "$TEMP_ROOT/foreign-map.out" || fail "missing foreign-map rejection"
-
-legacy_map_home="$TEMP_ROOT/legacy-map-home"
-legacy_map="$legacy_map_home/.local/share/workstation/SYSTEM_MAP.md"
-mkdir -p -- "${legacy_map:h}"
-{
-  print '# System Map'
-  print 'Map scope: local, private, and safe for ordinary agent context.'
-  print '## Current workstation'
-  print '## File and project placement'
-  print '## Working rules'
-  print '## Refresh policy'
-} >"$legacy_map"
-if HOME="$legacy_map_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --check >"$TEMP_ROOT/legacy-check.out" 2>&1; then
-  fail "expected ordinary refresh to reject legacy map"
-fi
-HOME="$legacy_map_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --adopt-legacy >"$TEMP_ROOT/legacy-adopt.out"
-grep -Fq '<!-- managed-by: dotfiles-system-map-v1 -->' "$legacy_map" || fail "legacy adoption did not add marker"
-grep -Fq '## Refresh policy' "$legacy_map" || fail "legacy adoption did not preserve content"
-grep -Fq 'ADOPT ' "$TEMP_ROOT/legacy-adopt.out" || fail "legacy adoption did not report action"
 
 ancestor_home="$TEMP_ROOT/unsafe-ancestor-home"
 mkdir -p -- "$ancestor_home" "$TEMP_ROOT/foreign-directory"
-ln -s "$TEMP_ROOT/foreign-directory" "$ancestor_home/.local"
+ln -s "$TEMP_ROOT/foreign-directory" "$ancestor_home/.config"
 if HOME="$ancestor_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" >"$TEMP_ROOT/unsafe-ancestor.out" 2>&1; then
   fail "expected unsafe ancestor rejection"
 fi
 assert_missing "$ancestor_home/AGENTS.md"
-grep -Fq 'unsafe output directory ancestor' "$TEMP_ROOT/unsafe-ancestor.out" || fail "missing unsafe-ancestor rejection"
-
-if HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --bogus >"$TEMP_ROOT/refresh-bogus.out" 2>&1; then
-  fail "expected refresher argument rejection"
-fi
-grep -Fq 'unknown option' "$TEMP_ROOT/refresh-bogus.out" || fail "missing refresher argument rejection"
+assert_missing "$TEMP_ROOT/foreign-directory/dotfiles"
 
 if HOME="$test_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply --dry-run >"$TEMP_ROOT/too-many-args.out" 2>&1; then
   fail "expected installer argument-count rejection"
 fi
 grep -Fq 'choose only one of --dry-run or --apply' "$TEMP_ROOT/too-many-args.out" || fail "missing installer mode-conflict rejection"
-
-failure_source="$TEMP_ROOT/failure-source"
-make_minimal_source "$failure_source"
-{
-  print '#!/bin/zsh'
-  print '[[ "$1" == "--check" ]] && exit 0'
-  print 'exit 97'
-} >"$failure_source/bin/refresh-system-map"
-chmod +x "$failure_source/bin/refresh-system-map"
-failure_home="$TEMP_ROOT/failure-home"
+# Simulate a late failure after successful links, without touching host paths.
+failure_home="$TEMP_ROOT/failure home"
 mkdir -p -- "$failure_home"
-if HOME="$failure_home" DOTFILES_SOURCE_DIR="$failure_source" zsh "$INSTALLER" --apply >"$TEMP_ROOT/refresh-failure.out" 2>&1; then
-  fail "expected refresh failure"
-fi
-assert_missing "$failure_home/AGENTS.md"
-assert_missing "$failure_home/.zshenv"
-assert_missing "$failure_home/.config"
-assert_missing "$failure_home/.gitconfig"
-grep -Fq 'rolling back links created by this run' "$TEMP_ROOT/refresh-failure.out" || fail "missing rollback confirmation"
-
+HOME="$failure_home" python3 -I -B - "$ROOT/bin/install.py" >"$TEMP_ROOT/rollback.out" 2>&1 <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("install", sys.argv[1])
+script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(script)
+home = Path.home()
+missing = script.plan(home, script.sources(Path(sys.argv[1]).parent.parent, "linux"), False)
+assert len(missing) == 12
+def fail(*args):
+    assert (home / ".zshrc").is_symlink() and (home / ".gitconfig").exists()
+    raise OSError("fixture")
+with patch.object(script.os, "fsync", fail):
+    try:
+        script.apply(missing)
+    except OSError as error:
+        assert str(error) == "fixture"
+    else:
+        raise AssertionError("failure not injected")
+assert not list(home.iterdir())
+PY
+grep -Fq 'rolling back links created by this run' "$TEMP_ROOT/rollback.out" || fail "missing rollback confirmation"
 worktree_repo="$TEMP_ROOT/worktree-repo"
 make_minimal_source "$worktree_repo"
 worktree_source="$TEMP_ROOT/worktree-source"
 git -C "$worktree_repo" worktree add --detach -q "$worktree_source" HEAD
-mkdir "$worktree_source/.build"
-cp "$ROOT/.build/workstation" "$worktree_source/.build/"
 [[ -f "$worktree_source/.git" ]] || fail "fixture is not a linked Git worktree"
 worktree_home="$TEMP_ROOT/worktree-home"
 mkdir -p -- "$worktree_home"
 HOME="$worktree_home" DOTFILES_SOURCE_DIR="$worktree_source" zsh "$INSTALLER" --apply >"$TEMP_ROOT/worktree.out"
 assert_owned_link "$worktree_home/AGENTS.md" "$worktree_source/AGENTS.md"
-[[ -f "$worktree_home/.local/share/workstation/SYSTEM_MAP.md" ]] || fail "worktree source did not refresh map"
-
 untracked_source="$TEMP_ROOT/untracked-source"
 make_minimal_source "$untracked_source"
 git -C "$untracked_source" rm --cached -q config/broot/verbs.hjson
@@ -320,33 +250,39 @@ grep -Fq 'regular tracked file' "$TEMP_ROOT/untracked-source.out" || fail "missi
 
 symlink_source="$TEMP_ROOT/symlink-source"
 make_minimal_source "$symlink_source"
-rm "$symlink_source/config/starship.toml"
-ln -s "$TEMP_ROOT/not-a-core-source.toml" "$symlink_source/config/starship.toml"
+rm "$symlink_source/config/atuin/config.toml"
+ln -s "$TEMP_ROOT/not-a-core-source.toml" "$symlink_source/config/atuin/config.toml"
 symlink_home="$TEMP_ROOT/symlink-home"
 mkdir -p -- "$symlink_home"
 if HOME="$symlink_home" DOTFILES_SOURCE_DIR="$symlink_source" zsh "$INSTALLER" >"$TEMP_ROOT/symlink-source.out" 2>&1; then
   fail "expected symlink manifest source rejection"
 fi
 grep -Fq 'regular tracked file' "$TEMP_ROOT/symlink-source.out" || fail "missing symlink-source rejection"
-
-
-# Private map publication rejects hardlinks and untrusted writable ancestors.
-shared_home="$TEMP_ROOT/shared-map-home"
-mkdir -p "$shared_home/.local/share/workstation"
-chmod 777 "$shared_home/.local"
-if HOME="$shared_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >"$TEMP_ROOT/shared-map.out" 2>&1; then
-  fail 'expected writable ancestor refusal'
+# Occupied files can be preserved explicitly; dangling and foreign links cannot.
+HOME="$conflict_home" zsh "$INSTALLER" --keep-local --apply >"$TEMP_ROOT/local.out"
+grep -Fxq 'user tmux config' "$conflict_home/.tmux.conf"
+ln -s nowhere "$TEMP_ROOT/dangling"
+mkdir "$TEMP_ROOT/unsafe"
+ln -s "$TEMP_ROOT/dangling" "$TEMP_ROOT/unsafe/.tmux.conf"
+if HOME="$TEMP_ROOT/unsafe" zsh "$INSTALLER" --keep-local --apply >/dev/null 2>&1; then exit 1; fi
+assert_missing "$TEMP_ROOT/unsafe/AGENTS.md"
+if [[ $OSTYPE == darwin* ]]; then
+  mkdir "$TEMP_ROOT/acl-home"
+  chmod +a 'everyone allow read,write' "$TEMP_ROOT/acl-home"
+  if HOME="$TEMP_ROOT/acl-home" zsh "$INSTALLER" --apply >"$TEMP_ROOT/acl.out" 2>&1; then exit 1; fi
+  grep -Fq 'extended ACL' "$TEMP_ROOT/acl.out"
 fi
-assert_missing "$shared_home/.local/share/workstation/SYSTEM_MAP.md"
-chmod 700 "$shared_home/.local"
-map_sentinel="$TEMP_ROOT/map-sentinel.md"
-print -- '<!-- managed-by: dotfiles-system-map-v1 -->' >"$map_sentinel"
-print -- '# original sentinel' >>"$map_sentinel"
-cp "$map_sentinel" "$TEMP_ROOT/map-original.md"
-ln "$map_sentinel" "$shared_home/.local/share/workstation/SYSTEM_MAP.md"
-if HOME="$shared_home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$ROOT/bin/refresh-system-map" --apply >"$TEMP_ROOT/hard-map.out" 2>&1; then
-  fail 'expected hardlinked map refusal'
-fi
-cmp -s "$map_sentinel" "$TEMP_ROOT/map-original.md" || fail 'hardlinked map modified sentinel'
-
-print -- 'install-core tests: PASS'
+if HOME="$test_home" zsh "$INSTALLER" --bogus >/dev/null 2>&1; then exit 1; fi
+# Basic installation must work without builds, networking or workstation state.
+offline="$TEMP_ROOT/offline"
+mkdir -p "$offline/bin" "$offline/home"
+for command in curl gh workspace blood blood-toolchain refresh-system-map systemctl launchctl; do
+  printf '#!/bin/sh\ntouch "$HOME/attempted"\nexit 97\n' >"$offline/bin/$command"
+  chmod +x "$offline/bin/$command"
+done
+HOME="$offline/home" PATH="$offline/bin:$PATH" bash "$ROOT/bootstrap.sh" --apply >/dev/null
+assert_missing "$offline/home/attempted"
+assert_missing "$offline/home/.local/share/workstation"
+assert_missing "$offline/home/.local/bin"
+assert_missing "$offline/home/Projects"
+print 'install-core tests: PASS'

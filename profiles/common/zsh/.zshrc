@@ -19,11 +19,15 @@ if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
   command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 fi
 
-_workstation_common="${${(%):-%N}:A:h:h}"
-if [[ -r "$_workstation_common/blood.sh" ]]; then
-  source "$_workstation_common/blood.sh" "$_workstation_common"
+# The optional toolchain publishes its interactive probes via ~/.local/bin.
+# No compiler or utilities are needed to start a shell.
+if [[ ${BLOOD_SHIM_OFF:-0} != 1 && -x "$HOME/.local/bin/blood-toolchain" ]]; then
+  if _blood_shell=$("$HOME/.local/bin/blood-toolchain" --shell) &&
+     [[ $_blood_shell == /* && -r "$_blood_shell/blood.sh" ]]; then
+    source "$_blood_shell/blood.sh" "$_blood_shell"
+  fi
+  unset _blood_shell
 fi
-unset _workstation_common
 
 LOCAL_OVERRIDE="$HOME/.config/dotfiles/local/zsh.zsh"
 [[ -r "$LOCAL_OVERRIDE" ]] && source "$LOCAL_OVERRIDE"
