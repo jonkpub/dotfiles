@@ -118,7 +118,12 @@ jobs:
         run: bin/build-core --fetch
 
       - name: Install test dependencies
-        run: command -v rg >/dev/null || brew install ripgrep
+        run: |
+          command -v rg >/dev/null || brew install ripgrep
+          if ! sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body);'; then
+            brew list --versions sqlite >/dev/null || brew install sqlite
+            echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Validate native descriptor and ACL behavior
         run: |
@@ -133,7 +138,10 @@ jobs:
 
       - name: Verify native desktop adapters and power upgrades
         run: |
-          export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
+          # Search requires list permission on every ancestor of a fixture.
+          # Use the runner's own canonical workspace for these synthetic homes.
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          sqlite3 --version
           for suite in tests/{power*,cloud*,dependencies,window,reveal,launcher-scope,plugin-upgrade,archive,parity,appsearch,transfer,large-transfer,file*,navigation,routing,search-metadata,search-events,search-stream,search-grants}-test.zsh; do
             echo "Running $suite"
             zsh "$suite"

@@ -2,8 +2,9 @@
 emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
+trap 'print -u2 "parity-test.zsh:$LINENO failed"' ZERR
 root=${0:A:h:h}
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/search.XXXXXXXX")
 export HOME=${tmp:A}
 trap 'rm -r -- "$tmp" </dev/null' EXIT
 cd "$root"
@@ -21,6 +22,12 @@ for op in awake-15 filemkdir-50726f6a65637473-6e6577; do
   if .build/workstation control "$root" "$op" >/dev/null 2>&1; then exit 1; fi
 done
 bin/workspace feature search on >/dev/null
+# Diagnose the two platform prerequisites before the first catalog write.
+# Never trace the contents of a panel or a permission token on failure.
+sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body);' ||
+  { print -u2 'Search needs a SQLite CLI with FTS5.'; exit 1; }
+[[ $(print -r -- "$HOME/Projects/demo" | .build/search-tags --check) == 1 ]] ||
+  { print -u2 'Search fixture needs readable, local directory ancestors.'; exit 1; }
 bin/workspace search add Projects/demo >/dev/null
 [[ $(bin/workspace screenshots example --text) == *'Screenshot example.png'* ]]
 [[ $(bin/workspace files --text 'shots:example') == *'Screenshot example.png'* ]]

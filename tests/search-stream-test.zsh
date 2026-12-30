@@ -5,7 +5,7 @@ setopt errexit nounset pipefail
 umask 077
 root=${0:A:h:h}
 export WS=${WS:-$root/.build/workstation}
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/search.XXXXXXXX")
 export HOME=${tmp:A}
 trap 'chmod 700 "$HOME/Projects/demo/group" 2>/dev/null || true; rm -r -- "$tmp"' EXIT
 cd "$HOME"

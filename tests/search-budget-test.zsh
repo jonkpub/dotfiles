@@ -6,7 +6,7 @@ umask 077
 root=${0:A:h:h}
 export WS=${WS:-$root/.build/workstation}
 export REAL_TAGS=$root/.build/search-tags
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/search.XXXXXXXX")
 export HOME=${tmp:A}
 trap 'chmod 700 "$HOME/Projects/demo"; rm -r -- "$tmp"' EXIT
 cd "$HOME"

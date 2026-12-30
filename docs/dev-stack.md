@@ -63,6 +63,13 @@ installers can also run from the terminal with `workspace apps`.
 
 ## Build
 
+The optional search catalog needs a `sqlite3` CLI with FTS5. To check the
+CLI on your path without opening a database on disk, run:
+
+```sh
+sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body);'
+```
+
 Install [Thorn 0.3.12](https://github.com/anomalyco/thorn/releases/tag/v0.3.12)
 and use a host that supports Casket. Linux amd64 requires unprivileged user
 namespaces and nested mounts. Use `bin/build-core --fetch`

@@ -4,7 +4,7 @@ emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
 root=${0:A:h:h}
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/search.XXXXXXXX")
 export HOME=${tmp:A}
 pid=''
 cleanup() {
