@@ -19,7 +19,10 @@ it does not approve deleting anything.
 **macOS:** until a dedicated native worker has proven the no-materialization
 policy, these commands are lexical-only shell reports. The launcher dispatches
 before resolving its own symlink, importing Python, probing HOME or calling
-Git or filesystem tools. Paths are intended strings, not verified identities;
+Git or filesystem tools. The workspace launcher uses the trusted
+`#!/bin/zsh -f` shebang to skip user startup files such as .zshenv; the
+system /etc/zshenv is still run by zsh and must be trusted. Existing commands
+retain the shell's inherited environment. Paths are intended strings, not verified identities;
 the source checkout is unknown, every inventory and over-budget value is
 held/unknown, and candidates remain empty. Apple [TN3150](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files)
 warns that even metadata calls on intermediate dataless directories can
@@ -45,7 +48,10 @@ stores, or network lookup. Git size is admitted only for an exact ordinary
 local .git directory; linked/alternate/promisor/include arrangements are
 held. Only local config key names are requested from Git, with includes
 disabled; no config values are read into the diagnostic. Lazy fetch, redirects through Git configuration, prompts,
-protocols and replacements are disabled. No parent-repo fallback. APFS
+protocols and replacements are disabled. Git subprocess stdout is streamed
+with a 4 MiB tree or 64 KiB metadata limit, stderr is limited to 64 KiB,
+and a shared scan deadline kills and reaps aborted children (bounded cleanup;
+a kernel-stalled child is held). No parent-repo fallback. APFS
 snapshots/clones, compression, sparse files and cross-tree hardlinks make
 aggregate footprint totals unsuitable as reclaim estimates.
 

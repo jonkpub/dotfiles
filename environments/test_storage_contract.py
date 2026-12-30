@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -206,6 +207,29 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((private_data / "key").read_text(), "synthetic-dont-read")
         self.assertEqual((cargo / "user-data").read_text(), "synthetic-user-owned")
 
+    def test_actual_workspace_shebang_skips_user_zshenv(self):
+        zsh = Path("/bin/zsh")
+        if not zsh.is_file():
+            self.skipTest("workspace shebang interpreter unavailable")
+        dotdir = self.base / "zdotdir"
+        dotdir.mkdir()
+        (dotdir / ".zshenv").write_text('print -r -- loaded > "$ZDOTDIR/marker"\n')
+        marker = dotdir / "marker"
+        env = {**os.environ, "HOME": str(self.home), "ZDOTDIR": str(dotdir)}
+        env.pop("XDG_CACHE_HOME", None)
+        # Negative control: the fixture really is loaded without -f.
+        control = subprocess.run([str(zsh), "-c", ":"], env=env,
+                                 capture_output=True, text=True)
+        self.assertEqual(control.returncode, 0, control.stderr)
+        self.assertTrue(marker.is_file(), "fixture .zshenv not loaded by unguarded zsh")
+        marker.unlink()
+        run = subprocess.run([str(ROOT / "bin/workspace"), "storage", "plan", "--json"],
+                             env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["phase"], "diagnostics-only")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(self.home.iterdir()), [])
+
     def test_fake_darwin_shell_lexical_no_external_tools_or_probe(self):
         zsh = shutil.which("zsh")
         if not zsh:
@@ -332,6 +356,39 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(result["complete"])
         self.assertIn("nested mount", result["reason"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux subprocess scan only")
+    def test_bounded_child_pipes_and_deadline_reap(self):
+        python = sys.executable
+        env = {"PATH": os.defpath, "LANG": "C"}
+        actual_popen = subprocess.Popen
+        children = []
+        def record(*args, **kwargs):
+            proc = actual_popen(*args, **kwargs)
+            children.append(proc)
+            return proc
+        # Both pipes are read concurrently; this fits exactly.
+        result = storage.bounded_command(
+            [python, "-I", "-B", "-c", "import os; os.write(2,b'e'*65536); os.write(1,b'x'*4096)"],
+            env=env, timeout=3, stdout_limit=4096)
+        self.assertEqual(len(result), 4096)
+        commands = (
+            ("import os; os.write(1,b'x'*(5*1024*1024))", 3, "output limit"),
+            ("import os; os.write(2,b'x'*(128*1024))", 3, "output limit"),
+            ("import os,time; os.write(1,b'x'); time.sleep(30)", 0.2, "deadline"),
+            ("import os,time; os.close(1);os.close(2); time.sleep(30)", 0.2, "deadline"),
+            ("import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])", 0.3, "deadline"),
+        )
+        with patch.object(storage.subprocess, "Popen", side_effect=record):
+            start = time.monotonic()
+            for body, timeout, message in commands:
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    storage.bounded_command([python, "-I", "-B", "-c", body],
+                                            env=env, timeout=timeout, stdout_limit=4 * storage.MIB)
+                self.assertIsNotNone(children[-1].returncode, "child not reaped")
+                self.assertTrue(children[-1].stdout.closed)
+                self.assertTrue(children[-1].stderr.closed)
+            self.assertLess(time.monotonic() - start, 7)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux metadata scan only")
     def test_git_only_exact_local_store_and_no_lazy_fetch(self):
         repo = self.base / "repo"
@@ -346,14 +403,14 @@ class StorageTests(unittest.TestCase):
             "commit", "-qm", "fixture")
         nested = repo / "nested"
         nested.mkdir()
-        with patch.object(storage.subprocess, "run", side_effect=AssertionError("Git must not run")):
+        with patch.object(storage, "bounded_command", side_effect=AssertionError("Git must not run")):
             self.assertIn("error", storage.tracked_size(nested))
         linked = self.base / "linked"
         linked.mkdir()
         (linked / ".git").write_text("gitdir: " + str(repo / ".git"))
-        with patch.object(storage.subprocess, "run", side_effect=AssertionError("Git must not run")):
+        with patch.object(storage, "bounded_command", side_effect=AssertionError("Git must not run")):
             self.assertIn("error", storage.tracked_size(linked))
-        original_run = subprocess.run
+        original_run = storage.bounded_command
         def verify_env(*args, **kwargs):
             e = kwargs["env"]
             for key, value in {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
@@ -362,7 +419,7 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(e[key], value)
             self.assertIn("--git-dir=" + str(repo / ".git"), args[0])
             return original_run(*args, **kwargs)
-        with patch.object(storage.subprocess, "run", side_effect=verify_env):
+        with patch.object(storage, "bounded_command", side_effect=verify_env):
             self.assertEqual(storage.tracked_size(repo)["files"], 1)
         include = self.base / "untrusted-config"
         git("config", "--local", "include.path", str(include))
@@ -371,12 +428,12 @@ class StorageTests(unittest.TestCase):
             self.assertIn("--no-includes", args[0])
             self.assertIn("--name-only", args[0])
             return verify_env(*args, **kwargs)
-        with patch.object(storage.subprocess, "run", side_effect=config_only):
+        with patch.object(storage, "bounded_command", side_effect=config_only):
             self.assertIn("error", storage.tracked_size(repo))
         git("config", "--local", "--unset", "include.path")
         common = repo / ".git/commondir"
         common.write_text(str(self.base / "untrusted-common"))
-        with patch.object(storage.subprocess, "run", side_effect=AssertionError("Git must not run")):
+        with patch.object(storage, "bounded_command", side_effect=AssertionError("Git must not run")):
             self.assertIn("error", storage.tracked_size(repo))
         common.unlink()
         # Actual missing-blob partial-clone fixture, with a deliberately
@@ -385,19 +442,19 @@ class StorageTests(unittest.TestCase):
         (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         git("config", "remote.origin.promisor", "true")
         git("config", "remote.origin.url", "https://invalid.example/no-network")
-        with patch.object(storage.subprocess, "run", side_effect=config_only):
+        with patch.object(storage, "bounded_command", side_effect=config_only):
             self.assertIn("error", storage.tracked_size(repo))
         git("config", "--unset", "remote.origin.promisor")
-        with patch.object(storage.subprocess, "run", side_effect=verify_env):
+        with patch.object(storage, "bounded_command", side_effect=verify_env):
             self.assertIn("error", storage.tracked_size(repo))
         promisor = repo / ".git/objects/pack/fixture.promisor"
         promisor.write_text("")
-        with patch.object(storage.subprocess, "run", side_effect=AssertionError("Git must not run")):
+        with patch.object(storage, "bounded_command", side_effect=AssertionError("Git must not run")):
             self.assertIn("error", storage.tracked_size(repo))
         promisor.unlink()
         alternate = repo / ".git/objects/info/alternates"
         alternate.write_text(str(self.base / "untrusted"))
-        with patch.object(storage.subprocess, "run", side_effect=AssertionError("Git must not run")):
+        with patch.object(storage, "bounded_command", side_effect=AssertionError("Git must not run")):
             self.assertIn("error", storage.tracked_size(repo))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux metadata scan only")

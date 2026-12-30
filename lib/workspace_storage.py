@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import sys
@@ -466,6 +468,68 @@ def git_identity(gitdir):
     return tuple(values)
 
 
+def bounded_command(command, *, env, timeout, stdout_limit, stderr_limit=64 * 1024):
+    """Bound each pipe while reading; stop and reap the local child on failure.
+
+    Never return stderr or failed output: even a local Git error may contain
+    private path or configuration text. The caller supplies an isolated env.
+    """
+    require(timeout > 0 and stdout_limit > 0 and stderr_limit > 0,
+            "invalid subprocess limits")
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    completed = False
+    try:
+        stdout = bytearray()
+        stderr = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ, (stdout, stdout_limit))
+            selector.register(proc.stderr, selectors.EVENT_READ, (stderr, stderr_limit))
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                require(remaining > 0, "local Git subprocess deadline reached")
+                events = selector.select(remaining)
+                require(bool(events), "local Git subprocess deadline reached")
+                for key, _ in events:
+                    data, limit = key.data
+                    chunk = os.read(key.fd, min(65536, limit - len(data) + 1))
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    require(len(data) + len(chunk) <= limit, "local Git output limit reached")
+                    data.extend(chunk)
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "local Git subprocess deadline reached")
+        try:
+            code = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise ValueError("local Git subprocess deadline reached") from None
+        completed = True
+        require(code == 0, "local Git command failed")
+        return bytes(stdout)
+    finally:
+        try:
+            if not completed:
+                # Isolated process group, not the caller's session. Kill before
+                # reaping: the original PID must remain reserved even if a
+                # descendant holds a pipe after its parent exits.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    # A kernel-stalled child cannot be guaranteed to reap.
+                    # SIGKILL is pending; hold rather than wait indefinitely.
+                    raise ValueError("local Git subprocess cleanup held") from None
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
+
+
 def tracked_size(source, *, budget=None, mounts=None):
     """Use local-only exact Git tree metadata; never lazy-fetch or search parents."""
     budget = budget or Budget()
@@ -484,28 +548,25 @@ def tracked_size(source, *, budget=None, mounts=None):
         identity = git_identity(gitdir)
         # Git itself can return just local key names without interpreting
         # includes. Never copy config values, which may contain credentials.
-        config = subprocess.run(command + ["config", "--local", "--no-includes",
-                                           "--null", "--name-only", "--list"],
-                                capture_output=True, check=True,
-                                timeout=budget.timeout(), env=env)
-        require(len(config.stdout) <= 65536, "Git config key limit reached")
-        keys = config.stdout.lower().split(b"\0")
+        config = bounded_command(command + ["config", "--local", "--no-includes",
+                                            "--null", "--name-only", "--list"],
+                                 timeout=budget.timeout(), env=env, stdout_limit=64 * 1024)
+        keys = config.lower().split(b"\0")
         require(not any(key.startswith((b"include.", b"includeif."))
                         or key.endswith((b".promisor", b".partialclone",
                                         b".partialclonefilter", b".worktreeconfig"))
                         for key in keys), "Git include or partial clone held")
         require(git_identity(gitdir) == identity, "Git identity changed")
         def head():
-            return subprocess.run(command + ["rev-parse", "--verify", "HEAD"],
-                                  capture_output=True, check=True,
-                                  timeout=budget.timeout(), env=env).stdout.strip().decode("ascii")
+            return bounded_command(command + ["rev-parse", "--verify", "HEAD"],
+                                   timeout=budget.timeout(), env=env,
+                                   stdout_limit=64 * 1024).strip().decode("ascii")
         commit = head()
         digest(commit, GIT_HEX)
-        result = subprocess.run(command + ["ls-tree", "-r", "-l", "-z", commit],
-                                capture_output=True, check=True, timeout=budget.timeout(), env=env)
-        require(len(result.stdout) <= 4 * MIB, "Git tree metadata limit reached")
+        result = bounded_command(command + ["ls-tree", "-r", "-l", "-z", commit],
+                                 timeout=budget.timeout(), env=env, stdout_limit=4 * MIB)
         count = total = 0
-        for line in result.stdout.split(b"\0"):
+        for line in result.split(b"\0"):
             if not line:
                 continue
             budget.take()
@@ -513,11 +574,10 @@ def tracked_size(source, *, budget=None, mounts=None):
             if len(meta) == 4 and meta[1] == b"blob":
                 total += int(meta[3])
                 count += 1
-        objects = subprocess.run(command + ["count-objects", "-v"],
-                                 capture_output=True, check=True,
-                                 timeout=budget.timeout(), env=env)
+        objects = bounded_command(command + ["count-objects", "-v"],
+                                  timeout=budget.timeout(), env=env, stdout_limit=64 * 1024)
         sizes = {}
-        for line in objects.stdout.splitlines():
+        for line in objects.splitlines():
             key, _, value = line.partition(b": ")
             if key in (b"size", b"size-pack"):
                 sizes[key] = int(value) * 1024
