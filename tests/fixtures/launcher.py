@@ -6,7 +6,18 @@ from pathlib import Path
 import socket
 import sys
 
-home = Path.home()
+home = Path(__file__).resolve().parent
+if any(key in os.environ for key in ("GH_TOKEN","OPENAI_API_KEY","SSH_AUTH_SOCK",
+                                     "DOTFILES_AUTH_CANARY","PYTHONPATH")):
+    (home / "native-env-leaked").touch()
+    sys.exit(77)
+if sys.argv[1:] in (["--version"],["--help"]):
+    if Path.home()==home or Path.home()!=Path(os.environ["SWITCHBLADE_HOME"]):
+        (home / "native-home-leaked").touch()
+        sys.exit(78)
+elif Path.home()!=home:
+    (home / "native-home-leaked").touch()
+    sys.exit(78)
 if sys.argv[1:] == ["--version"]:
     print("switchblade 1.2.4 (stable)" if (home / "wrong-version").exists() else "switchblade 1.2.3 (stable)")
     sys.exit(0)

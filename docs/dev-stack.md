@@ -94,8 +94,20 @@ the signature before placing the app in `~/Applications`. Linux uses
 `~/.local/bin/switchblade`. Review any modified plugin or user unit before
 removing or reapplying it. The service uses a
 per-user key in a mode 0600 file and a privately paired WASM copy. Never
-commit or transmit either. The plugin can send local HTTP requests and show
-toasts. It cannot choose executable paths or issue arbitrary shell commands.
+commit or transmit either. Validation and installation of the native launcher
+use a disposable private home and a minimal environment, without inherited
+agent API tokens, SSH-agent sockets, proxy or loader settings. The GUI launch
+retains only necessary desktop/display context. This limits environment
+inheritance; it is not an OS sandbox for a native same-user executable.
+Key-bearing plugin files, directory and receipt must be owner-private before
+publication. macOS additionally rejects extended allow ACLs on held key and
+plugin descriptors; a POSIX 0600 mode alone is not enough. The plugin can send local HTTP requests and show toasts. It
+cannot choose executable paths or issue arbitrary shell commands.
+If setup fails after enabling a new resident service, the plugin/receipt
+rollback preserves its recovery journal but may leave that service enabled.
+Inspect `workspace service --status` and `--check`; explicitly remove only
+the exact matching managed unit if it is a failed fresh setup. Never stop
+an existing user-managed service merely to roll back a plugin.
 
 The existing monitor database, cursor and review formats are unchanged.
 The Blood service reads the existing SQLite row and serializes writers with a file lock. It queues installation jobs through `bin/workspace-action`. A sync uses the same workstation

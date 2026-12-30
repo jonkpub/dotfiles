@@ -15,7 +15,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workspace_pair import check_host, installed
+from workspace_pair import check_host, installed, native_env, native_probe
 VIEWS = frozenset("todos apps files reveal screenshots processes workspaces power health maintenance "
                   "startup dictation status review projects upstreams config integrations toolchain".split())
 UNVERIFIED = "Unverified Switchblade instance. Quit it yourself, then run workspace switchblade --start."
@@ -114,20 +114,14 @@ def managed(host, index, path, pair, custom):
         require(not os.path.lexists(path.parent / "dev-session.tsv"),
                 "Switchblade would restore an existing development session. Use a fresh test store.")
     check_host(host, version)
-    help_text = subprocess.run([host, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, check=True, timeout=5).stdout
+    help_text = native_probe(host, "--help", stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
     for option in (b"--dev", b"--root"):
         require(re.search(rb"(?m)^[ \t]*" + option + rb"\s", help_text), "Unsupported Switchblade host.")
     # In 0.1.10 the normal updater relaunch drops --root. --dev inhibits
     # it for this process without writing a user preference. Detach from
     # cancellable FileManager1 requests and close inherited descriptors.
     args = [host, "--hidden", "--dev", "--root", index]
-    env = {key: val for key, val in os.environ.items() if key in {
-        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY",
-        "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "SWITCHBLADE_HOME", "HYPRLAND_INSTANCE_SIGNATURE",
-        "SSH_AUTH_SOCK", "WGPU_BACKEND", "VK_DRIVER_FILES", "XDG_CURRENT_DESKTOP", "XDG_RUNTIME_DIR",
-        "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_SESSION_TYPE"
-    } or key.startswith("LC_")}
+    env = native_env(Path.home(), gui=True)
     child = subprocess.Popen(args, cwd=Path.home(), env=env, start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

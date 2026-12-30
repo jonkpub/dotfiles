@@ -13,15 +13,30 @@ unset SWITCHBLADE_HOME SWITCHBLADE_CONTROL_SOCK
 export live=$HOME/.config/switchblade/extensions/dotfiles
 export state=$HOME/.local/share/workstation/service
 export receipt=$state/plugin.sha256 unit=$HOME/unit
+# Synthetic credentials and injection canaries, never real secret values.
+export GH_TOKEN=fixture-only OPENAI_API_KEY=fixture-only SSH_AUTH_SOCK=/fixture-not-a-socket
+export DOTFILES_AUTH_CANARY=fixture-only PYTHONPATH=/fixture-not-a-python-path
 mkdir -p "$root"/{bin,lib,.build,integrations/switchblade} "$state"
 cd "$root"
 cp "$repo"/bin/workspace-{switchblade,pair} bin/
-cp "$repo"/lib/{workspace-plugin.py,workspace_pair.py,workspace-key.zsh} lib/
+cp "$repo"/lib/{workspace-plugin.py,workspace_pair.py,workspace-key.zsh,workspace-private-key.py,private_files.py} lib/
 touch bin/{build-switchblade,switchblade-release.zsh} integrations/switchblade/plugin.blood
 print -rn -- ${(l:64::a:)${:-a}} > "$state/key"
 cat > bin/switchblade <<'SH'
 #!/bin/zsh -f
 set -eu
+# Fixture behavior is on disk, not in inherited native subprocess variables.
+original_home=${0:A:h:h:h}/home
+fault=$(<"$original_home/fixture-fault")
+live=$original_home/.config/switchblade/extensions/dotfiles
+unit=$original_home/unit
+[[ -z ${GH_TOKEN+x}${OPENAI_API_KEY+x}${SSH_AUTH_SOCK+x}${DOTFILES_AUTH_CANARY+x}${PYTHONPATH+x} ]] || {
+  touch "$original_home/native-env-leaked"; exit 77
+}
+[[ "$HOME" != "$original_home" && "$HOME" == "$SWITCHBLADE_HOME" &&
+   "$TMPDIR" == "$HOME" && "$XDG_CONFIG_HOME" == "$HOME/config" &&
+   "$XDG_DATA_HOME" == "$HOME/data" && "$XDG_CACHE_HOME" == "$HOME/cache" &&
+   "$XDG_STATE_HOME" == "$HOME/state" ]] || { touch "$original_home/native-home-leaked"; exit 78; }
 if [[ $1 == --version ]]; then
   if [[ $fault == version ]]; then print 'switchblade 0.0.2 (stable)'; else print 'switchblade 0.0.1 (local)'; fi
   exit
@@ -43,6 +58,7 @@ case $fault in
   race) print concurrent >> "$live/plugin.wasm" ;;
   binary) print changed >> .build/workstation ;;
   unit) print personal > "$unit" ;;
+  public) chmod 755 "$dest"; chmod 644 "$dest/plugin.wasm" "$dest/switchblade.toml" ;;
 esac
 SH
 cat > bin/workspace-service <<'SH'
@@ -82,7 +98,10 @@ release() {
   digest=$(switchblade_sha256 .build/switchblade-template.wasm)
   print "v0.0.1 ${(l:40::b:)${:-b}} $digest" > .build/switchblade-sdk
 }
-apply() { fault=${1:-ok} bin/workspace-switchblade --apply > "$HOME/output" 2>&1; }
+apply() {
+  print -r -- "${1:-ok}" > "$HOME/fixture-fault"
+  fault=${1:-ok} bin/workspace-switchblade --apply > "$HOME/output" 2>&1
+}
 fail() {
   if apply "$1"; then print -u2 "Unexpected success: $1"; exit 1; fi
 }
@@ -91,6 +110,9 @@ same() {
   diff -r "$live" "$HOME/old"
 }
 release one
+print ok > "$HOME/fixture-fault"
+bin/workspace-switchblade --preview >/dev/null
+[[ ! -e "$HOME/native-env-leaked" && ! -e "$HOME/native-home-leaked" && ! -e "$HOME/log" ]]
 layout_path=$HOME/.config/switchblade/widgets.tsv
 fail check
 chmod -x .build/workstation
@@ -100,6 +122,12 @@ for faultcase in version validate partial corrupt restart summary; do
   fail "$faultcase"
   [[ ! -e $live && ! -e $receipt && ! -e $layout_path ]]
 done
+# A future native installer may explicitly emit a mode broader than umask.
+# Refuse before publish OR service enable, not only on subsequent launcher start.
+: > "$HOME/log"
+fail public
+[[ ! -e $live && ! -e $receipt && ! -e $layout_path ]]
+! grep -qx -- --apply "$HOME/log"
 apply || { cat "$HOME/output"; exit 1; }
 [[ ! -s $HOME/output ]] || { cat "$HOME/output"; exit 1; }
 [[ -f $layout_path && ! -L $layout_path && $(head -1 "$layout_path") == SWITCHBLADE_WIDGETS_V1 ]]
@@ -137,6 +165,10 @@ for faultcase in check partial corrupt binary restart summary; do
   fail "$faultcase"
   same
 done
+: > "$HOME/log"
+fail public
+same
+! grep -qx -- --apply "$HOME/log"
 print stale > "$receipt"
 fail ok
 cmp "$live/plugin.wasm" "$HOME/old/plugin.wasm"
@@ -198,4 +230,5 @@ apply
 cp "$receipt" "$HOME/expected"
 apply
 cmp "$HOME/layout" "$layout_path"
+[[ ! -e "$HOME/native-env-leaked" && ! -e "$HOME/native-home-leaked" ]]
 print 'plugin upgrade tests passed'

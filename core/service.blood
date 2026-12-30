@@ -156,8 +156,8 @@ fn serve_one(peer: std.os.Fd, root: str, key: str, mut tools: ToolSnapshot, mut 
     }
 }
 
-fn serve(root: str, path: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let key = service_key(path)?
+fn serve(root: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let key = service_key()?
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(47651),std.sys.ListenOptions { backlog: 16 })?
     defer std.sys.Net.close_quiet(move listener)
     let tools = ToolSnapshot {}
@@ -171,17 +171,12 @@ fn serve(root: str, path: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, s
     }
 }
 
-fn service_key(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let st = std.sys.Fs.stat_fd(fd)?
-    if !(st.kind is .File) || st.nlink!=1 || st.len!=64 || (st.mode & 63)!=0 {
-        fail problem("Invalid private service key")
-    }
-    let bytes = std.bytes.Bytes.new()
-    if std.sys.Fs.read_at(fd,0,64,mut bytes)?!=64 || std.sys.Fs.stat_fd(fd)?!=st {
-        fail problem("Service key changed")
-    }
+// The host verifies the actual credential descriptor, including Darwin ACLs,
+// before piping precisely 64 bytes to the daemon. Do not reopen a key path or
+// accept a credential in argv/environment.
+fn service_key() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Stdio.read_all_bytes(65)?
+    if bytes.len()!=64 { fail problem("Invalid private service key") }
     let key = (try bytes.to_str()).ok() ?? fail problem("Invalid private service key")
     if !std.enc.is_lower_hex(key) { fail problem("Invalid private service key") }
     key

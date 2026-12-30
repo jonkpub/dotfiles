@@ -9,19 +9,19 @@ mkdir -p "$dir"
 private() { perl -e 'my @s=lstat(shift); exit !(@s && $s[4]==$< && !($s[2]&077))' "$1"; }
 private "$dir"
 key=$dir/key
-if [[ ! -e $key && ! -L $key ]]; then
+if [[ $OSTYPE == darwin* ]]; then
+  # ACLs can grant access through private POSIX modes. Check the parent and
+  # new key's descriptor before emitting the credential.
+  python3 -I "$root/lib/workspace-private-key.py" --create "$key"
+elif [[ ! -e $key && ! -L $key ]]; then
   od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$key"
 fi
 source "$root/lib/workspace-key.zsh"
 workspace_key "$key" || exit 1
-unset secret
-(( $# )) || exit 0
+if (( ! $# )); then unset secret; exit 0; fi
 [[ -d $1 && ${1:A} == $1 ]] && private "$1" || exit 1
-perl -0777 -e '
-  my $marker="DOTFILES_LOCAL_KEY_V1";
-  $marker.="~" x (64-length $marker);
-  my $key=<>;
-  my $data=<>;
-  die "Invalid pairing" unless $key =~ /\A[a-f0-9]{64}\z/ && $data =~ /^\0asm/ && ($data =~ s/\Q$marker\E/$key/g)==1;
-  print $data;
-' "$key" "$root/.build/switchblade-template.wasm" > "$1/plugin.wasm"
+# Write a new private descriptor after checking its ACL, using only the
+# authenticated key read, never a second key path read.
+print -rn -- "$secret" | python3 -I "$root/lib/workspace-private-key.py" --pair \
+  "$root/.build/switchblade-template.wasm" "$1"
+unset secret

@@ -9,7 +9,7 @@ launcher_fixture() {
   [[ $HOME == ${HOME:A} && ! -e $fixture && ! -e $state && ! -e $SWITCHBLADE_HOME ]] || return 1
   mkdir -p "$fixture"/{bin,lib,.build,integrations/switchblade} "$pack"
   cp "$repo"/bin/{dev-stack,workspace,workspace-switchblade,workspace-pair,workspace-reveal} "$fixture/bin/"
-  cp "$repo"/lib/{workspace-launcher.py,workspace_pair.py,workspace-key.zsh} "$fixture/lib/"
+  cp "$repo"/lib/{workspace-launcher.py,workspace_pair.py,workspace-key.zsh,workspace-private-key.py,private_files.py} "$fixture/lib/"
   cp "$repo/tests/fixtures/launcher.py" "$HOME/switchblade"
   chmod 700 "$HOME/switchblade"
   local ws=${WS:-$repo/.build/workstation}
