@@ -50,24 +50,7 @@ jobs:
           VALIDATE_ONLY: ${{ inputs.validate_only }}
       - name: Install test tools
         if: steps.refresh.outputs.check == 'true'
-        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon bubblewrap
-      - name: Diagnose native confinement on synthetic input
-        if: steps.refresh.outputs.check == 'true'
-        run: |
-          # Report only public runner metadata and a fixed, synthetic probe.
-          # Never relax runner isolation or run project code if this fails.
-          bwrap --version
-          dpkg-query -W bubblewrap apparmor || true
-          sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
-          cat /proc/self/attr/current || true
-          args=(--unshare-all --die-with-parent --new-session --cap-drop ALL
-                --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib
-                --proc /proc --dev /dev --tmpfs /tmp --dir /etc)
-          if [[ -d /lib64 ]]; then args+=(--ro-bind /lib64 /lib64); fi
-          if [[ -f /etc/ld.so.cache ]]; then args+=(--ro-bind /etc/ld.so.cache /etc/ld.so.cache); fi
-          # No checked-out files or host home are mounted in this diagnostic.
-          timeout 20s bwrap "${args[@]}" --clearenv --setenv PATH /usr/bin:/bin \
-            /usr/bin/python3 -I -c 'import os,sys; assert os.readlink("/proc/self/ns/net") != sys.argv[1]; print("native namespace probe passed")' "$(readlink /proc/self/ns/net)"
+        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
         run: |
@@ -83,18 +66,6 @@ jobs:
             bin/build-core
             bin/build-blood-tools
           '
-      - name: Exercise actual isolated project candidate
-        if: steps.refresh.outputs.check == 'true'
-        env:
-          EXPECTED: ${{ steps.refresh.outputs.expected }}
-        run: |
-          work=$(mktemp -d "$RUNNER_TEMP/blood-candidate.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
-          archive="blood-$EXPECTED-linux-x86_64.tar.gz"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$EXPECTED/$archive" -o "$work/$archive"
-          grep -F "  $archive" core/SHA256SUMS > "$work/sums"
-          (cd "$work" && sha256sum -c sums)
-          BLOOD_CANDIDATE_ARCHIVE="$work/$archive" BLOOD_CANDIDATE_SCRATCH="$work" python3 -m unittest discover -s environments -p test_blood_project_candidate.py
       - name: Build the Switchblade plugin with authenticated release discovery
         if: steps.refresh.outputs.check == 'true'
         env:
@@ -125,6 +96,84 @@ jobs:
           name: verified-blood-pin
           path: ${{ runner.temp }}/blood-pin.patch
           retention-days: 1
+  project-sandbox:
+    needs: validate
+    if: needs.validate.outputs.check == 'true'
+    # Temporary GitHub-hosted VM compatibility gate. Ubuntu 24.04's stock
+    # bwrap profile refused loopback setup; never relax host policies.
+    # Replace this before the documented April 2027 hosted 22.04 retirement.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}
+      - name: Apply exactly the validated pin candidate
+        run: |
+          test -f "$RUNNER_TEMP/blood-pin.patch"
+          if [[ -s "$RUNNER_TEMP/blood-pin.patch" ]]; then
+            git apply --check "$RUNNER_TEMP/blood-pin.patch"
+            git apply "$RUNNER_TEMP/blood-pin.patch"
+          fi
+      - name: Install runner isolation and synthetic test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap curl git ca-certificates gnupg build-essential
+      - name: Diagnose native confinement on synthetic input
+        run: |
+          # Report only public runner metadata and a fixed, synthetic probe.
+          # Never relax runner isolation or run project code if this fails.
+          bwrap --version
+          dpkg-query -W bubblewrap apparmor || true
+          sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
+          cat /proc/self/attr/current || true
+          args=(--unshare-all --die-with-parent --new-session --cap-drop ALL
+                --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib
+                --proc /proc --dev /dev --tmpfs /tmp --dir /etc)
+          if [[ -d /lib64 ]]; then args+=(--ro-bind /lib64 /lib64); fi
+          if [[ -f /etc/ld.so.cache ]]; then args+=(--ro-bind /etc/ld.so.cache /etc/ld.so.cache); fi
+          # No checked-out files or host home are mounted in this diagnostic.
+          timeout 20s bwrap "${args[@]}" --clearenv --setenv PATH /usr/bin:/bin \
+            /usr/bin/python3 -I -c 'import os,sys; assert os.readlink("/proc/self/ns/net") != sys.argv[1]; print("native namespace probe passed")' "$(readlink /proc/self/ns/net)"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install official LLVM 22 native linker
+        run: |
+          # LLVM's published archive key, scoped to its own signed repository.
+          key="$RUNNER_TEMP/llvm-archive.asc"
+          curl --proto '=https' --proto-redir '=https' -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr" {print $10; exit}')
+          [[ "$fingerprint" == 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 ]]
+          [[ $(gpg --batch --show-keys --with-colons "$key" | grep -c '^pub:') == 1 ]]
+          sudo install -m 0644 "$key" /usr/share/keyrings/workstation-llvm-archive.asc
+          echo 'deb [signed-by=/usr/share/keyrings/workstation-llvm-archive.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-22 main' | sudo tee /etc/apt/sources.list.d/workstation-llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22
+          # bwrap admits /usr and its system tools only. Select compiler/linker
+          # on this disposable hosted VM, not a user's workstation.
+          [[ ! -e /usr/bin/clang || -L /usr/bin/clang ]]
+          [[ ! -e /usr/bin/ld.lld || -L /usr/bin/ld.lld ]]
+          sudo ln -sfn /usr/bin/clang-22 /usr/bin/clang
+          sudo ln -sfn /usr/bin/ld.lld-22 /usr/bin/ld.lld
+          /usr/bin/clang --version
+          /usr/bin/ld.lld --version
+      - name: Exercise actual isolated project candidate
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/blood-candidate.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          archive="blood-$EXPECTED-linux-x86_64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$EXPECTED/$archive" -o "$work/$archive"
+          grep -F "  $archive" core/SHA256SUMS > "$work/sums"
+          (cd "$work" && sha256sum -c sums)
+          BLOOD_CANDIDATE_ARCHIVE="$work/$archive" BLOOD_CANDIDATE_SCRATCH="$work" python3 -m unittest discover -s environments -p test_blood_project_candidate.py
   clean-home:
     needs: validate
     if: needs.validate.outputs.check == 'true'
@@ -171,8 +220,8 @@ jobs:
           fi
           bash environments/test-macos-blood-stack.sh "$EXPECTED"
   publish:
-    needs: [validate, clean-home, macos-stack]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.validate.outputs.changed == 'true' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'
+    needs: [validate, project-sandbox, clean-home, macos-stack]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.validate.outputs.changed == 'true' && needs.project-sandbox.result == 'success' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -240,6 +289,6 @@ jobs:
           fi
           gh pr create --base dev --head "$branch" \
             --title "Refresh Blood $version" \
-            --body "Exact candidate patch passed Linux, clean-home and macOS release gates. Workflow-created PR checks can require owner approval to run. Review exact head and all required PR CI independently before squashing; no stable or deployment mutation."
+            --body "Exact candidate patch passed Linux, native project sandbox, clean-home and macOS release gates. Workflow-created PR checks can require owner approval to run. Review exact head and all required PR CI independently before squashing; no stable or deployment mutation."
         env:
           GH_TOKEN: ${{ github.token }}
