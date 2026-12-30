@@ -54,6 +54,7 @@ fn fold_phrases(text: str) -> str needs { std.sys.Process } fails { std.sys.IoEr
 }
 
 fn watch_index(p: Map<str, std.json.Value>) -> Vec<Watch> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { fail problem("Darwin project scanning held: external Git and btoml child policy unverified") }
     let root = val(p,"root")
     let id = val(p,"id")
     if root == "/" || prefix(sha(root),12) != id || git(root,["rev-parse","--show-toplevel"])?.trim() != root {

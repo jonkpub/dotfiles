@@ -1,6 +1,7 @@
 namespace workstation
 
 fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { fail problem("Darwin Git child path inspection held") }
     let cmd = command("env",["GIT_LITERAL_PATHSPECS=1","GIT_TERMINAL_PROMPT=0","git",
         "-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","--no-pager","-C",dir.clone()])
     for arg in args { cmd.args.push(arg.clone()) }

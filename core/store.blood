@@ -55,11 +55,19 @@ fn process(program: str,args: Vec<str>) -> str needs { std.sys.Process } fails {
 
 // SQL is supplied on stdin. Persisted values are hex literals, never shell
 // arguments or sqlite dot commands. Ignore startup files on both platforms.
-fn sql(path: str, query: str, write: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+fn sql(path: str, query: str, write: bool) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let args: Vec<str> = ["-batch","-bail","-init","/dev/null","-cmd",".timeout 5000"]
     if !write { args.push("-readonly") }
     args.push(path.clone())
-    let child = std.sys.spawn_stdin(command("sqlite3",args))?
+    let cmd = if std.os.target() is .MacOs {
+        // Startup overwrites this private process value with the executable
+        // identity obtained from the kernel after the verified traversal guard.
+        // No arbitrary PATH sqlite binary can open a provider-backed DB.
+        let executable = std.sys.Env.var("WORKSTATION_SQL_SELF") ?? fail problem("Guarded SQLite process unavailable")
+        if !executable.starts_with("/") { fail problem("Invalid SQLite process identity") }
+        command(executable,["sqlite-exec",if write { "write" } else { "read" },path.clone()])
+    } else { command("sqlite3",args) }
+    let child = std.sys.spawn_stdin(cmd)?
     if (try child.write_all(std.bytes.of_str(query))) is .Err(e) {
         child.abort()
         fail e

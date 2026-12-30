@@ -82,6 +82,9 @@ fn monitor_command(root: str,op: str,args: Vec<str>,json: bool,apply: bool,stric
         }
         fail problem("Unknown or redirected configuration")
     }
+    if std.os.target() is .MacOs && (op == "sync" || op == "scan" || op == "scheduled" || op == "history" || op == "enroll" || op == "ensure") {
+        fail problem("Darwin project Git/btoml child inspection held")
+    }
     let write = op == "sync" || op == "scan" || op == "scheduled" || op == "history" || op == "approve" || op == "rollback" ||
         op == "resolve" || op == "dismiss" || op == "defer" || op == "reopen" || op == "ensure" ||
         ((op == "enroll" || op == "unenroll") && apply)

@@ -48,7 +48,7 @@ fn search_scope_id(root: str, rel: str) -> str needs { std.sys.Fs, std.sys.Env }
     ""
 }
 
-fn search_guarded(file: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+fn search_guarded(file: str) -> bool needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     sql(file,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='approved';",false)? == "1"
 }
 
@@ -367,7 +367,7 @@ priv fn search_clear_labels(key: str) -> str {
 }
 
 // Keep the approval for a returning mount, discard inaccessible content.
-priv fn search_purge(file: str,key: str) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn search_purge(file: str,key: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${search_clear_labels(key)} DELETE FROM catalog WHERE scope=$key; DELETE FROM approved WHERE path=$key AND NOT EXISTS(SELECT 1 FROM scopes WHERE rel=$key); INSERT INTO catalog(catalog) VALUES('rebuild'); COMMIT;",true)?
 }
 

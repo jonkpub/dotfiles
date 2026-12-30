@@ -16,6 +16,7 @@
 #include <sys/acl.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include "../core/traversal_guard.h"
 #define st_mtim st_mtimespec
 #define st_ctim st_ctimespec
 #else
@@ -157,8 +158,7 @@ int main(int argc,char **argv) {
     require((set || show || undo || !strcmp(op,"clear")) && strlen(key)==64 && valid(key));
     umask(077);
 #ifdef __APPLE__
-    require(!setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,IOPOL_SCOPE_PROCESS,
-                            IOPOL_MATERIALIZE_DATALESS_FILES_OFF));
+    require(workspace_traversal_enable_impl());
 #endif
     char input[2050]={0};
     if (set) {

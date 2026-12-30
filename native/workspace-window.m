@@ -2,7 +2,9 @@
 #import <Quartz/Quartz.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <stdio.h>
 #include <unistd.h>
+#include "../core/traversal_guard.h"
 
 // Row fields: HOME-relative path, Blood file_version, kind.
 typedef NSArray<NSString *> Row;
@@ -711,12 +713,21 @@ static int check(NSArray<NSString *> *args) {
 
 int main(int argc, const char **argv) {
     (void)argv;
+    if (!workspace_traversal_enable_impl()) {
+        fputs("No verified no-hydration process policy for Files window\n", stderr);
+        return 1;
+    }
     @autoreleasepool {
         home = NSProcessInfo.processInfo.environment[@"HOME"];
         if (![home hasPrefix:@"/"] || home.length < 2) return 1;
         core = [NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent
                 stringByAppendingPathComponent:@"workstation"];
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        if (argc == 2 && [args[1] isEqual:@"--traversal-policy"]) {
+            if (!workspace_traversal_readback_impl()) return 1;
+            puts("darwin:off");
+            return 0;
+        }
         if (argc >= 2 && [args[1] isEqual:@"--check"]) return check(args);
         if (argc > 2 || (argc == 2 && ![args[1] hasPrefix:@"file:///"])) return 2;
         [NSApplication sharedApplication];

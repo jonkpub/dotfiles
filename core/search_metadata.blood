@@ -91,12 +91,6 @@ test "metadata tag terms cannot inject protocol lines" {
     assert !metadata_term("password=fixture")
 }
 
-// A missing/malformed flags answer is never permission to open a file.
-fn search_resident(flags: str) -> bool {
-    let bits = (try std.num.parse_u64(flags)).ok() ?? return false
-    (bits & 1073741824) == 0
-}
-
 priv fn search_check_path(path: str) fails { std.sys.IoError } {
     if path.contains("\n") || path.contains("\0") || path.len() >= 4095 { fail problem("Unsafe path") }
 }
@@ -171,12 +165,4 @@ fn search_check_finish(mut pending: Vec<std.sys.PipeChild>) needs { std.sys.Proc
 fn search_snapshot(path: str,sig: str) -> bool needs { std.sys.Fs } {
     let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
     st.kind is .File && st.nlink == 1 && (st.mode & 292) != 0 && search_signature(st) == sig
-}
-
-test "evicted and unknown metadata are unavailable" {
-    assert !search_resident("1073741824")
-    assert !search_resident("1073741825")
-    assert !search_resident("")
-    assert !search_resident("unknown")
-    assert search_resident("0")
 }

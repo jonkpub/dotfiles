@@ -1,26 +1,8 @@
 namespace workstation
 
-// No list, glob, content reads or link resolution. Only ENOENT means absent.
-fn cloud_present(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if (try std.sys.Fs.lstat(path)) is .Err(e) {
-        if e.kind is .NotFound { return false }
-        fail problem("Preview blocked: metadata unavailable")
-    }
-    true
-}
-
-// Check each prefix before naming its child. Darwin stat defaults to lstat.
-// Match identity across probes; this is a snapshot, never authority to copy.
-fn cloud_directory(path: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let st = std.sys.Fs.lstat(path)?
-    if !(st.kind is .Dir) { fail problem("Preview blocked: link or non-directory") }
-    let fields = process("/usr/bin/stat",["-f","%d:%i:%f",path.clone()])?.trim().split(":")
-    if fields.len()!=3 || fields[0]!="${st.dev}" || fields[1]!="${st.inode}" || !search_resident(fields[2]) {
-        fail problem("Preview blocked: unmaterialized, changed or unknown directory")
-    }
-    st.dev
-}
-
+// The Blood process has no verified Darwin no-hydration traversal guard.
+// Classify and propose paths lexically; never stat their prefixes, look for
+// dependencies, or claim destination vacancy. Revalidation is a future step.
 fn cloud_path(path: str) -> bool {
     if !path.starts_with("/") || path.ends_with("/") || path.contains("//") { return false }
     let parts = path.split("/")
@@ -34,9 +16,8 @@ fn cloud_path(path: str) -> bool {
     true
 }
 
-fn cloud_preview(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let home = home_dir()
-    if !(std.os.target() is .MacOs) || args.len()!=3 || !cloud_path(home) || !cloud_path(args[1]) || !slug(args[2]) {
+fn cloud_preview_lexical(darwin: bool,home: str,args: Vec<str>) -> str fails { std.sys.IoError } {
+    if !darwin || args.len()!=3 || !cloud_path(home) || !cloud_path(args[1]) || !slug(args[2]) {
         fail problem("macOS preview: cloud-plan ABSOLUTE_PROJECT AREA")
     }
     let source = args[1]
@@ -48,32 +29,11 @@ fn cloud_preview(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys
     let name = parts[parts.len()-1]
     let area = "$home/Projects/${args[2]}"
     let dest = "$area/$name"
-    let path = ""
-    let device: u64 = 0
-    for i in 1..parts.len() {
-        path.push("/${parts[i]}")
-        let dev = cloud_directory(path)?
-        if path==home { device = dev }
-    }
-    if device==0 || cloud_directory("$home/Projects")?!=device || cloud_directory(area)?!=device {
-        fail problem("Preview blocked: destination outside HOME volume")
-    }
-    if cloud_present(dest)? || cloud_present("$area/.$name.icloud")? {
-        fail problem("Preview blocked: destination collision")
-    }
-    let roots: Vec<str> = []
-    for child in ["node_modules",".next",".venv","target","build","dist",".build"] {
-        if cloud_present("$source/.$child.icloud")? { fail problem("Preview blocked: iCloud placeholder") }
-        let folder = "$source/$child"
-        if cloud_present(folder)? {
-            cloud_directory(folder)?
-            roots.push(child.clone())
-        }
-    }
     let kind = if source.starts_with(drive) { "iCloud Drive" } else { "possible iCloud sync; confirm settings" }
     let report = "PREVIEW ONLY — $kind\nSource: ${std.json.encode(source)}\n"
-    report.push("Immediate dependency/build candidates (${roots.len()}): ${std.text.join(roots,", ")}\n")
-    report.push("Vacant destination (HOME volume): ${std.json.encode(dest)}\n")
+    report.push("LEXICAL ONLY: source, destination, provider residency, links, device and collisions UNVERIFIED. No metadata accessed.\n")
+    report.push("Potential dependency/build candidates (not inspected): node_modules, .next, .venv, target, build, dist, .build\n")
+    report.push("Proposed destination (UNVERIFIED): ${std.json.encode(dest)}\n")
     report.push("1. Stop writers. Confirm local unsynced storage, free space and a restorable backup. Review Git status, worktrees and path references.\n")
     report.push("2. Nested files unchecked. Obtain approval for deeper checks or downloads. Stop on placeholders, unsafe links or unknowns. Recheck paths and vacancy.\n")
     report.push("3. With explicit approval, copy without overwriting; preserve hidden files, Git and untracked work. Exclude only confirmed reproducible outputs.\n")
@@ -82,13 +42,23 @@ fn cloud_preview(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys
     report
 }
 
-fn cloud_plan(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let report = cloud_preview(args) catch {
+fn cloud_plan(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let report = cloud_preview_lexical(std.os.target() is .MacOs,home_dir(),args) catch {
         std.sys.IoError { kind, path } => {
             if kind is .Invalid { std.sys.Stdio.eprintln(path) }
-            else { std.sys.Stdio.eprintln("Preview blocked: missing or inaccessible directory") }
+            else { std.sys.Stdio.eprintln("Invalid lexical preview") }
             fail problem("No preview")
         }
     }
     std.sys.Stdio.write_out(report)?
+}
+
+test "cloud plan is lexical and never claims verified residency or vacancy" {
+    let report = (try cloud_preview_lexical(true,"/home/fixture",["cloud-plan","/home/fixture/Documents/missing","personal"])).ok() ?? ""
+    assert report.contains("LEXICAL ONLY")
+    assert report.contains("UNVERIFIED")
+    assert report.contains("/home/fixture/Projects/personal/missing")
+    assert !report.contains("Vacant destination")
+    assert (try cloud_preview_lexical(true,"/home/fixture",["cloud-plan","/home/fixture/Documents/../unsafe","personal"])).is_err()
+    assert (try cloud_preview_lexical(false,"/home/fixture",["cloud-plan","/home/fixture/Documents/missing","personal"])).is_err()
 }
