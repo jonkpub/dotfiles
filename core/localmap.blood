@@ -4,6 +4,7 @@ namespace workstation
 // ownership validation remain in the shell adapter.
 fn local_map(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let home = home_dir()
+    let git_held = std.os.target() is .MacOs
     let branch = (try git(root,["branch","--show-current"])).ok() ?? "unknown"
     let changes = (try git(root,["status","--porcelain"])).ok() ?? ""
     let count = 0u64
@@ -11,7 +12,7 @@ fn local_map(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     let os = (try process("uname",["-srm"])).ok() ?? "unknown"
     let os_name = if std.os.target() is .MacOs { "Darwin" } else { "Linux" }
     let profile_name = profile(os_name,if available("omarchy") || exists("/usr/share/omarchy") { "yes" } else { "no" })
-    let publication = if (try git(root,["remote","get-url","origin"])).is_ok() {
+    let publication = if git_held { "Unknown: Darwin external Git path inspection held." } else if (try git(root,["remote","get-url","origin"])).is_ok() {
         "Direct origin configured; publish only after the public manifest and secret scan pass."
     } else { "No direct origin configured; publication is intentionally unavailable." }
     let tailscale = if available("tailscale") { "Tailscale client available; use approved, scoped commands only." }
@@ -58,7 +59,7 @@ fn local_map(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     }
     let now = (try process("date",["-u","+%Y-%m-%dT%H:%M:%SZ"])).ok() ?? timestamp()
     let organization = read_file("$root/config/workstation/organization.md")?
-    let args: Vec<str> = ["map",now.trim(),os.trim(),root.clone(),branch.trim(),"$count",profile_name,publication,tailscale,exchange,agentd,found.trim(),organization.trim_end(),helpers.trim_end(),skills,maintenance]
+    let args: Vec<str> = ["map",now.trim(),os.trim(),root.clone(),branch.trim(),if git_held { "unknown (Darwin Git inspection held)" } else { "$count" },profile_name,publication,tailscale,exchange,agentd,found.trim(),organization.trim_end(),helpers.trim_end(),skills,maintenance]
     "<!-- managed-by: dotfiles-system-map-v1 -->\n${render_map(args).trim_end()}"
 }
 

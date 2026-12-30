@@ -59,6 +59,13 @@ fn search_files(root: str,q: str,interactive: bool = false) -> str needs { std.s
     // Never expand an ordinary query to a recursive walk, including when
     // the local catalog is missing, empty, damaged or awaiting repair.
     if !q.starts_with("walk:") { return search_index(root,"index:$q",interactive)? }
+    // The Blood process is guarded; an arbitrary installed fd/bfd binary is
+    // not. Keep indexed search available and hold only this external walk.
+    if std.os.target() is .MacOs {
+        let out = "File search\tExternal recursive walk unavailable on macOS"
+        row(mut out,"files","Use indexed search","External child policy unverified","Safety hold","No external finder was started.","go")
+        return out
+    }
     let term = q[5..q.len()].trim()
     if term.len()<2 || term.starts_with("-") { fail problem("Enter a filename") }
     let out = "File search\tProjects and dotfiles"

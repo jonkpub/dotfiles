@@ -35,7 +35,12 @@ case ${1:-status} in
   watch)
     [[ $# == 2 ]] || exit 2
     folder=$("$ws" search-index "$root" watch-path "$2")
-    [[ -d $folder && ${folder:A} == $folder ]] || exit 1
+    if [[ $OSTYPE == darwin* ]]; then
+      # The guarded native watcher performs its own canonical/metadata check.
+      [[ $folder == /* ]] || exit 1
+    else
+      [[ -d $folder && ${folder:A} == $folder ]] || exit 1
+    fi
     [[ -x $root/.build/search-watch ]] || { print -u2 'Run bin/build-search-watch first'; exit 1; }
     exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" "$HOME/.local/share/dev-stack/search.db" ;;
   *)

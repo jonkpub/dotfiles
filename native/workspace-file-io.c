@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/resource.h>
+#include "../core/traversal_guard.h"
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <fcntl.h>
@@ -1410,8 +1411,7 @@ int main(int argc,char **argv) {
     umask(077);
     check(argc>1 && argc==(!strcmp(argv[1],"restore") ? 4 : 5));
 #ifdef __APPLE__
-    check(!setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,IOPOL_SCOPE_PROCESS,
-                          IOPOL_MATERIALIZE_DATALESS_FILES_OFF));
+    check(workspace_traversal_enable_impl());
 #endif
     const char *base=getenv("HOME");
     check(base && base[0]=='/' && base[1] && strlen(base)<4096);

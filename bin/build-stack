@@ -13,7 +13,7 @@ mkdir -p .build/inputs
 stage=".build/inputs/$target"
 mkdir "$stage" || { print -u2 "Already building $target. Check $stage"; exit 1; }
 trap 'rm -rf -- "$stage"' EXIT
-cp core/*.blood "$stage/"
+cp core/*.blood core/traversal_guard.c core/traversal_guard.h core/sqlite_boundary.c "$stage/"
 out="$(thorn build "$recipe")"
 cp "$out/bin/$program" "$stage/result"
 chmod 755 "$stage/result"

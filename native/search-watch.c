@@ -1,6 +1,9 @@
 // Foreground event adapter for one approved search location. Only wakeups cross
 // the boundary. Blood reconciles against the filesystem even after event loss.
 #define _GNU_SOURCE 1
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +16,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include "../core/traversal_guard.h"
+#include <limits.h>
+#endif
 extern char **environ;
 static char **args;
 static struct stat original;
@@ -20,6 +27,9 @@ static struct stat original;
 static int same_root(void) {
     struct stat current;
     return !lstat(args[1], &current) && S_ISDIR(current.st_mode) &&
+#ifdef __APPLE__
+        !(current.st_flags & SF_DATALESS) &&
+#endif
         (current.st_mode & 0444) && (current.st_mode & 0111) &&
         !access(args[1], R_OK | X_OK) && original.st_dev == current.st_dev && original.st_ino == current.st_ino;
 }
@@ -271,9 +281,19 @@ failed:
 }
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+    if (!workspace_traversal_enable_impl()) return 2;
+    // The invoking shell cannot inherit the Blood child's policy. Recheck the
+    // same canonical path restriction in this guarded native process instead.
+    char canonical[PATH_MAX];
+    if (argc != 6 || argv[1][0] != '/' || !realpath(argv[1], canonical) || strcmp(argv[1], canonical)) return 2;
+#endif
     if (argc != 6 || argv[5][0] != '/' || !argv[4][0] ||
         argv[1][0] != '/' || argv[2][0] != '/' || argv[3][0] != '/' ||
         lstat(argv[1], &original) || !S_ISDIR(original.st_mode)) return 2;
+#ifdef __APPLE__
+    if (original.st_flags & SF_DATALESS) return 2;
+#endif
     args = argv;
     int rc = watch();
     fputs("Search watch stopped. Check location approval and refresh manually.\n", stderr);

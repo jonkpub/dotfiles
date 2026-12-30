@@ -103,6 +103,7 @@ fn sync_one(mut db: Monitor,name: str,indexes: Map<str,Vec<Watch>>) needs { std.
 }
 
 fn synchronize(mut db: Monitor,selected: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { fail problem("Darwin project sync held: external Git child policy unverified") }
     let indexes = Map.new<str,Vec<Watch>>()
     let found = selected.is_empty()
     for i in 0..db.projects.len() {
@@ -140,6 +141,7 @@ fn synchronize(mut db: Monitor,selected: str) needs { std.sys.Fs, std.sys.Proces
 }
 
 fn enroll(mut db: Monitor, root: str, include: Vec<str>, ensure: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { fail problem("Darwin project enrollment held: external Git child policy unverified") }
     let id = prefix(sha(root),12)
     for item in db.projects {
         if val(item,"id") == id {
@@ -172,6 +174,7 @@ fn enroll(mut db: Monitor, root: str, include: Vec<str>, ensure: bool) -> str ne
 }
 
 fn history(mut db: Monitor,id: str,name: str,count: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { fail problem("Darwin project history held: external Git child policy unverified") }
     if count < 1 || count > 100 || !allowed_name(name) { fail problem("Expected 1 to 100 commits") }
     let repo = "${dbdir()}/$name.git"
     for p in db.projects {

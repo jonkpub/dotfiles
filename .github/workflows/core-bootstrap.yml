@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and test Blood planner
-        run: bin/build-core --fetch
+        run: bin/with-blood --fetch zsh -c 'bin/build-core && zsh tests/traversal-policy-test.zsh --failure-build'
 
       - name: Install test dependencies
         run: |

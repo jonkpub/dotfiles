@@ -25,9 +25,9 @@ mkdir -p "$src/node_modules/dist" "$src/.next" "$area" "$HOME/Documents/empty"
 ln -s dangling "$src/node_modules/build"
 mkfifo "$src/ignore"
 report=$(plan "$src" personal)
-[[ $report == *'PREVIEW ONLY — iCloud Drive'* && $report == *'(2): node_modules, .next'* ]]
+[[ $report == *'PREVIEW ONLY — iCloud Drive'* && $report == *'LEXICAL ONLY'* && $report == *'UNVERIFIED'* && $report != *'Vacant destination'* ]]
 [[ $report == *"$area/My App"* && $report == *'Rollback:'* && ! -e "$area/My App" ]]
-[[ $(plan "$HOME/Documents/empty" personal) == *'possible iCloud sync'*'(0):'* ]]
+[[ $(plan "$HOME/Documents/empty" personal) == *'possible iCloud sync'*'not inspected'* ]]
 blocked ABSOLUTE_PROJECT
 blocked ABSOLUTE_PROJECT "$src" personal --apply
 blocked ABSOLUTE_PROJECT "$src" ../escape
@@ -35,20 +35,22 @@ blocked ABSOLUTE_PROJECT "$src/../My App" personal
 blocked ABSOLUTE_PROJECT "$src"$'\n' personal
 blocked 'Expected a project' "$drive" personal
 blocked 'Expected a project' "$HOME/DocumentsExtra/demo" personal
-blocked inaccessible "$src" missing
+# Existing/missing paths, links, placeholders and collisions are not probed.
+# Identical lexical results prove the preview cannot report them inspected.
+[[ $(plan "$src" missing) == *'UNVERIFIED'* ]]
 ln -s "$area" "$HOME/Projects/alias"
-blocked link "$src" alias
+[[ $(plan "$src" alias) == *'UNVERIFIED'* ]]
 ln -s "$src" "$drive/alias"
-blocked link "$drive/alias/node_modules" personal
+[[ $(plan "$drive/alias/node_modules" personal) == *'UNVERIFIED'* ]]
 mkdir "$area/My App"
-blocked collision "$src" personal
+[[ $(plan "$src" personal) == "$report" ]]
 rmdir "$area/My App"
 ln -s dangling "$area/My App"
-blocked collision "$src" personal
+[[ $(plan "$src" personal) == "$report" ]]
 unlink "$area/My App"
 touch "$src/.target.icloud"
-blocked placeholder "$src" personal
+[[ $(plan "$src" personal) == "$report" ]]
 unlink "$src/.target.icloud"
 ln -s dangling "$src/build"
-blocked link "$src" personal
-print 'Synthetic cloud preview passed'
+[[ $(plan "$src" personal) == "$report" ]]
+print 'Synthetic lexical cloud preview passed (no metadata or path claims)'

@@ -460,8 +460,35 @@ refreshed. The service does no continuous process sampling.
   aggregate File Provider counts. Pending indexing does not measure pending
   uploads. Diagnostics can create log traffic; sample sparingly and collect
   passive evidence separately. `workspace cloud-plan ABSOLUTE_PROJECT AREA`
-  is a metadata-only migration preview. It never moves a project, downloads
-  placeholders or resets a provider. Use `workspace health --rollback`
+  is a lexical-only migration preview on macOS: source, destination,
+  provider residency, links and collisions remain unverified. It never probes
+  provider paths, moves a project, downloads placeholders or resets a provider.
+  The Blood and Cocoa Files processes must set and read back the process-wide
+  Darwin no-materialization policy before operating. If this cannot be verified,
+  they fail closed. Guarded indexed search remains available; macOS `walk:`
+  external fd/bfd search is held until the child policy can be independently
+  verified. Darwin upstream project enrollment/sync/history and Git-derived
+  map observations are held because external Git/btoml path traversal is not
+  independently verified. Existing monitor state remains readable. SQLite
+  catalog work on Darwin uses a separately guarded invocation of the actual
+  running Blood binary with the native SQLite library; it accepts only owned,
+  local, resident monitor/search database paths and checks FTS5 availability,
+  rather than relying on a caller-provided or PATH SQLite executable. The
+  native SQL boundary checks local, trusted directory ownership and permissions,
+  rejects allowing or unknown extended ACL entries, and rechecks database/
+  sidecar type, ownership and residency before and after SQLite opens. Each
+  check compares current descriptor/name identity; it does not pin the same
+  inode across the SQLite open itself. SQLite uses no-follow open flags. The
+  kernel-derived executable path is also checked through trusted ancestors
+  and its current descriptor when a SQLite-using route needs it, not pinned
+  to the running text inode. Metadata-only and sealed build commands do not
+  require SQLite executable identity; SQLite work fails closed if it cannot
+  be verified, and an inherited caller value is always cleared. This does
+  not claim an adversarial same-user filesystem race is impossible.
+  Linux search behavior is unchanged. This guarantee is scoped to automatic
+  path traversal in the verified processes. Explicit user-approved open,
+  sharing, dragging, archive and copy operations can hand content to other
+  applications; arbitrary external content processes are not claimed guarded. Use `workspace health --rollback`
   to preview the available switches. The plugin asks before pausing a feature.
   On macOS, Health can hide an inactive OpenCode Dev window after confirmation.
   The action rechecks the app identity, PID and foreground state. Use Command-Tab

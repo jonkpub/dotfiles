@@ -1,6 +1,9 @@
 // Read one approved scope. stdin: absolute directory, device:inode, query,
 // then signature<TAB>relative path per line. Only matching ordinals leave.
 #define _GNU_SOURCE 1
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#endif
 #include <fcntl.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -15,6 +18,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include "../core/traversal_guard.h"
 #define st_mtim st_mtimespec
 #define st_ctim st_ctimespec
 #else
@@ -184,8 +188,7 @@ static int readable(char *path) {
 
 int main(int argc, char **argv) {
 #ifdef __APPLE__
-    if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
-                       IOPOL_MATERIALIZE_DATALESS_FILES_OFF)) return 1;
+    if (!workspace_traversal_enable_impl()) return 1;
 #endif
     if (argc == 2 && !strcmp(argv[1], "--check")) {
         char path[4096];
