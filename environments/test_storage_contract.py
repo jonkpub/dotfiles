@@ -459,9 +459,39 @@ class StorageTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux metadata scan only")
     def test_tracked_source_and_ignored_artifact_ratchets(self):
+        # Runtime diagnostics deliberately hold a checkout whose provenance,
+        # mounts or Git metadata cannot be admitted (including runner clones).
+        # Successful diagnostic admission is tested on the isolated fixture
+        # above. Never weaken that boundary just to measure a CI ratchet.
         report = storage.tracked_size(ROOT)
-        self.assertTrue(report["within_target"], report)
-        files = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"]).split(b"\0")
+        if "within_target" in report:
+            self.assertTrue(report["within_target"], report)
+        else:
+            self.assertIn("held", report.get("error", ""))
+        # The test runner already chose this exact trusted source checkout.
+        # Measure the committed source independently of diagnostic admission;
+        # no network, lazy object fetch, replacement refs or inherited Git env.
+        env = {"PATH": os.defpath, "LANG": "C", "GIT_OPTIONAL_LOCKS": "0",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+               "GIT_ALLOW_PROTOCOL": "", "GIT_PROTOCOL_FROM_USER": "0",
+               "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CEILING_DIRECTORIES": str(ROOT.parent)}
+        command = ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT)]
+        def local(*args):
+            return storage.bounded_command(command + list(args), env=env, timeout=5,
+                                           stdout_limit=4 * storage.MIB)
+        self.assertEqual(Path(os.fsdecode(local("rev-parse", "--show-toplevel").strip())), ROOT)
+        tree = local("ls-tree", "-r", "-l", "-z", "HEAD")
+        total = 0
+        for entry in tree.split(b"\0"):
+            if not entry:
+                continue
+            metadata = entry.split(b"\t", 1)[0].split()
+            if len(metadata) == 4 and metadata[1] == b"blob":
+                total += int(metadata[3])
+        self.assertGreater(total, 0)
+        self.assertLessEqual(total, storage.SOURCE_LIMIT)
+        files = local("ls-files", "-z").split(b"\0")
         for file in files:
             parts = file.decode().split("/")
             self.assertFalse(any(p in (".build", ".blood", "node_modules", "__pycache__")
@@ -469,8 +499,8 @@ class StorageTests(unittest.TestCase):
         for target in (".build/runtime/blood/compiler", "core/.blood/store/test",
                        "dashboard/.blood/store/test", "node_modules/example/package.json",
                        "environments/__pycache__/cache.pyc"):
-            check = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "--no-index", target],
-                                   capture_output=True, text=True)
+            check = subprocess.run(command + ["check-ignore", "--no-index", target],
+                                   env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(check.returncode, 0, target)
 
 
