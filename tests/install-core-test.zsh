@@ -183,12 +183,19 @@ if HOME="$nested_source_home" DOTFILES_SOURCE_DIR="$nested_source/child" zsh "$I
   fail "expected nested source rejection"
 fi
 grep -Fq 'must be the Git worktree root' "$TEMP_ROOT/nested-source.out" || fail "missing nested-source rejection"
-relative_home="$TEMP_ROOT/relative-home"
 if HOME='relative-home' DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" >"$TEMP_ROOT/relative-home.out" 2>&1; then
   fail "expected relative HOME rejection"
 fi
 grep -Fq 'absolute, canonical, non-root' "$TEMP_ROOT/relative-home.out" || fail "missing relative-HOME rejection"
 
+mkdir "$TEMP_ROOT/physical-home"
+ln -s "$TEMP_ROOT/physical-home" "$TEMP_ROOT/redirected-home"
+if HOME="$TEMP_ROOT/redirected-home" DOTFILES_SOURCE_DIR="$ROOT" zsh "$INSTALLER" --apply >"$TEMP_ROOT/redirected.out" 2>&1; then
+  fail "expected redirected HOME rejection"
+fi
+grep -Fq 'absolute, canonical, non-root' "$TEMP_ROOT/redirected.out" || fail "missing redirected-HOME rejection"
+assert_missing "$TEMP_ROOT/physical-home/AGENTS.md"
+assert_missing "$TEMP_ROOT/physical-home/.gitconfig"
 
 ancestor_home="$TEMP_ROOT/unsafe-ancestor-home"
 mkdir -p -- "$ancestor_home" "$TEMP_ROOT/foreign-directory"
