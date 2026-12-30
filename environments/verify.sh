@@ -15,4 +15,9 @@ if [[ $1 == agent ]]; then
   printf '%s\n' "$version"
   [[ "$version" == 'opencode v2.6.7' ]]
   [[ -f "$HOME/AGENTS.md" && -f "$HOME/.agents/skills/anomaly-stack/SKILL.md" && -f "$HOME/.local/share/workstation/SYSTEM_MAP.md" ]]
+  expected_skill_version=$(blood --version | awk '{print $2}')
+  [[ -f "$HOME/.agents/skills/blood/SKILL.md" && -f "$HOME/.agents/skills/blood/.version" && $(cat "$HOME/.agents/skills/blood/.version") == "$expected_skill_version" ]] || {
+    printf 'Blood skill does not match compiler; existing skill is untouched.\n' >&2
+    exit 1
+  }
 fi

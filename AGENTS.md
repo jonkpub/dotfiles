@@ -36,6 +36,8 @@ provider-specific setup guidance; explicitly select the provider only when known
 - Prefer Blood for new workstation features and use Blood tools when they
   support the operation. Check `bin/dev-stack toolchain` for availability.
   Call the binaries directly in scripts and preserve portable fallbacks.
+  Before editing Blood, read the official skill matched to the project
+  compiler; see [version and provider guidance](skills/anomaly-stack/SKILL.md#blood-skills-and-cryptographic-providers).
 - Never put credential values, private keys, tokens, personal-account data, or
   private host inventory into tracked configuration, generated agent context,
   prompts, logs, or public projections.

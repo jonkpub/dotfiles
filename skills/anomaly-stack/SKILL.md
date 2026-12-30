@@ -1,6 +1,6 @@
 ---
 name: anomaly-stack
-description: Review Blood, Rune and PsychoScript implementation opportunities in enrolled Git projects.
+description: Review Blood, Rune and PsychoScript implementation opportunities in enrolled Git projects; resolve Blood toolchain and provider compatibility.
 ---
 
 Read the private System Map and nearest project guidance. Use
@@ -20,3 +20,32 @@ and a concrete condition for review. Follow the format in
 `~/dotfiles/docs/dev-stack.md`. Keep private decisions in the local watch file.
 Leave enrollment, skill promotion, changes to pins and migration decisions
 to explicitly authorized tasks.
+
+## Blood skills and cryptographic providers
+
+Before writing Blood, check the project toolchain and lock, then load the
+official skill shipped with that exact compiler at `share/skill/SKILL.md`.
+The global skill may follow a different compiler; do not copy syntax or
+change a pinned project just because a newer release is available. Agent
+profiles link the verified release's skill instead of downloading a second
+copy. Check the skill's `.version` against `blood --version`.
+
+[Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) adds
+cross-platform native [crypto.awslc](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/crypto/awslc/README.md)
+and [tls.awslc](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/tls/awslc/README.md),
+replacing the former OpenSSL providers. For compatible experimental native
+projects, keep libraries dependent on `crypto.Crypto` and `tls.Tls`; inject
+`crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live` at the
+authorized application/test composition root as required. This does not
+redirect direct `std.crypto` calls. Use `blood pkg add <name> --dry-run` and
+inspect exact FFI opt-ins, capability grants and locked archive hashes;
+the two native packages share a pinned AWS-LC/Argon2 archive. Do not assume
+Wasm support or skip target checks. TLS needs explicit roots and time,
+no plaintext or unaudited fallback, and explicit long-connection key updates.
+
+**Security boundary:** Blood's bindings and shims remain pre-alpha,
+unaudited and not claimed FIPS-validated; native FFI has process privileges.
+Do not replace an established production crypto/TLS implementation without
+separate security review and approval. Require known-answer and actual
+native link tests, trusted and rejected certificate/hostname/time cases,
+and project protocol regression tests before proposing a migration.

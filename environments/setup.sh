@@ -25,7 +25,7 @@ if command -v getconf >/dev/null; then getconf GNU_LIBC_VERSION >/dev/null 2>&1 
 [[ $(uname -m) == x86_64 ]] || die 'headless stack currently verified/pinned for Linux x86_64 (Thorn has no ARM64 pin)'
 [[ "$HOME" == /* && "$HOME" != / && -d "$HOME" && $(cd "$HOME" && pwd -P) == "$HOME" ]] || die 'HOME must be a canonical absolute directory'
 printf 'Profile: %s. CLI packages, pinned Blood/Thorn/Casket, Node 24, locked PsychoScript, 17 Blood tools, headless planner.\n' "$profile"
-[[ "$profile" == agent ]] && printf 'Add OpenCode, a local canonical context pointer and anomaly-stack skill.\n'
+[[ "$profile" == agent ]] && printf 'Add OpenCode, a local canonical context pointer, anomaly-stack and matching Blood skills.\n'
 printf 'No desktop UI, provider credentials, shell replacement, service startup, or upstream enrollment.\n'
 [[ "$apply" == yes ]] || exit 0
 # Reuse an already provisioned container. If tools are absent, install only
@@ -97,6 +97,11 @@ if [[ "$profile" == agent ]]; then
   bin/workspace apps --apply --only opencode
   safe_dir "$HOME/.agents"; safe_dir "$HOME/.agents/skills"
   link "$root/skills/anomaly-stack" "$HOME/.agents/skills/anomaly-stack"
+  # Use the shipped skill from the already verified runtime; no extra copy.
+  expected_skill_version=$(blood --version | awk '{print $2}')
+  [[ -f "$store/blood/share/skill/SKILL.md" && -f "$store/blood/share/skill/.version" && $(cat "$store/blood/share/skill/.version") == "$expected_skill_version" ]] || die 'Blood release skill missing or version mismatch'
+  link "$store/blood/share/skill" "$HOME/.agents/skills/blood"
+  [[ -f "$HOME/.agents/skills/blood/.version" && $(cat "$HOME/.agents/skills/blood/.version") == "$expected_skill_version" ]] || printf 'Existing Blood skill preserved but does not match the compiler; read the shipped skill at %s explicitly.\n' "$store/blood/share/skill/SKILL.md"
   link "$root/AGENTS.md" "$HOME/AGENTS.md"
   [[ -L "$HOME/AGENTS.md" && $(readlink "$HOME/AGENTS.md") == "$root/AGENTS.md" ]] || printf 'Existing AGENTS.md preserved; agent must read ~/dotfiles/AGENTS.md explicitly until merged.\n'
   [[ -L "$HOME/.agents/skills/anomaly-stack" && $(readlink "$HOME/.agents/skills/anomaly-stack") == "$root/skills/anomaly-stack" ]] || printf 'Existing skill preserved; compare with ~/dotfiles/skills/anomaly-stack/SKILL.md.\n'

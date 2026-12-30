@@ -31,6 +31,10 @@ bash environments/verify.sh agent
 test -L "$HOME/.codex/AGENTS.md"
 test -L "$HOME/AGENTS.md"
 test -L "$HOME/.agents/skills/anomaly-stack"
+test -L "$HOME/.agents/skills/blood"
+test "$(readlink "$HOME/.agents/skills/blood")" = "$HOME/dotfiles/.build/runtime/blood/share/skill"
+test "$(cat "$HOME/.agents/skills/blood/.version")" = "$expected"
+test -f "$HOME/.agents/skills/blood/SKILL.md"
 test ! -e "$HOME/.zshrc"
 test ! -e "$HOME/.gitconfig"
 printf '%s\n' 'user-owned provider guidance' > "$HOME/.codex/AGENTS.md.preserve"
@@ -40,3 +44,14 @@ bash environments/setup.sh agent --apply --skip-packages --provider codex
 grep -Fxq 'user-owned provider guidance' "$HOME/.codex/AGENTS.md"
 bash environments/verify.sh agent
 dev-stack doctor --json
+# A user-owned stale skill must not masquerade as the verified release.
+test -L "$HOME/.agents/skills/blood"
+rm -- "$HOME/.agents/skills/blood"
+mkdir -- "$HOME/.agents/skills/blood"
+printf '%s\n' 'user-owned Blood skill' > "$HOME/.agents/skills/blood/SKILL.md"
+printf '%s\n' '0.0.0' > "$HOME/.agents/skills/blood/.version"
+if bash environments/verify.sh agent; then
+  printf '%s\n' 'verification accepted a stale Blood skill' >&2
+  exit 1
+fi
+grep -Fxq 'user-owned Blood skill' "$HOME/.agents/skills/blood/SKILL.md"
