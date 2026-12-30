@@ -25,7 +25,9 @@ os.umask(0o077)
 with socket.socket(socket.AF_UNIX) as listener:
     listener.bind(str(where))
     listener.listen()
-    listener.settimeout(30)
+    # Negative probes never reach accept(). Leave time for the full set
+    # on emulated Linux; the test's EXIT trap terminates this fixture.
+    listener.settimeout(180)
     (home / "pid").write_text(str(os.getpid()))
     try:
         while True:

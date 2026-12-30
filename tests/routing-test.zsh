@@ -77,7 +77,7 @@ import fcntl, os, stat, subprocess, sys
 with open(sys.argv[1], 'r+b') as f:
     assert stat.S_IMODE(os.fstat(f.fileno()).st_mode) == 0o600
     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    result = subprocess.run(sys.argv[2:], capture_output=True, timeout=5)
+    result = subprocess.run(sys.argv[2:], capture_output=True, timeout=20)
     assert result.returncode and b"settings locked" in result.stderr, result
     assert os.path.samefile(f.fileno(), sys.argv[1])
 PY

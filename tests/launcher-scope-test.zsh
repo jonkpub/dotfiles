@@ -65,11 +65,15 @@ reject --start
 sed -E 's/^[0-9]+ /1 /' "$marker.old" > "$marker"
 reject --show
 mv -f "$marker.old" "$marker"
+# macOS can require write access to a directory for rename. Only
+# the fixture moves it; both launcher probes still see mode 0500.
+chmod 700 "$index"
 mv "$index" "$store/old"
 mkdir -m 500 "$index"
 reject --show
 rmdir "$index"
 mv "$store/old" "$index"
+chmod 500 "$index"
 for item in "$state/plugin.sha256" "$state/key" "$pack/"{plugin.wasm,switchblade.toml} "$root/.build/switchblade-sdk"; do
   cp "$item" "$tmp/copy"
   print changed >> "$item"

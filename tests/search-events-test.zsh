@@ -48,7 +48,7 @@ case "$3" in
     test ! -f revoked || exit 1
     echo "$HOME/scope"
     exit 0 ;;
-  refresh-watch) echo refresh >> calls ;;
+  refresh-watch) ./loss stamp >> calls ;;
   *) exit 2 ;;
 esac
 case "$(cat mode)" in
@@ -74,7 +74,11 @@ cat > loss.c <<'C'
 #include "search-watch.c"
 #undef main
 #include <assert.h>
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "stamp")) {
+        printf("%lld\n", (long long)now_ms());
+        return 0;
+    }
     int fds[2];
     assert(!pipe(fds));
     active_fd = fds[0];
@@ -104,16 +108,19 @@ C
 start() {
   : >calls
   : >checks
+  : >err
+  : >out
   print "$1" >mode
   ./watch "$HOME/scope" "$HOME/index" "$HOME" scope "$HOME/catalog" >out 2>err &
   pid=$!
 }
 expect_calls() {
   local i
-  for i in {1..100}; do
+  for i in {1..240}; do
     [[ $(wc -l <calls) -ge $1 ]] && return 0
     sleep .05
   done
+  print -u2 "Expected $1 refreshes in $(<mode) mode, got $(wc -l <calls)"
   cat err >&2
   return 1
 }
@@ -126,7 +133,10 @@ expect_stop() {
   if kill -0 "$pid" 2>/dev/null; then print -u2 'Watcher still running'; return 1; fi
   wait "$pid" || rc=$?
   pid=''
-  [[ $rc == 1 && $(wc -l <calls) -eq $1 ]]
+  if [[ $rc != 1 || $(wc -l <calls) -ne $1 ]]; then
+    print -u2 "Watcher exited $rc in $(<mode) mode after $(wc -l <calls) refreshes; expected exit 1 after $1"
+    return 1
+  fi
 }
 for mode in empty extra fail; do
   start "$mode"
@@ -139,12 +149,13 @@ done
 start prolonged
 expect_calls 1
 for i in {1..100}; do print "$i" >scope/change; done
-sleep .35
-[[ $(wc -l <calls) -eq 1 ]]
-expect_calls 3
-[[ ! -s out ]]
 expect_calls 4
-sleep .35
+# Measure the refreshes themselves. Under load the test process can be
+# descheduled across a retry, making a mid-delay sleep/count check racy.
+awk 'NR > 1 && $1-last < delay {exit 1}
+     {last=$1; delay=NR==1 ? 600 : delay*2}
+     END {if (NR != 4) exit 1}' calls
+for i in {1..100}; do [[ -s out ]] && break; sleep .02; done
 [[ $(wc -l <calls) -eq 4 && $(wc -l <out) -eq 1 ]]
 [[ $(grep -c deferred err) -eq 1 ]]
 touch revoked
@@ -158,7 +169,7 @@ for i in {1..100}; do [[ -s err ]] && break; sleep .02; done
 [[ -s err ]]
 print ok >mode
 expect_calls 2
-sleep .5
+for i in {1..100}; do [[ -s out ]] && break; sleep .02; done
 [[ $(wc -l <out) -eq 1 && $(wc -l <calls) -eq 2 ]]
 # A catalog-only write revalidates without starting another scan.
 touch transient

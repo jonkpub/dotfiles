@@ -103,7 +103,7 @@ jobs:
           bash -n profiles/common/bash/workflow.bash
           bash -n profiles/common/blood.sh
           zsh -n profiles/common/blood.sh
-          for suite in tests/*.zsh; do zsh "$suite"; done
+          for suite in tests/*.zsh; do echo "Running $suite"; zsh "$suite"; done
 
   macos-private-files:
     name: macOS private-file safety
@@ -135,6 +135,7 @@ jobs:
         run: |
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
           for suite in tests/{power*,cloud*,dependencies,window,reveal,launcher-scope,plugin-upgrade,archive,parity,appsearch,transfer,large-transfer,file*,navigation,routing,search-metadata,search-events,search-stream,search-grants}-test.zsh; do
+            echo "Running $suite"
             zsh "$suite"
           done
           python3 -I tests/reveal-service.py

@@ -77,7 +77,7 @@ jobs:
           bin/dev-stack doctor --json
           python3 -m unittest discover -s environments -p 'test_*.py'
           export TMPDIR="${TMPDIR:-/tmp}"
-          for suite in tests/*.zsh; do zsh "$suite"; done
+          for suite in tests/*.zsh; do echo "Running $suite"; zsh "$suite"; done
           python3 - <<'PY'
           import sys, subprocess
           sys.path.insert(0,"environments")
