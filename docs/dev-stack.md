@@ -154,6 +154,38 @@ an existing v2 settings file and refuses a stale snapshot. If the launcher
 re-saved settings, undo the reviewed entries in its UI. Recheck any existing
 shortcuts and application callers after changes.
 
+### Dashboard and widgets
+
+Open **Dotfiles Status** or run `workspace dashboard`. Its four rows group
+project reviews, desktop tools, system controls and setup. Type to filter
+the 16 tiles, then press Return. **Sync upstreams** asks for confirmation.
+The separate **Dotfiles Reveal** command accepts a temporary selection
+from the file manager. It has no dashboard tile.
+
+Open **Widgets** in Switchblade. Press Return to toggle a card and use
+Option/Alt + Up or Down to move it. The home screen has three slots.
+Move a card above other active widgets if it does not appear. Setup
+preserves the existing order.
+
+| Card | What it shows | Opens | Refresh while visible |
+| --- | --- | --- | --- |
+| Dotfiles | Open findings and sync status | Dashboard | 60 seconds |
+| File index | Counts from the existing catalog | Files | 120 seconds |
+| Power | Blood's sleep prevention and session count | Power | 60 seconds |
+
+These are snapshots. Open a panel and choose **Refresh** for the latest
+state. **No hold** can coexist with a comparison session or another app's
+sleep assertion. The cards never enumerate folders, start a scan or show
+paths, search terms, rules or app names. Paused features report **Paused**.
+The service accepts these read-only requests with the usual local credential:
+`bin/workspace-query summary`, `bin/workspace-query card-files` and
+`bin/workspace-query card-power`.
+
+In a panel, open **Actions** for **Dashboard** or **Refresh**. Files and
+Screenshots link to each other. Power, Startup, Processes and Maintenance
+link to System Health. Select a row to see the details and whether its
+action requires confirmation.
+
 ## Desktop panels
 
 Search for **Dotfiles** in Switchblade or use the commands in the README.

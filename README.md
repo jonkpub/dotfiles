@@ -55,7 +55,7 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 
 | Command | What it does |
 | --- | --- |
-| `workspace dashboard` | Open Dotfiles Status in Switchblade |
+| `workspace dashboard` | Open the 16-tile [Switchblade dashboard](docs/dev-stack.md#dashboard-and-widgets) |
 | `workspace updates` | Read open findings in the terminal |
 | `workspace sync` | Refresh the upstreams and local map |
 | `workspace configs` | List file names and link status |
@@ -312,9 +312,11 @@ app directly can index your home directory. Use the commands above for
 launch and login shortcuts. The Files panel searches only the locations
 you enroll in Blood unless you explicitly request a wider walk.
 
-Search Switchblade for **Dotfiles Status** or use the root widget. The
-dashboard links to Review, Projects, Upstreams, Config, Integrations and
-Toolchain. Confirm an action to resolve, dismiss or defer a finding, open
+Search Switchblade for **Dotfiles Status**. Type to filter the dashboard,
+then press Return to open a panel. Open **Widgets** to arrange the
+**Dotfiles**, **File index** and **Power** cards on the home screen.
+The cards show counts and status without exposing names or paths.
+Confirm an action to resolve, dismiss or defer a finding, open
 a config, install an integration or sync. Refresh Status to check a job.
 The service reads the current monitor state on demand. Daily upstream
 fetches remain optional through `bin/schedule-stack --apply`.

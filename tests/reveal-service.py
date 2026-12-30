@@ -77,6 +77,27 @@ def exercise(home, executable, port):
                     raise
                 time.sleep(.025)
         assert child.poll() is None
+        # Home cards are authenticated, read-only and aggregate only. Use
+        # one synthetic scope and verify neither names nor text escape.
+        for route in ("card-files", "card-power"):
+            call("GET", route, 403, secret="invalid")
+            call("POST", route, 403)
+        assert call("GET", "card-power") == "No hold\t0 sessions"
+        assert call("GET", "card-files") == "No catalog\tAdd a location"
+        invoke("search-index", ROOT, "add", "Projects")
+        assert call("GET", "card-files") == "1 file\t1 location"
+        (chosen.parent / "not-indexed.txt").write_text("only visible after refresh")
+        assert call("GET", "card-files") == "1 file\t1 location"
+        tiles = [row.split("\t") for row in call("GET", "status").splitlines()[1:]]
+        assert len(tiles) == 16 and all(len(row) == 6 for row in tiles)
+        assert {row[0] for row in tiles if row[5] != "go"} == {"sync"}
+        badges = {row[0]: row[3] for row in tiles}
+        assert badges["files"] == "1 file" and badges["power"] == "No hold"
+        for name, route in (("search", "card-files"), ("files", "card-files"), ("power", "card-power")):
+            invoke("feature", name, "off")
+            assert call("GET", route) == f"Paused\t{name.title()}"
+            invoke("feature", name, "on")
+        invoke("search-index", ROOT, "remove", "Projects")
         first, second = secrets.token_hex(16), secrets.token_hex(16)
         token = invoke("reveal", ROOT, "items", chosen)
         initial = f"reveal/{first}{token}"

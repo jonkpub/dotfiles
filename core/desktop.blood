@@ -156,7 +156,8 @@ fn view_page(root: str,op: str,db: Monitor,r: Report) -> str needs { std.sys.Fs,
     let os = platform()
     let health = if r.stale { "Check sync" } else { "Current" }
     let count = "${r.findings.len()} open"
-    let out = "$count\t$os · $health"
+    let system = if os == "darwin" { "macOS" } else if os == "omarchy" { "Omarchy" } else { "Linux" }
+    let out = "$count\t$system · $health"
     let size = out.len()
     if op == "summary" { return out }
     if op == "status" {
@@ -167,22 +168,23 @@ fn view_page(root: str,op: str,db: Monitor,r: Report) -> str needs { std.sys.Fs,
             if val(src,"synced") > last { last = val(src,"synced") }
         }
         let activity = (try read_file("${home_dir()}/.local/share/workstation/activity")).ok() ?? "Ready"
-        row(mut out,"review","Review findings","Inspect changes and record decisions",count,"","go")
-        row(mut out,"projects","Projects","Enrolled repositories","${r.projects.len()}","","go")
+        // Four rows in Switchblade: projects, desktop, system, setup.
+        row(mut out,"review","Review","Inspect changes and record decisions",count,"","go")
+        row(mut out,"projects","Projects","Enrolled repositories","${r.projects.len()} enrolled","","go")
         row(mut out,"upstreams","Upstreams","Revisions and skill reviews","$pending pending","","go")
-        row(mut out,"config","Configuration","Inspect links and open files",os,"","go")
-        row(mut out,"integrations","Integrations","Apps, desktop settings and scheduling","","","go")
-        row(mut out,"toolchain","Toolchain","Installed versions and pins","","","go")
-        row(mut out,"screenshots","Screenshots","Search approved folders","","","go")
-        row(mut out,"files","Files","Browse files, search and manage folders","","","go")
-        row(mut out,"processes","Processes","CPU and memory","","","go")
-        row(mut out,"workspaces","Workspaces","Switch desktop and focus windows","","","go")
-        row(mut out,"power","Power","Keep awake sessions and triggers","","","go")
-        row(mut out,"health","System Health","Resource use, dependencies and rollback","","","go")
-        row(mut out,"maintenance","Maintenance","Cache usage and scheduled sync","","","go")
-        row(mut out,"startup","Startup","Services and startup items","","","go")
-        row(mut out,"dictation","Dictation","Hex voice controls","","","go")
         row(mut out,"sync","Sync upstreams",if last.is_empty() { "Never synced" } else { prefix(last,19) },activity.trim(),"Refresh enrolled projects and skill metadata.","sync")
+        row(mut out,"files","Files","Browse, search and manage folders",file_card().split("\t")[0],"","go")
+        row(mut out,"screenshots","Screenshots","Search approved folders","Image search","","go")
+        row(mut out,"workspaces","Workspaces","Switch desktop and focus windows","Window focus","","go")
+        row(mut out,"dictation","Dictation","Hex voice controls","Voice input","","go")
+        row(mut out,"power","Power","Keep awake sessions and triggers",power_card(root).split("\t")[0],"","go")
+        row(mut out,"processes","Processes","CPU and memory","CPU & memory","","go")
+        row(mut out,"health","System Health","Resource use, dependencies and rollback","Safety checks","","go")
+        row(mut out,"startup","Startup","Services and startup items","Login items","","go")
+        row(mut out,"toolchain","Toolchain","Installed versions and pins","Version pins","","go")
+        row(mut out,"config","Configuration","Inspect links and open files",system,"","go")
+        row(mut out,"integrations","Integrations","Apps, desktop settings and scheduling","Desktop apps","","go")
+        row(mut out,"maintenance","Maintenance","Cache usage and scheduled sync","Cache & sync","","go")
     } else if op == "config" {
         for c in configs(root,os) { row(mut out,c.title,c.title,c.detail,c.badge,c.proof,"edit") }
     } else if op == "integrations" { out.push(integrations(os)) }

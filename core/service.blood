@@ -33,7 +33,7 @@ fn route(head: str, key: str) -> str {
     if request[0] == "GET" {
         if panel(op) || op == "toolchain-refresh" { return op.clone() }
         if op.starts_with("review-") && slug(op) { return op.clone() }
-        for name in ["status","projects","upstreams","toolchain","config","integrations","summary","review"] {
+        for name in ["status","projects","upstreams","toolchain","config","integrations","summary","review","card-files","card-power"] {
             if op == name { return op.clone() }
         }
     }
@@ -50,6 +50,8 @@ fn route(head: str, key: str) -> str {
 }
 
 fn adapter(root: str, op: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "card-files" { return file_card() }
+    if op == "card-power" { return power_card(root) }
     if op == "health" { return readiness_page(root,false,true) }
     let parts = op.split("/")
     if op == "sync" || parts[0] == "install" {
@@ -171,6 +173,10 @@ test "loopback API requires credentials and rejects browser origins and unknown 
     let key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     let headers = " HTTP/1.1\r\nHost: 127.0.0.1:47651\r\nX-Workspace-Key: $key\r\n"
     assert route("GET /v1/status$headers\r\n",key) == "status"
+    assert route("GET /v1/card-power$headers\r\n",key) == "card-power"
+    assert route("GET /v1/card-files$headers\r\n",key) == "card-files"
+    assert route("POST /v1/card-power$headers\r\n",key).is_empty()
+    assert route("GET /v1/card-files/private$headers\r\n",key).is_empty()
     assert route("POST /v1/defer/123abc$headers\r\n",key) == "defer/123abc"
     assert route("GET /v1/status$headers\r\n","wrong").is_empty()
     assert route("POST /v1/sync${headers}Origin: http://localhost\r\n\r\n",key).is_empty()

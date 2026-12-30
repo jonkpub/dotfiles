@@ -67,11 +67,12 @@ ROOT=$PWD
 source scripts/toolchain.sh
 ensure_std_store
 mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
-tests+=(libs/ui{,_*}/*_tests.blood)
+tests+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
 for ((i=0; i<${#tests[@]}; i+=8)); do
   "$BLOOD" --db .blood/store test "${tests[@]:i:8}"
   rm -rf .blood/store/k2-tests
 done
+bash scripts/test-linux-host.sh
 BASH
     )
   fi
@@ -79,6 +80,20 @@ fi
 mkdir "$stage/guest"
 cp integrations/switchblade/*.blood "$stage/guest/"
 printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
+# Exercise the actual SDK view types with the same compiler and standard
+# library as the WASM build. Keep the project compiler and stores separate.
+mkdir -p "$stage/check/libs"
+cp -R "$sdk/libs/plugin" "$stage/check/libs/"
+cp -R "$stage/guest" "$stage/check/"
+rm "$stage/guest/"*_tests.blood
+(cd "$stage/check" && bash -eu -s "$sdk" <<'BASH'
+ROOT=$1
+source "$ROOT/scripts/toolchain.sh"
+ensure_std_store
+printf 'Workspace {\n    members: ["libs/plugin", "guest"]\n}\n' >workspace.blood
+"$BLOOD" --db .blood/store test guest/panels_tests.blood
+BASH
+)
 bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
 # Match the installed launcher to this build (including future stable tags).
 # A failed build must never bless a different or stale template.

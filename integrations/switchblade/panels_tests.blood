@@ -1,0 +1,39 @@
+namespace dotfiles
+
+test "cards open panels, show stale service failures and never offer writes" {
+    for (page,command) in [("summary","status"),("card-files","files"),("card-power","power")] {
+        let view = draw(State { widget: true, page: page.clone(), data: "1 file\t1 location" })
+        let .Widget(card) = view else { assert false; return }
+        assert card.command == command && card.arg.is_empty()
+        assert card.value == "1 file" && card.detail == "1 location"
+        assert !card.icon.is_empty() && card.error.is_empty()
+    }
+    let .Widget(off) = draw(State { widget: true, page: "card-power", data: "No hold\t1 session" }) else { assert false; return }
+    assert off.icon == "moon.zzz.fill" && off.value == "No hold"
+    let .Widget(failed) = draw(State { widget: true, page: "card-files", error: "private" }) else { assert false; return }
+    assert failed.error == "Check service" && failed.value.is_empty()
+}
+
+test "dashboard keeps search terms, stable targets and sync confirmation" {
+    let data = "0 open\tmacOS · Current\nreview\tReview\tFindings\t0 open\t\tgo\nsync\tSync upstreams\tNever synced\tReady\t\tsync\nother\tUnexpected\t\t\t\tcontrol"
+    let .Grid(grid) = draw(State { data }) else { assert false; return }
+    assert grid.columns == 4 && grid.filter is .Host && grid.items.len() == 2
+    assert grid.items[0].icon == "checkmark.circle.fill" && grid.items[0].tint == "green"
+    assert grid.items[0].keywords[0] == "Findings"
+    assert grid.items[0].id == "review" && grid.items[0].actions[0].id == "go"
+    assert grid.items[1].id == "sync" && grid.items[1].subtitle == "Never synced"
+    assert !grid.items[1].actions[0].confirm.is_empty()
+}
+
+test "detail panes retain typed search, contextual actions and confirmations" {
+    let data = "Files\tSearch\nfiletrash-abc\tTrash\tProjects/demo\tFile\tReview\tcontrol"
+    let .List(list) = draw(State { page: "find-6162", data }) else { assert false; return }
+    assert list.filter is .Plugin && list.show_detail && list.can_go_back
+    let item = list.sections[0].items[0]
+    assert item.id == "filetrash-abc" && item.icon == "trash" && item.tint == "red"
+    assert item.detail_md == "Review" && !item.metadata.is_empty()
+    assert item.actions[0].id == "control" && !item.actions[0].confirm.is_empty()
+    assert list.actions[1].id == "jump-shots" && list.actions[2].id == "home"
+    let .List(power) = draw(State { page: "power-3135", data: "Power\tMinutes" }) else { assert false; return }
+    assert power.filter is .Plugin && power.actions[1].id == "jump-health"
+}

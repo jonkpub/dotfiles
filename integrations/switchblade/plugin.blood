@@ -37,7 +37,16 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
         .Launch { trigger, .. } => {
             s.history = []
             s.widget = trigger is .Widget { .. }
-            let page = match trigger { .Command { name, .. } => name.clone(), _ => "summary" }
+            let page = match trigger {
+                .Command { name, .. } => name.clone()
+                .Widget { name } => match name {
+                    "summary" => "summary"
+                    "catalog" => "card-files"
+                    "sessions" => "card-power"
+                    _ => return
+                }
+                _ => return
+            }
             request(mut s, page, false)
         }
         .Back => {
@@ -70,14 +79,26 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
         .Action { id, item_id } => {
             if s.saving { return }
             s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetransfer-") || item_id.starts_with("filetrash-") || item_id.starts_with("filedesktoptrash-") || item_id.starts_with("filebatch-") || item_id.starts_with("filerename-") || naming(s.page))
-            if id == "go" {
+            if id == "home" {
+                s.history = []
+                request(mut s,"status",false)
+            }
+            else if id == "go" || id == "jump-files" || id == "jump-shots" || id == "jump-health" {
                 if s.history.len() >= 32 { s.history = [] }
                 s.history.push(s.page.clone())
-                request(mut s, item_id, false)
+                let next = match id {
+                    "jump-files" => "files"
+                    "jump-shots" => "screenshots"
+                    "jump-health" => "health"
+                    _ => item_id.clone()
+                }
+                request(mut s,next,false)
             }
             else if id == "sync" { request(mut s, "sync", true) }
             else if id == "refresh" { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
-            else { request(mut s, "$id/$item_id", true) }
+            else if id == "control" || id == "install" || id == "edit" || id == "resolve" || id == "defer" || id == "dismiss" {
+                request(mut s, "$id/$item_id", true)
+            }
         }
         .HttpDone { id, result } => {
             if s.pending != .Some(id) { return }
@@ -111,15 +132,15 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
 
 priv fn actions(kind: str, title: str, mode: str) -> Vec<plugin.Action> {
     if kind == "control" { return [plugin.action("control",title,confirm: "$title? $mode")] }
-    if kind == "go" { return [plugin.action("go","Open")] }
-    if kind == "edit" { return [plugin.action("edit","Open in editor",confirm: "Open $title in your editor?")] }
-    if kind == "install" { return [plugin.action("install","Apply integration",confirm: "Apply $title $mode? This can install software or change settings.")] }
-    if kind == "sync" { return [plugin.action("sync","Sync now",confirm: "Fetch upstream changes for enrolled projects?")] }
+    if kind == "go" { return [plugin.action("go","Open",icon: "arrow.right")] }
+    if kind == "edit" { return [plugin.action("edit","Open in editor",icon: "pencil",confirm: "Open $title in your editor?")] }
+    if kind == "install" { return [plugin.action("install","Apply integration",icon: "puzzlepiece.extension.fill",confirm: "Apply $title $mode? This can install software or change settings.")] }
+    if kind == "sync" { return [plugin.action("sync","Sync now",icon: "arrow.triangle.2.circlepath",confirm: "Fetch upstream changes for enrolled projects?")] }
     if kind == "review" {
         return [
-            plugin.action("resolve","Resolve",confirm: "Mark this finding resolved?"),
-            plugin.action("defer","Defer seven days",confirm: "Hide this finding for seven days?"),
-            plugin.action("dismiss","Dismiss",confirm: "Dismiss this finding?",destructive: true),
+            plugin.action("resolve","Resolve",icon: "checkmark.circle",confirm: "Mark this finding resolved?"),
+            plugin.action("defer","Defer seven days",icon: "clock",confirm: "Hide this finding for seven days?"),
+            plugin.action("dismiss","Dismiss",icon: "xmark.circle",confirm: "Dismiss this finding?",destructive: true),
         ]
     }
     []
@@ -134,27 +155,39 @@ pub fn draw(s: State) -> plugin.View {
     let lines = std.text.split(s.data, "\n")
     let heading = if lines.is_empty() { "" } else { lines[0].clone() }
     let header = std.text.split(heading, "\t")
-    let title = if header.len() == 2 { header[0].clone() } else { "Dotfiles" }
+    let title = if header.len() == 2 { header[0].clone() } else { "" }
     let detail = if header.len() == 2 { header[1].clone() } else { "" }
-    if s.widget {
-        return plugin.widget("Dotfiles", value: title, detail: detail, icon: "terminal", command: "status",
-            loading: loading, error: s.error.clone())
-    }
+    if s.widget { return card(s,title,detail,loading) }
+    if s.page == "status" { return dashboard(lines,loading,s.error) }
+    let panel = panel_key(s.page)
     let items: Vec<plugin.ListItem> = []
     for line in lines {
         let f = std.text.split(line,"\t")
         if f.len() != 6 { continue }
-        items.push(plugin.item(f[0],f[1],subtitle: f[2].clone(), accessory: f[3].clone(),
-            icon: "terminal", tint: "teal", detail: f[4].clone(), actions: actions(f[5],f[1],f[2])))
+        let (icon,tint) = row_symbol(panel,f[0],f[3],f[5])
+        let location = s.page == "files" && f[3] == "Folder" && f[1] == f[2] && f[5] == "go"
+        let info = facts(panel,f[2],f[3],f[5])
+        if location {
+            info.push(plugin.meta_sep())
+            info.push(plugin.meta("Applications","app: name",icon: "app.badge"))
+            info.push(plugin.meta("Tags","tag: label",icon: "bookmark.fill"))
+            info.push(plugin.meta("Opt-in text","text: phrase",icon: "doc.text.magnifyingglass"))
+        }
+        items.push(plugin.item(f[0],f[1],subtitle: if location { "~/${f[2]}" } else { f[2].clone() }, accessory: f[3].clone(),
+            icon: icon.clone(), tint: tint.clone(),
+            detail: if location { "Open this folder to browse. Typing here searches all approved locations." } else { f[4].clone() },
+            metadata: info, actions: actions(f[5],f[1],f[2])))
     }
-    let overview = s.page == "status"
     let files = s.page == "files" || s.page.starts_with("find-")
     let prompt = if naming(s.page) { "Enter a new name…" }
         else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }
         else if shots_page(s.page) { "Search screenshots in indexed folders…" }
-        else if files { "Search · app: index: fuzzy: path: symbol: tag: saved: text: shots:…" }
-        else { "Search dotfiles…" }
+        else if files { "Find files · app:  tag:  text:  symbol:  fuzzy:…" }
+        else if panel == "review" { "Filter findings…" }
+        else if panel == "toolchain" { "Filter tools and versions…" }
+        else { "Filter this panel…" }
     plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { .Host }, loading: loading, error: s.error.clone(),
-        sections: [plugin.section("$detail · $title",items)], detail: !overview, can_go_back: !overview,
-        actions: [plugin.action("refresh","Refresh")])
+        sections: [plugin.section(caption(panel,title,detail),items)], detail: true, can_go_back: true,
+        empty: .Some(plugin.empty("No matches",message: "Change the filter or refresh the panel.",icon: "magnifyingglass")),
+        actions: panel_actions(panel))
 }
