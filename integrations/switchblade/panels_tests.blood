@@ -10,8 +10,25 @@ test "cards open panels, show stale service failures and never offer writes" {
     }
     let .Widget(off) = draw(State { widget: true, page: "card-power", data: "No hold\t1 session" }) else { assert false; return }
     assert off.icon == "moon.zzz.fill" && off.value == "No hold"
-    let .Widget(failed) = draw(State { widget: true, page: "card-files", error: "private" }) else { assert false; return }
-    assert failed.error == "Check service" && failed.value.is_empty()
+    let old = "1 file\t1 location"
+    let .Widget(failed) = draw(State { widget: true, page: "card-files", data: old.clone(), error: "private" }) else { assert false; return }
+    assert failed.error == "Check service" && failed.value.is_empty() && failed.detail.is_empty()
+    let .Widget(waiting) = draw(State { widget: true, page: "card-files", data: old, pending: .Some(plugin.ReqId { raw: 1 }) }) else { assert false; return }
+    assert waiting.loading && waiting.error.is_empty() && waiting.value.is_empty() && waiting.detail.is_empty()
+}
+
+test "an empty queue is not an all-clear when a sync is overdue" {
+    let header = "0 open\tLinux · Check sync"
+    let .Widget(summary) = draw(State { widget: true, page: "summary", data: header.clone() }) else { assert false; return }
+    assert summary.icon != "checkmark.circle.fill"
+    let rows = "$header\nreview\tReview\tFindings\t0 open\t\tgo\nupstreams\tUpstreams\tRevisions\t0 pending\t\tgo"
+    let .Grid(grid) = draw(State { page: "status", data: rows }) else { assert false; return }
+    assert grid.items[0].tint != "green" && grid.items[1].subtitle == "Check sync"
+    let empty = "$header\nempty\tNothing to show\t\t\t\t"
+    let .List(review) = draw(State { page: "review", data: empty.clone() }) else { assert false; return }
+    assert review.sections[0].items[0].id == "upstreams" && review.sections[0].items[0].actions[0].id == "go"
+    let .List(projects) = draw(State { page: "projects", data: empty }) else { assert false; return }
+    assert projects.sections[0].items[0].actions.is_empty() && projects.sections[0].items[0].detail_md.contains("enroll")
 }
 
 test "dashboard keeps search terms, stable targets and sync confirmation" {

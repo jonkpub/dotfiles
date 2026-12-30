@@ -164,6 +164,10 @@ pub fn draw(s: State) -> plugin.View {
     for line in lines {
         let f = std.text.split(line,"\t")
         if f.len() != 6 { continue }
+        if f[0] == "empty" && f[5].is_empty() {
+            if panel == "review" { items.push(empty_review(detail)); continue }
+            if panel == "projects" { items.push(empty_projects()); continue }
+        }
         let (icon,tint) = row_symbol(panel,f[0],f[3],f[5])
         let location = s.page == "files" && f[3] == "Folder" && f[1] == f[2] && f[5] == "go"
         let info = facts(panel,f[2],f[3],f[5])

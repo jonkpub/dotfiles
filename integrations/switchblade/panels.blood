@@ -9,6 +9,7 @@ priv fn card(s: State, value: str, detail: str, loading: bool) -> plugin.View {
         else if value == "Paused" { "pause.fill" }
         else if s.page == "card-files" { "folder.fill" }
         else if s.page == "card-power" { if value == "No hold" { "moon.zzz.fill" } else { "bolt.fill" } }
+        else if detail.ends_with("Check sync") { "arrow.triangle.2.circlepath" }
         else if value == "0 open" { "checkmark.circle.fill" }
         else { "tray.full" }
     let (title, command) = match s.page {
@@ -16,7 +17,8 @@ priv fn card(s: State, value: str, detail: str, loading: bool) -> plugin.View {
         "card-power" => ("Power","power")
         _ => ("Dotfiles","status")
     }
-    plugin.widget(title, value: value.clone(), detail: detail.clone(), icon: icon.clone(),
+    plugin.widget(title, value: if failed || loading { "" } else { value.clone() },
+        detail: if failed || loading { "" } else { detail.clone() }, icon: icon.clone(),
         command: command.clone(), loading: loading, error: error.clone())
 }
 
@@ -45,25 +47,48 @@ priv fn symbol(page: str) -> (str,str) {
 
 priv fn dashboard(lines: Vec<str>, loading: bool, error: str) -> plugin.View {
     let tiles: Vec<plugin.GridItem> = []
+    let stale = !lines.is_empty() && lines[0].ends_with("Check sync")
     for line in lines {
         let f = line.split("\t")
         if f.len() != 6 || (f[5] != "go" && f[5] != "sync") { continue }
         let (icon,tint) = symbol(f[0])
-        let clear = f[0] == "review" && f[3] == "0 open"
+        let clear = f[0] == "review" && f[3] == "0 open" && !stale
+        let check = stale && f[0] == "upstreams"
         let paused = f[3] == "Paused" || f[3] == "Unavailable"
-        let sub = if f[0] == "sync" && f[3] == "Ready" {
+        let sub = if check && f[3] == "0 pending" { "Check sync" }
+        else if f[0] == "sync" && f[3] == "Ready" {
             if f[2] == "Never synced" { "Never synced" } else { "Last ${f[2].split("T")[0]}" }
         } else { f[3].clone() }
         tiles.push(plugin.grid_item(f[0], title: f[1].clone(), subtitle: sub,
             keywords: [f[2].clone(), f[0].clone()],
             icon: if clear { "checkmark.circle.fill" } else { icon.clone() },
-            tint: if paused { "gray" } else if clear { "green" } else { tint.clone() },
+            tint: if paused { "gray" } else if check { "amber" } else if clear { "green" } else { tint.clone() },
             actions: actions(f[5],f[1],f[2])))
     }
     plugin.grid(items: tiles, columns: 4, filter: .Host, placeholder: "Find a panel…",
         loading: loading, error: error.clone(),
         empty: .Some(plugin.empty("No matching panels",message: "Try Files, Power or Health.",icon: "square.grid.2x2")),
         actions: [plugin.action("refresh","Refresh dashboard",icon: "arrow.clockwise")])
+}
+
+priv fn empty_review(detail: str) -> plugin.ListItem {
+    let stale = detail.ends_with("Check sync")
+    let next = if stale { "Upstreams" } else { "Projects" }
+    plugin.item(if stale { "upstreams" } else { "projects" }, "No open findings",
+        subtitle: if stale { "Check sync" } else { "Up to date" },
+        icon: if stale { "arrow.triangle.2.circlepath" } else { "checkmark.circle.fill" },
+        tint: if stale { "amber" } else { "green" },
+        detail: if stale { "Check the last sync before relying on this list. Open Upstreams to see which sources need attention." }
+            else { "New findings from enrolled projects will appear here after a sync." },
+        metadata: [plugin.meta("Status",detail,icon: "clock")],
+        actions: [plugin.action("go","Open $next",icon: "arrow.right")])
+}
+
+priv fn empty_projects() -> plugin.ListItem {
+    plugin.item("empty","No projects enrolled",subtitle: "Preview enrollment in Terminal",
+        icon: "square.stack.3d.up.fill",tint: "blue",
+        detail: "From the dotfiles checkout, preview the files to monitor:\n\n`bin/dev-stack enroll /path/to/repo`\n\nReview the preview before adding `--apply`. Then refresh this panel.",
+        metadata: [plugin.meta("Scope","One repository at a time",icon: "folder.fill")])
 }
 
 priv fn panel_key(page: str) -> str {
