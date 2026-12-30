@@ -22,6 +22,22 @@ switchblade_sha256() {
   perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(\*STDIN)->hexdigest' < "$1"
 }
 
+# Operate only on the disposable SDK checkout. Recent releases moved the
+# generator from a shell heredoc to Blood. Refuse an unfamiliar writer.
+switchblade_arm_target() {
+  local writer="$1/scripts/write-build-info.sh" fixture="$1/src/updater/updater_tests.blood"
+  [[ -f "$writer" && ! -L "$writer" && -f "$fixture" && ! -L "$fixture" ]] || return 1
+  if grep -Fq 'tools/write_build_info.blood' "$writer"; then
+    writer="$1/tools/write_build_info.blood"
+  fi
+  [[ -f "$writer" && ! -L "$writer" ]] || return 1
+  [[ $(grep -c 'SWITCHBLADE_LINUX_TARGET.*linux-x64' "$writer") == 1 ]] || return 1
+  grep -q 'linux-x64' "$fixture" || return 1
+  perl -pi -e 's/linux-x64/linux-arm64/g if /SWITCHBLADE_LINUX_TARGET/' "$writer" || return 1
+  perl -pi -e 's/linux-x64/linux-arm64/g' "$fixture" || return 1
+  grep -q 'SWITCHBLADE_LINUX_TARGET.*linux-arm64' "$writer" && ! grep -q 'linux-x64' "$fixture"
+}
+
 switchblade_download() {
   local repo="$1" tag="$2" asset="$3" metadata="$4" out="$5" digest
   [[ -s "$metadata" ]] || return 1

@@ -25,4 +25,24 @@ if switchblade_download anomalyco/switchblade "$tag" example "$metadata" "$scrat
 for fixture in '{"tag_name":"v9.8.7","draft":true}' '{"tag_name":"v9.8.7","prerelease":true}' '{"tag_name":"main"}' ''; do
   if switchblade_latest "$metadata" >/dev/null 2>&1; then exit 1; fi
 done
-print 'Switchblade release and checksum checks passed'
+mkdir -p "$scratch"/{tools,scripts,src/updater}
+writer="$scratch/scripts/write-build-info.sh"
+fixture="$scratch/src/updater/updater_tests.blood"
+for style in shell blood; do
+  target=$writer
+  if [[ $style == blood ]]; then
+    print 'blood run tools/write_build_info.blood' > "$writer"
+    target="$scratch/tools/write_build_info.blood"
+  fi
+  print 'priv const SWITCHBLADE_LINUX_TARGET: str = "linux-x64"\nother = "linux-x64"' > "$target"
+  print 'payload linux-x64 and linux-x64' > "$fixture"
+  switchblade_arm_target "$scratch"
+  grep -q 'SWITCHBLADE_LINUX_TARGET.*linux-arm64' "$target"
+  grep -q 'other = "linux-x64"' "$target"
+  [[ $(<"$fixture") == 'payload linux-arm64 and linux-arm64' ]]
+done
+print 'unrecognized generator' > "$writer"
+print 'payload linux-x64' > "$fixture"
+if switchblade_arm_target "$scratch"; then exit 1; fi
+[[ $(<"$fixture") == 'payload linux-x64' ]]
+print 'Switchblade release, Linux target and checksum checks passed'

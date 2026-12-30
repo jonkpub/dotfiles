@@ -91,20 +91,26 @@ same() {
   diff -r "$live" "$HOME/old"
 }
 release one
+layout_path=$HOME/.config/switchblade/widgets.tsv
 fail check
 chmod -x .build/workstation
 fail binary
 chmod +x .build/workstation
 for faultcase in version validate partial corrupt restart summary; do
   fail "$faultcase"
-  [[ ! -e $live && ! -e $receipt ]]
+  [[ ! -e $live && ! -e $receipt && ! -e $layout_path ]]
 done
 apply || { cat "$HOME/output"; exit 1; }
 [[ ! -s $HOME/output ]] || { cat "$HOME/output"; exit 1; }
+[[ -f $layout_path && ! -L $layout_path && $(head -1 "$layout_path") == SWITCHBLADE_WIDGETS_V1 ]]
+[[ $(awk -F '\t' '$1=="SLOT" && $3=="1" && ++n<=3 {print $2}' "$layout_path") == $'plugin:dotfiles/apps\nplugin:dotfiles/review\nplugin:dotfiles/summary' ]]
+print 'SWITCHBLADE_WIDGETS_V1\nSLOT\tplugin:dotfiles/todos\t1\nSLOT\tplugin:dotfiles/apps\t0' > "$HOME/layout"
+cp "$HOME/layout" "$layout_path"
 cp -R "$live" "$HOME/old"
 cp "$receipt" "$HOME/expected"
 apply
 same
+cmp "$HOME/layout" "$layout_path"
 # Idempotent installs must still verify exact receipt bytes and file identity.
 print >> "$receipt"
 fail ok
@@ -191,4 +197,5 @@ apply
 [[ $(<"$live/switchblade.toml") == two && $(<"$receipt") != $(<"$HOME/expected") ]]
 cp "$receipt" "$HOME/expected"
 apply
+cmp "$HOME/layout" "$layout_path"
 print 'plugin upgrade tests passed'

@@ -50,14 +50,15 @@ fn text_file(path: str) -> bool {
     false
 }
 
-fn search_files(root: str,q: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
-    if q.len() < 2 || q.len() > 120 || q.contains("\0") || q.starts_with("-") { fail problem("Enter a filename") }
+fn search_files(root: str,q: str,interactive: bool = false) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if q.len() < 2 || q.len() > 224 || (q.len()>120 && q.contains(":")) ||
+        q.contains("\0") || q.starts_with("-") { fail problem("Enter a filename") }
     if feature_off("search") { return feature_disabled("search") }
     if q.starts_with("app:") { return appsearch_page(root,q[4..q.len()])? }
-    if indexed_query(q) { return search_index(root,q)? }
+    if indexed_query(q) { return search_index(root,q,interactive)? }
     // Never expand an ordinary query to a recursive walk, including when
     // the local catalog is missing, empty, damaged or awaiting repair.
-    if !q.starts_with("walk:") { return search_index(root,"index:$q")? }
+    if !q.starts_with("walk:") { return search_index(root,"index:$q",interactive)? }
     let term = q[5..q.len()].trim()
     if term.len()<2 || term.starts_with("-") { fail problem("Enter a filename") }
     let out = "File search\tProjects and dotfiles"

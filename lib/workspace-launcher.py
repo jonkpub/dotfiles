@@ -16,7 +16,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workspace_pair import check_host, installed
-VIEWS = frozenset("files reveal screenshots processes workspaces power health maintenance "
+VIEWS = frozenset("todos apps files reveal screenshots processes workspaces power health maintenance "
                   "startup dictation status review projects upstreams config integrations toolchain".split())
 UNVERIFIED = "Unverified Switchblade instance. Quit it yourself, then run workspace switchblade --start."
 
@@ -195,7 +195,8 @@ def main(host, mode, view=""):
         # Run may fall back to a web search. Require the exact extension
         # command to be present. Never pass file paths or free-form queries.
         target = "ext:dotfiles/" + view
-        rows = control(path, pid, "search", query="Dotfiles " + view.capitalize(), limit=50)
+        label = {"status": "System", "todos": "To-dos", "toolchain": "Toolbelt"}.get(view, view.capitalize())
+        rows = control(path, pid, "search", query="Dotfiles " + label, limit=50)
         require(any(r.get("kind") == "extension" and r.get("key") == target for r in rows), "Dotfiles command unavailable. Check extension.")
         result = control(path, pid, "run", command=target, reveal=True)
         require(result.get("kind") == "extension" and result.get("key") == target,

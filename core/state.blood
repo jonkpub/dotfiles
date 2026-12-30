@@ -24,7 +24,8 @@ fn report(db: Monitor, now: u64) -> Report {
         let s = db.sources.get_cloned(name) ?? Map.new()
         let active = db.active.get_cloned(name) ?? Map.new()
         let last = (try std.time.parse_rfc3339(val(s,"synced"))).ok() ?? std.time.Timestamp { ns: 0 }
-        let stale = !val(s,"error").is_empty() || now > (last.ns / 1000000).to_u64() + 172800000
+        let tick = if last.ns>0 { (last.ns / 1000000).to_u64() } else { 0u64 }
+        let stale = !val(s,"error").is_empty() || tick == 0 || tick > now || now-tick > 172800000
         let pending = field(s,"skills").len() > 0 && val(s,"skillHash") != val(active,"skillHash")
         put(mut s,"name",name)
         put(mut s,"branch",branch(name))

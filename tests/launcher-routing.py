@@ -52,7 +52,8 @@ def main(host, tmp, port):
     # Give the synthetic user a nondefault order and a disabled extension
     # card. Pinning commands must leave both preferences alone.
     widgets = state / "config/widgets.tsv"
-    order = [("sessions", True), ("summary", False), ("catalog", True)]
+    order = [("sessions", True), ("summary", False), ("catalog", True),
+             ("todos", True), ("apps", False), ("review", False)]
     layout = ("SWITCHBLADE_WIDGETS_V1\nPRICE\tAAPL\n" + "".join(
         f"SLOT\tplugin:dotfiles/{name}\t{int(enabled)}\n" for name, enabled in order
     )).encode()
@@ -92,9 +93,9 @@ def main(host, tmp, port):
         folder.mkdir(mode=0o700, exist_ok=True)
         (folder / f"fixture{token}{i}.md").write_text("test\n")
 
-    def route(*args):
-        result = subprocess.run([sys.executable, "-I", script, "--pin", *COMMANDS,
-                                 "--hide-builtins", *args], env=env, cwd=base,
+    def route(*args, home=False):
+        options = ["--home"] if home else ["--pin", *COMMANDS, "--hide-builtins"]
+        result = subprocess.run([sys.executable, "-I", script, *options, *args], env=env, cwd=base,
                                 timeout=10, capture_output=True)
         if result.returncode:
             raise RuntimeError("Routing operation refused: " + result.stderr.decode()[:120])
@@ -110,7 +111,7 @@ def main(host, tmp, port):
     def keys(query):
         return [v.get("key") for v in ctl("search", query)]
 
-    def verify(edited):
+    def verify(edited, expected=order, saved=layout):
         # A Linux dev host can persist its last Quit action. Start each
         # direct-launch fixture with a fresh session, keeping its settings.
         (state / "dev-session.tsv").unlink(missing_ok=True)
@@ -142,14 +143,14 @@ def main(host, tmp, port):
             menu = ctl("inspect")
             assert not menu.get("audit_warnings")
             rows = [e for e in menu["elements"] if e["ref"].startswith("row:")]
-            assert [(e["key"], e["checked"]) for e in rows[:3]] == [
-                ("widget:plugin:dotfiles/" + name, enabled) for name, enabled in order
+            assert [(e["key"], e["checked"]) for e in rows[:len(expected)]] == [
+                ("widget:plugin:dotfiles/" + name, enabled) for name, enabled in expected
             ], "Widget order or enabled state changed"
             assert not ctl("status")["visible"]
             print("Verified two roots and", "three pins and hidden duplicates" if edited else "original commands")
             ctl("quit")
             assert app.wait(timeout=8) == 0
-            assert widgets.read_bytes() == layout
+            assert widgets.read_bytes() == saved
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -166,6 +167,13 @@ def main(host, tmp, port):
     verify(True)
     route("--rollback", token, "--quit-confirmed")
     assert settings.read_bytes() == baseline
+    home_token = re.search(rb"^DIGEST ([a-f0-9.]+)$", route(home=True), re.MULTILINE).group(1).decode()
+    assert widgets.read_bytes() == layout
+    route("--apply", home_token, "--quit-confirmed", home=True)
+    verify(False, [("apps", True), ("review", True), ("summary", True),
+                   ("sessions", True), ("catalog", True), ("todos", True)], widgets.read_bytes())
+    route("--rollback", home_token, "--quit-confirmed", home=True)
+    assert widgets.read_bytes() == layout and settings.read_bytes() == baseline
     verify(False)
     # An unmanaged dev host may restore a previous query or visible state.
     # Remove only this test's own dev session after verifying the refusal.

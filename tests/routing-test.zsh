@@ -106,6 +106,17 @@ chmod 666 "$lock"
 reject route $args $apply
 chmod 600 "$lock"
 cmp "$tmp/base" "$file"
+for cmd in apps review status todos health toolchain; do
+  home_preview=$(route --pin "$cmd")
+  home_digest=${home_preview##*DIGEST }
+  route --pin "$cmd" --apply "$home_digest" --quit-confirmed >/dev/null
+  grep -Fq $'P\t'"ext:dotfiles/$cmd"$'\t' "$file"
+  route --pin "$cmd" --rollback "$home_digest" --quit-confirmed >/dev/null
+  cmp "$file" "$tmp/base"
+  route "$cmd=panel" >/dev/null
+  reject route --pin "$cmd" --hide-builtins
+done
+reject route --pin filenames
 # Pins coexist with aliases and personal shortcuts. Hiding is separately reviewed.
 pins=(--pin screenshots files power)
 reject route --hide-builtins screenshots=shots
@@ -173,6 +184,50 @@ sed 's/opt+space/cmd+space/' "$tmp/hidden" > "$file"
 reject route $pins --hide-builtins --rollback "$hide" --quit-confirmed
 cp "$tmp/hidden" "$file"
 route $pins --hide-builtins --rollback "$hide" --quit-confirmed
+cmp "$tmp/clean" "$file"
+# Moving the three home widgets is opt-in. Rollback also restores a disabled
+# System card and removes any slots introduced by this particular operation.
+widget_path="$cfg/widgets.tsv"
+reject route
+reject route --pin
+reject route --home
+printf 'SWITCHBLADE_WIDGETS_V1\nPRICE\tETH\nSLOT\tplugin:dotfiles/summary\t0\nSLOT\ttimer\t0\nSLOT\tplugin:other/test\t1\nSLOT\tplugin:dotfiles/review\t1\nSLOT\tplugin:dotfiles/todos\t0\n' > "$tmp/layout"
+cp "$tmp/layout" "$widget_path"
+reject route --home --hide-builtins
+reject route --home --pin
+reject route --home $args
+for bad in $'SLOT\tplugin:dotfiles/summary\t1' $'SLOT\tplugin:dotfiles/apps\t2' 'SWITCHBLADE_WIDGETS_V2' $'SLOT\t plugin:dotfiles/apps\t1' ; do
+  cp "$tmp/layout" "$widget_path"
+  print -r -- "$bad" >> "$widget_path"
+  reject route --home
+done
+cp "$tmp/layout" "$widget_path"
+preview=$(route --home)
+home_digest=${preview##*DIGEST }
+[[ $home_digest == *.0.51.20 ]]
+cmp "$tmp/layout" "$widget_path"
+reject route --home --apply "$home_digest"
+reject route --home --rollback "$home_digest" --quit-confirmed
+reject route --home $apply
+touch "$SWITCHBLADE_HOME/control.sock"
+reject route --home --apply "$home_digest" --quit-confirmed
+rm "$SWITCHBLADE_HOME/control.sock"
+print '# changed' >> "$widget_path"
+reject route --home --apply "$home_digest" --quit-confirmed
+cp "$tmp/layout" "$widget_path"
+route --home --apply "$home_digest" --quit-confirmed
+reject route --home
+printf 'SWITCHBLADE_WIDGETS_V1\nSLOT\tplugin:dotfiles/apps\t1\nSLOT\tplugin:dotfiles/review\t1\nSLOT\tplugin:dotfiles/summary\t1\n' > "$tmp/new-layout"
+grep -vE '^(SWITCHBLADE|SLOT[[:space:]]plugin:dotfiles/(review|summary))' "$tmp/layout" >> "$tmp/new-layout"
+cmp "$tmp/new-layout" "$widget_path"
+lock="$cache/locks/widgets.tsv.lock"
+contended --home --rollback "$home_digest" --quit-confirmed
+reject route --home --rollback "$home_digest.0" --quit-confirmed
+print '# edited' >> "$widget_path"
+reject route --home --rollback "$home_digest" --quit-confirmed
+cp "$tmp/new-layout" "$widget_path"
+route --home --rollback "$home_digest" --quit-confirmed
+cmp "$tmp/layout" "$widget_path"
 cmp "$tmp/clean" "$file"
 cp "$tmp/base" "$file"
 mkdir -p "$HOME/.local/share/switchblade/config"

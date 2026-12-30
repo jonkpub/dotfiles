@@ -25,6 +25,11 @@ exercise() {
   action=$(print -r -- "$page" | awk -F '\t' 'NR==2 {print $1}')
   token=${action#launchapp-}
   [[ $token =~ '^[0-9a-f]{128}$' ]]
+  [[ $("$helper" list '') == "$token"$'\t'* ]]
+  [[ $("$ws" monitor "$tmp" apps no no) == *"$action"* ]]
+  [[ $("$ws" monitor "$tmp" apps-46697874757265 no no) == *"$action"* ]]
+  deny "$helper" list Fixture
+  deny "$helper" search ''
   [[ $(launch "$action") == "Launch requested" ]]
   deny launch "${action}a"
   deny launch "launchapp-${(U)token}"
@@ -35,6 +40,7 @@ exercise() {
   mkdir -p .local/share/workstation/features
   touch .local/share/workstation/features/search.off
   [[ $(lookup 'Fixture') == Disabled* ]]
+  [[ $("$ws" monitor "$tmp" apps no no) == Disabled* ]]
   deny launch "$action"
   rm .local/share/workstation/features/search.off
   chmod 600 "$exe"

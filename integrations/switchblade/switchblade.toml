@@ -2,27 +2,43 @@ schema = 2
 abi = 1
 slug = "dotfiles"
 title = "Dotfiles"
-version = "0.8.0"
+version = "0.9.0"
 icon = "square.grid.2x2.fill"
 tint = "teal"
 wasm = "plugin.wasm"
 
 [capabilities]
 sensitive = true
+store = true
 http = ["http://127.0.0.1:47651"]
 notify = true
 
 [[commands]]
 name = "status"
-title = "Dotfiles Status"
+title = "Dotfiles System"
 mode = "view"
 icon = "square.grid.2x2.fill"
 tint = "teal"
-keywords = ["workspace", "dashboard", "panels", "overview", "updates", "toolchain", "configs", "integrations"]
+keywords = ["workspace", "status", "dashboard", "health", "sync", "toolbelt", "updates", "toolchain", "configs", "integrations"]
+
+[[widgets]]
+name = "apps"
+title = "Apps"
+refresh_s = 120
+
+[[widgets]]
+name = "review"
+title = "Review"
+refresh_s = 60
 
 [[widgets]]
 name = "summary"
-title = "Dotfiles"
+title = "System"
+refresh_s = 60
+
+[[widgets]]
+name = "todos"
+title = "To-dos"
 refresh_s = 60
 
 [[widgets]]
@@ -36,11 +52,35 @@ title = "Power"
 refresh_s = 60
 
 [[commands]]
+name = "todos"
+title = "Dotfiles To-dos"
+mode = "view"
+icon = "checkmark.circle"
+tint = "purple"
+keywords = ["todo", "tasks", "checklist", "to do"]
+
+[[commands]]
+name = "apps"
+title = "Dotfiles Apps"
+mode = "view"
+icon = "square.grid.2x2.fill"
+tint = "blue"
+keywords = ["applications", "launcher", "system apps"]
+
+[[commands]]
+name = "filenames"
+title = "Dotfiles Filename Previews"
+mode = "inline"
+icon = "doc.text.magnifyingglass"
+tint = "teal"
+
+[[commands]]
 name = "review"
 title = "Dotfiles Review"
 mode = "view"
 icon = "tray.full"
 tint = "amber"
+keywords = ["tasks", "attention", "inbox", "findings", "todo"]
 
 [[commands]]
 name = "projects"
@@ -72,10 +112,11 @@ tint = "purple"
 
 [[commands]]
 name = "toolchain"
-title = "Dotfiles Toolchain"
+title = "Dotfiles Toolbelt"
 mode = "view"
 icon = "wrench.and.screwdriver"
 tint = "blue"
+keywords = ["toolchain", "software", "versions", "installed", "updates"]
 
 [[commands]]
 name = "files"

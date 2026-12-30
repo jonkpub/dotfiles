@@ -226,11 +226,11 @@ fn search_file_sig() -> str {
 }
 
 // Apply the current grant before searching or retaining recovered text.
-priv fn search_body_granted() -> str {
+fn search_body_granted() -> str {
     "(scopes.content IN (1,2,3,4) AND (ext IN ('txt','md','blood','rs') OR (scopes.content IN (2,4) AND ext IN ('jpg','jpeg','png')) OR (ext='pdf' AND (scopes.content=4 OR (scopes.content=2 AND substr(catalog.sig,1,6)='layer:'))) OR (scopes.content=3 AND ext IN ('c','cc','cpp','h','hpp','go','java','js','jsx','py','swift','ts','tsx'))))"
 }
 
-fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+fn search_index(root: str,query: str,interactive: bool = false) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let out = "Indexed search\tApproved locations"
     let file = search_store(false)?
     if !exists(file) {
@@ -290,7 +290,8 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
     }
     // Use one read transaction and one SQLite process per ordinary query.
     // Only probe the schema separately to diagnose legacy catalogs on error.
-    let result = try sql(file,"BEGIN; SELECT EXISTS(SELECT 1 FROM scopes); SELECT hex(catalog.rel),${search_file_sig()},hex(scope),approved.identity FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE scopes.content IN (0,1,2,3,4) AND substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80; COMMIT;",false)
+    let preview = if interactive { search_body_granted() } else { "0" }
+    let result = try sql(file,"BEGIN; SELECT EXISTS(SELECT 1 FROM scopes); SELECT hex(catalog.rel),${search_file_sig()},hex(scope),approved.identity,$preview FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE scopes.content IN (0,1,2,3,4) AND substr(catalog.rel,1,length(scope)+1)=scope||'/' AND $where_sql ORDER BY $order LIMIT 80; COMMIT;",false)
     if result.is_err() && !search_guarded(file)? { fail problem("Remove and re-add legacy search locations to confirm access") }
     let matches = result.ok() ?? fail problem("Cannot read the search catalog. Check the query or run workspace search repair")
     if matches == "0" {
@@ -302,9 +303,10 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
     let rels: Vec<str> = []
     let signatures: Vec<str> = []
     let scopes: Vec<str> = []
+    let previewable: Vec<bool> = []
     for hit in matches.lines() {
         let fields = hit.split("|")
-        if fields.len() != 4 || fields[3].is_empty() { continue }
+        if fields.len() != 5 || fields[3].is_empty() { continue }
         let scope = unwire(fields[2])?
         if !checked.contains(scope) { checked.insert(scope.clone(),search_scope_id(root,scope)) }
         if (checked.get_cloned(scope) ?? "") != fields[3] { continue }
@@ -316,6 +318,7 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         rels.push(rel.clone())
         signatures.push(fields[1].clone())
         scopes.push(scope.clone())
+        previewable.push(fields[4] == "1")
     }
     let allowed = search_access(root,paths)?
     let shown = Set.new<str>()
@@ -323,7 +326,11 @@ fn search_index(root: str,query: str) -> str needs { std.sys.Fs, std.sys.Process
         if !allowed[i] || !search_snapshot(paths[i],signatures[i]) { continue }
         if mode == "shots" && !search_shot(root,paths[i],signatures[i],search_shot_hint(std.text.lower(rels[i]))) { continue }
         if search_scope_id(root,scopes[i]) != (checked.get_cloned(scopes[i]) ?? "") { continue }
-        file_row(mut out,rels[i],false)
+        if interactive {
+            let .Ok(info) = (try std.sys.Fs.lstat(paths[i])) else { continue }
+            if search_signature(info) != signatures[i] { continue }
+            preview_row(mut out,rels[i],scopes[i],checked.get_cloned(scopes[i]) ?? "",info,previewable[i])
+        } else { file_row(mut out,rels[i],false) }
         let _ = shown.insert(rels[i].clone())
     }
     if metadata && shown.len() < 80 { metadata_matches(root,file,term,mut out,mut shown)? }

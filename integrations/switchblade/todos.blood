@@ -1,0 +1,227 @@
+namespace dotfiles
+
+// Only this plugin sees the task list. Never send a title to the workstation,
+// include it in an action ID, or put it on a cached Root card.
+priv const TASK_KEY: str = "todos.v1"
+priv const TASK_LIMIT: u64 = 48
+
+priv fn task_page(page: str) -> bool { page == "todos" || page == "review" || page == "card-review" }
+
+@derive(std.Json)
+pub struct Task {
+    pub id: u64
+    pub title: str
+    pub done: bool = false
+    pub pinned: bool = false
+}
+
+@derive(std.Json)
+pub struct TaskList {
+    pub next: u64 = 1
+    pub items: Vec<Task> = []
+}
+
+priv fn task_title_ok(title: str) -> bool {
+    if title.is_empty() || title.len()>180 || title.trim() != title { return false }
+    for c in title.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) || c == 0x200b || c == 0xfeff { return false }
+    }
+    true
+}
+
+priv fn task_decode(raw: str) -> Option<TaskList> {
+    if raw.len()>24576 { return .None }
+    let .Ok(tasks) = (try std.json.decode<TaskList>(raw)) else { return .None }
+    if tasks.items.len()>TASK_LIMIT || tasks.next == 0 || tasks.next > 1000000000 { return .None }
+    let ids = Set.new<u64>()
+    for t in tasks.items {
+        if t.id == 0 || t.id >= tasks.next || !ids.insert(t.id) || !task_title_ok(t.title) { return .None }
+    }
+    .Some(move tasks)
+}
+
+priv fn task_read() -> Option<TaskList> needs { plugin.Store } {
+    let .Ok(stored) = (try plugin.Store.get(TASK_KEY)) else { return .None }
+    let .Some(bytes) = stored else { return .Some(TaskList {}) }
+    let .Ok(raw) = (try std.bytes.to_str(bytes)) else { return .None }
+    task_decode(raw)
+}
+
+priv fn load_tasks(mut s: State) needs { plugin.Store } {
+    s.task_edit = ""
+    s.task_draft = ""
+    s.task_error = ""
+    let current = task_read()
+    s.task_blocked = current.is_none()
+    s.tasks = current ?? TaskList {}
+    if s.task_blocked { s.task_error = "Could not read the local list. Check storage and refresh." }
+}
+
+priv fn task_change(mut tasks: TaskList,op: str,id: str,title: str) -> bool {
+    if op == "save" && !task_title_ok(title) { return false }
+    if op == "save" && id == "new" {
+        if tasks.items.len() >= TASK_LIMIT || tasks.next >= 1000000000 { return false }
+        let seq = tasks.next
+        tasks.items.push(Task { id: seq, title: title.clone() })
+        tasks.next += 1
+        return true
+    }
+    let next: Vec<Task> = []
+    let found = false
+    for item in tasks.items {
+        if "task-${item.id}" != id { next.push(item.clone()); continue }
+        found = true
+        let t = item.clone()
+        if op == "task-remove" { continue }
+        if op == "save" { t.title = title.clone() }
+        else if op == "task-toggle" { t.done = !t.done; t.pinned = false }
+        else if op == "task-pin" && !t.done { t.pinned = !t.pinned }
+        else { return false }
+        next.push(move t)
+    }
+    if found { tasks.items = move next }
+    found
+}
+
+priv fn task_save(mut s: State,op: str,id: str,title: str) needs { plugin.Store } {
+    if s.task_blocked { return }
+    let next = s.tasks.clone()
+    if !task_change(mut next,op,id,title) {
+        s.task_error = if id == "new" && s.tasks.items.len() >= TASK_LIMIT {
+            "List full. Delete a finished task to add another."
+        } else { "Use a single line of text, up to 180 bytes." }
+        return
+    }
+    // A stale form must never overwrite changes from another invocation.
+    let current = task_read()
+    if current is .None || std.json.encode(current ?? TaskList {}) != std.json.encode(s.tasks) {
+        s.task_error = "The list changed. Refresh before editing."
+        return
+    }
+    if (try plugin.Store.set_text(TASK_KEY,std.json.encode(next))) is .Err(_) {
+        s.task_error = "Could not save. Check local storage."
+        return
+    }
+    s.tasks = move next
+    s.task_edit = ""
+    s.task_draft = ""
+    s.task_error = ""
+}
+
+priv fn task_action(mut s: State,op: str,id: str) needs { plugin.Store } {
+    if s.task_blocked || !s.task_edit.is_empty() { return }
+    if op == "task-new" {
+        s.task_edit = "new"
+        s.task_error = ""
+    } else if op == "task-edit" {
+        for item in s.tasks.items {
+            if "task-${item.id}" == id {
+                s.task_edit = id.clone()
+                s.task_draft = item.title.clone()
+                s.task_error = ""
+                return
+            }
+        }
+    } else { task_save(mut s,op,id,"") }
+}
+
+priv fn task_counts(tasks: TaskList) -> (u64,u64) {
+    let open: u64 = 0
+    for t in tasks.items { if !t.done { open += 1 } }
+    (open,tasks.items.len()-open)
+}
+
+priv fn task_card(s: State) -> plugin.View {
+    let (open,done) = task_counts(s.tasks)
+    plugin.widget("To-dos",icon: if open == 0 && done>0 { "checkmark.circle.fill" } else { "checkmark.circle" },
+        value: if s.task_blocked { "" } else if open>0 { "$open open" } else if done>0 { "All done" } else { "Add a task" },
+        detail: if done>0 { "$done done" } else { "" },command: "todos",
+        error: if s.task_blocked { "Check storage" } else { "" })
+}
+
+priv fn review_card(s: State,title: str,detail: str,loading: bool) -> plugin.View {
+    let (open,_) = task_counts(s.tasks)
+    let findings = (try std.num.parse_u64(title.split(" ")[0])).ok()
+    let offline = !s.error.is_empty() || !title.ends_with(" open") || findings.is_none()
+    let stale = detail.ends_with("Check sync")
+    let count = open + std.num.min(findings ?? 0,1000000000)
+    let incomplete = s.task_blocked || offline
+    let text = if s.task_blocked { "Check list" }
+        else if offline { if open == 0 { "Offline" } else { "$open tasks" } }
+        else if count != 0 { "$count open" }
+        else if stale { "Check sync" } else { "All clear" }
+    plugin.widget("Review",icon: if incomplete { "exclamationmark.triangle.fill" }
+        else if count == 0 && !stale { "checkmark.circle.fill" } else { "tray.full" },
+        value: text,detail: if offline && open>0 { "Offline" } else { "" },loading: loading,command: "review")
+}
+
+priv fn task_view(s: State,findings: Vec<plugin.ListItem>,title: str,detail: str) -> plugin.View {
+    if !s.task_edit.is_empty() {
+        let create = s.task_edit == "new"
+        return plugin.form([.Text { id: "title", label: "Task", placeholder: "What needs doing?",
+            value: s.task_draft.clone(), error: s.task_error.clone() }],
+            title: if create { "New to-do" } else { "Edit to-do" },
+            submit_label: if create { "Add to-do" } else { "Save changes" },can_go_back: true)
+    }
+    let sections: Vec<plugin.Section> = []
+    let (open,done) = task_counts(s.tasks)
+    let review = s.page == "review"
+    let add = plugin.action("task-new","New to-do",icon: "plus.circle.fill",shortcut: "primary+n")
+    if !s.task_blocked && s.tasks.items.len()<TASK_LIMIT {
+        sections.push(plugin.section(if review { "Review · $open to do" } else { "To-dos · $open open · $done done" },[
+            plugin.item("new","New to-do",subtitle: "On this device",icon: "plus.circle.fill",tint: "purple",
+                detail: "Add a task to Review. Pin a priority to keep it at the top, or mark it done to move it to Completed.",
+                metadata: [plugin.meta("Open","$open",icon: "checkmark.circle"),plugin.meta("Completed","$done",icon: "checkmark.circle.fill")],
+                actions: [add.clone()])
+        ]))
+    }
+    for group in ["Pinned","Open","Completed"] {
+        if review && group == "Completed" { continue }
+        let items: Vec<plugin.ListItem> = []
+        for t in s.tasks.items {
+            let label = if t.done { "Completed" } else if t.pinned { "Pinned" } else { "Open" }
+            if label != group { continue }
+            let menu: Vec<plugin.Action> = [plugin.action("task-toggle",if t.done { "Reopen" } else { "Mark done" },
+                icon: if t.done { "arrow.counterclockwise" } else { "checkmark.circle.fill" })]
+            if !t.done {
+                menu.push(plugin.action("task-pin",if t.pinned { "Unpin" } else { "Pin to top" },
+                    icon: if t.pinned { "pin.slash" } else { "pin.fill" },shortcut: "primary+p"))
+            }
+            menu.push(plugin.action("task-edit","Edit",icon: "pencil",shortcut: "primary+e"))
+            menu.push(plugin.action("task-remove","Delete",icon: "trash",destructive: true,confirm: "Delete this to-do permanently?"))
+            items.push(plugin.item("task-${t.id}",t.title,
+                detail: if t.pinned { "This task stays at the top of Review until you finish or unpin it." }
+                    else { "Mark this task done to move it to Completed. You can reopen it from To-dos." },
+                metadata: [plugin.meta_tags("To-do",[label.clone()]),plugin.meta("Storage","This device",icon: "internaldrive.fill")],
+                icon: if t.done { "checkmark.circle.fill" } else if t.pinned { "pin.fill" } else { "circle.fill" },
+                tint: if t.done { "green" } else if t.pinned { "amber" } else { "purple" },
+                accessory: if t.done { "Done" } else if t.pinned { "Pinned" } else { "" },actions: move menu))
+        }
+        if !items.is_empty() { sections.push(plugin.section("$group · ${items.len()}",items)) }
+    }
+    if review {
+        let items = findings.clone()
+        if !s.error.is_empty() && items.is_empty() {
+            items.push(plugin.item("offline","Findings unavailable",icon: "exclamationmark.triangle.fill",tint: "amber",
+                detail: s.error.clone(),actions: [plugin.action("refresh","Retry",icon: "arrow.clockwise")]))
+        } else if detail.ends_with("Check sync") && title != "0 open" {
+            items.push(plugin.item("attention","Check sync",subtitle: "Review upstreams",icon: "arrow.triangle.2.circlepath",tint: "amber",
+                detail: "Some upstreams need attention. Check the last successful sync before making decisions.",
+                actions: [plugin.action("go","Inspect sources",icon: "arrow.right")]))
+        }
+        if !items.is_empty() { sections.push(plugin.section(if title.is_empty() { "Findings" } else { "Findings · $title" },items)) }
+        sections.push(plugin.section("To-dos",[
+            plugin.item("todos","All to-dos",subtitle: "$done completed",icon: "checkmark.circle",tint: "purple",
+                detail: "Open the full list to edit tasks, reopen completed items or delete them.",
+                actions: [plugin.action("go","Open to-dos",icon: "arrow.right")])
+        ]))
+    }
+    let menu: Vec<plugin.Action> = []
+    if !s.task_blocked && s.tasks.items.len()<TASK_LIMIT { menu.push(move add) }
+    for a in panel_actions(s.page) { menu.push(a.clone()) }
+    plugin.list(placeholder: if review { "Review · Filter tasks and findings…" } else { "Filter to-dos…" },
+        filter: .Host,sections: move sections,actions: move menu,detail: review,loading: s.pending.is_some(),
+        can_go_back: true,error: s.task_error.clone(),
+        empty: .Some(plugin.empty("No matching to-dos",message: "Clear the filter or add a task.",icon: "checkmark.circle")))
+}

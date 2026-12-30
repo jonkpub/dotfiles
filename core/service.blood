@@ -31,13 +31,16 @@ fn route(head: str, key: str) -> str {
     if reveal_route(request[0],op) { return op.clone() }
     if path.len() > 1100 { return "" }
     if request[0] == "GET" {
+        if op.starts_with("peek-") && preview_key(op[5..op.len()]) { return op.clone() }
+        if op.starts_with("names-") && op.len() <= 454 && slug(op) { return op.clone() }
         if panel(op) || op == "toolchain-refresh" { return op.clone() }
         if op.starts_with("review-") && slug(op) { return op.clone() }
-        for name in ["status","projects","upstreams","toolchain","config","integrations","summary","review","card-files","card-power"] {
+        for name in ["status","projects","upstreams","current","attention","toolchain","config","integrations","summary","review","card-files","card-power"] {
             if op == name { return op.clone() }
         }
     }
     if request[0] == "POST" {
+        if op.starts_with("preview/") && preview_key(op[8..op.len()]) { return op.clone() }
         let parts = op.split("/")
         if parts.len() == 2 && !parts[1].is_empty() && slug("x${parts[1]}") {
             for name in ["resolve","dismiss","defer","edit","install","control"] {
@@ -50,13 +53,27 @@ fn route(head: str, key: str) -> str {
 }
 
 fn adapter(root: str, op: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op.starts_with("peek-") { return preview_file(root,op[5..op.len()],false)? }
+    if op.starts_with("preview/") { return preview_file(root,op[8..op.len()],true)? }
+    if op.starts_with("names-") || op.starts_with("find-") {
+        if feature_off("files") { return feature_disabled("files") }
+        // Root suggestions are always literal names, even for a pasted
+        // "walk:", "app:" or "text:" query.
+        if op.starts_with("names-") {
+            let name = unwire(op[6..op.len()])?
+            if feature_off("search") { return feature_disabled("search") }
+            if name.len()<2 || name.len()>224 || name != cell(name) { fail problem("Invalid filename") }
+            return search_index(root,"index:$name",true)?
+        }
+        return search_files(root,unwire(op[5..op.len()])?,true)?
+    }
     if op == "card-files" { return file_card() }
     if op == "card-power" { return power_card(root) }
     if op == "health" { return readiness_page(root,false,true) }
     let parts = op.split("/")
     if op == "sync" || parts[0] == "install" {
         let _ = process("$root/bin/workspace-action",["queue",op.clone()])?
-        return "Requested. Refresh Status to check progress."
+        return "Requested. Refresh System to check progress."
     }
     if parts.len() == 2 {
         if parts[0] == "control" {

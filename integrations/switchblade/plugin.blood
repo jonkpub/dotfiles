@@ -2,6 +2,14 @@ namespace dotfiles
 
 pub struct State {
     pub widget: bool = false
+    pub inline_search: bool = false
+    pub preview: Preview = Preview {}
+    pub app_offset: u64 = 0
+    pub tasks: TaskList = TaskList {}
+    pub task_edit: str = ""
+    pub task_draft: str = ""
+    pub task_error: str = ""
+    pub task_blocked: bool = false
     pub page: str = "status"
     pub data: str = ""
     pub history: Vec<str> = []
@@ -11,35 +19,58 @@ pub struct State {
     pub error: str = ""
 }
 
-priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http } {
-    if s.saving { return }
-    if s.pending is .Some(old) { plugin.Http.cancel(old) }
-    s.pending = .None
-    s.error = ""
-    if !write {
-        s.page = path.clone()
-        s.data = ""
-    }
-    let req = plugin.HttpRequest {
+priv fn api_request(path: str,write: bool,timeout: u32) -> plugin.HttpRequest {
+    plugin.HttpRequest {
         method: if write { "POST" } else { "GET" },
         url: "http://127.0.0.1:47651/v1/$path",
         headers: [plugin.Header { name: "X-Workspace-Key", value: local_key() }],
-        timeout_ms: 15000,
+        timeout_ms: timeout,
     }
-    match try plugin.Http.send(req) {
+}
+
+priv fn cancel_results(mut s: State,keep_rows: bool = false) needs { plugin.Http } {
+    clear_preview(mut s)
+    if s.pending is .Some(old) { plugin.Http.cancel(old) }
+    s.pending = .None
+    if keep_rows { return }
+    s.data = ""
+    s.app_offset = 0
+}
+
+priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http, plugin.Store } {
+    if s.saving { return }
+    cancel_results(mut s,write)
+    s.error = ""
+    if !write {
+        s.page = path.clone()
+        if path == "find-" || path == "apps-" {
+            s.error = "Search is too long. Try a shorter name."
+            return
+        }
+        if task_page(path) || path == "status" { load_tasks(mut s) }
+        if path == "todos" { return }
+        if path == "apps" && s.widget { return }
+    }
+    let route = if path == "card-review" { "summary" } else { path.clone() }
+    match try plugin.Http.send(api_request(route,write,15000)) {
         .Ok(id) => { s.pending = .Some(id); s.saving = write }
         .Err(_) => s.error = "Check Dotfiles extension permissions",
     }
 }
 
-pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, plugin.Store } {
     match ev {
         .Launch { trigger, .. } => {
             s.history = []
             s.widget = trigger is .Widget { .. }
+            s.inline_search = trigger is .Inline { .. }
+            if s.inline_search { s.page = "filenames"; return }
             let page = match trigger {
                 .Command { name, .. } => name.clone()
                 .Widget { name } => match name {
+                    "review" => "card-review"
+                    "todos" => "todos"
+                    "apps" => "apps"
                     "summary" => "summary"
                     "catalog" => "card-files"
                     "sessions" => "card-power"
@@ -50,15 +81,41 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
             request(mut s, page, false)
         }
         .Back => {
+            if apps_page(s.page) && s.app_offset>0 { s.app_offset -= APP_PAGE; return }
+            if task_page(s.page) && !s.task_edit.is_empty() {
+                s.task_edit = ""
+                s.task_error = ""
+                s.task_draft = ""
+                return
+            }
             let previous = (try s.history.pop()).ok() ?? if s.page.starts_with("browse-") || s.page.starts_with("find-") { "files" } else { "status" }
             request(mut s,previous,false)
         }
         .Query { text, composing } => {
             if composing || s.saving { return }
             let q = text.trim()
+            if s.inline_search {
+                let term = filename_query(q)
+                if term.is_empty() {
+                    cancel_results(mut s)
+                    s.page = "filenames"
+                } else {
+                    let path = "names-${std.enc.hex_str(std.bytes.of_str(std.text.lower(term)))}"
+                    if s.page != path { request(mut s,path,false) }
+                }
+                return
+            }
+            let files = s.page == "files" || s.page.starts_with("find-")
+            if (apps_page(s.page) && q.len()>96) || (files && (q.len()>224 || (q.len()>120 && q.contains(":")))) {
+                request(mut s,if files { "find-" } else { "apps-" },false)
+                return
+            }
             let token = std.enc.hex_str(std.bytes.of_str(q))
             let valid = !q.is_empty() && q.len() <= 120
-            if naming(s.page) {
+            if apps_page(s.page) {
+                let path = if !q.is_empty() { "apps-$token" } else { "apps" }
+                if s.page != path { request(mut s,path,false) }
+            } else if naming(s.page) {
                 let parts = s.page.split("-")
                 if parts.len() < 3 { return }
                 let base = "browse-${parts[1]}-${parts[2]}"
@@ -70,26 +127,59 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
             } else if shots_page(s.page) {
                 let path = if valid && q.len() <= 114 { "shots-$token" } else { "screenshots" }
                 if s.page != path { request(mut s,path,false) }
-            } else if s.page == "files" || s.page.starts_with("find-") {
-                let path = if valid && q.len() >= 2 { "find-$token" } else { "files" }
+            } else if files {
+                let path = if q.len() >= 2 { "find-$token" } else { "files" }
                 if s.page != path { request(mut s,path,false) }
             }
         }
-        .Refresh { .. } => { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
+        .Select { id } => {
+            if s.page.starts_with("find-") && s.pending is .None { show_preview(mut s,id,false) }
+        }
+        .FieldChange { id, value } => {
+            if task_page(s.page) && !s.task_edit.is_empty() && id == "title" && value is .Text(text) {
+                s.task_draft = text.clone()
+                s.task_error = ""
+            }
+        }
+        .Submit { fields } => {
+            if !task_page(s.page) || s.task_edit.is_empty() { return }
+            for field in fields {
+                if field.id == "title" && field.value is .Text(text) {
+                    let edit = s.task_edit.clone()
+                    task_save(mut s,"save",edit,text.trim())
+                    return
+                }
+            }
+        }
+        .Refresh { .. } => {
+            if !s.task_edit.is_empty() || s.inline_search { return }
+            let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }
+            request(mut s, page, false)
+        }
         .Action { id, item_id } => {
-            if s.saving { return }
+            if s.saving || !s.task_edit.is_empty() { return }
+            if id == "preview" { show_preview(mut s,item_id,true); return }
+            if s.inline_search { return }
+            if apps_page(s.page) && id == "next-apps" {
+                if s.app_offset + APP_PAGE + 1 < s.data.lines().len() { s.app_offset += APP_PAGE }
+                return
+            }
+            if apps_page(s.page) && id == "prev-apps" && s.app_offset>0 { s.app_offset -= APP_PAGE; return }
+            if task_page(s.page) && id.starts_with("task-") { task_action(mut s,id,item_id); return }
             s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetransfer-") || item_id.starts_with("filetrash-") || item_id.starts_with("filedesktoptrash-") || item_id.starts_with("filebatch-") || item_id.starts_with("filerename-") || naming(s.page))
             if id == "home" {
                 s.history = []
                 request(mut s,"status",false)
             }
-            else if id == "go" || id == "jump-files" || id == "jump-shots" || id == "jump-health" {
+            else if id == "go" || id == "jump-files" || id == "jump-shots" || id == "jump-health" || id == "jump-apps" || id == "jump-review" {
                 if s.history.len() >= 32 { s.history = [] }
                 s.history.push(s.page.clone())
                 let next = match id {
                     "jump-files" => "files"
                     "jump-shots" => "screenshots"
                     "jump-health" => "health"
+                    "jump-apps" => "apps"
+                    "jump-review" => "review"
                     _ => item_id.clone()
                 }
                 request(mut s,next,false)
@@ -101,6 +191,15 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
             }
         }
         .HttpDone { id, result } => {
+            if s.preview.pending == .Some(id) {
+                s.preview.pending = .None
+                s.preview.text = "Preview unavailable"
+                if result is .Ok(r) && r.status == 200 {
+                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
+                    if body.starts_with("Preview\t") && body.len() <= 488 { s.preview.text = body[8..body.len()].clone() }
+                }
+                return
+            }
             if s.pending != .Some(id) { return }
             s.pending = .None
             let saved = s.saving
@@ -118,6 +217,7 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify } {
                         request(mut s, page, false)
                     } else {
                         s.data = body.clone()
+                        if s.page.starts_with("find-") || s.inline_search { show_preview(mut s,"",false) }
                         // A reveal handoff is consumed once. Refresh and Back
                         // return to Files without replaying another request.
                         if s.page == "reveal" { s.page = "files" }
@@ -151,19 +251,28 @@ priv fn naming(page: str) -> bool { page.starts_with("browse-n-") || page.starts
 priv fn power_page(page: str) -> bool { page == "power" || page.starts_with("power-") }
 
 pub fn draw(s: State) -> plugin.View {
+    if s.inline_search { return file_suggestions(s) }
+    if s.page == "todos" && s.widget { return task_card(s) }
+    if s.page == "todos" || !s.task_edit.is_empty() { return task_view(s,[],"","") }
+    if apps_page(s.page) { return apps_view(s) }
     let loading = s.pending is .Some(_)
     let lines = std.text.split(s.data, "\n")
     let heading = if lines.is_empty() { "" } else { lines[0].clone() }
     let header = std.text.split(heading, "\t")
     let title = if header.len() == 2 { header[0].clone() } else { "" }
     let detail = if header.len() == 2 { header[1].clone() } else { "" }
+    if s.widget && s.page == "card-review" { return review_card(s,title,detail,loading) }
     if s.widget { return card(s,title,detail,loading) }
-    if s.page == "status" { return dashboard(lines,loading,s.error) }
+    if s.page == "status" { return dashboard(s,lines,loading) }
     let panel = panel_key(s.page)
     let items: Vec<plugin.ListItem> = []
     for line in lines {
         let f = std.text.split(line,"\t")
         if f.len() != 6 { continue }
+        if s.page.starts_with("find-") && preview_info(f) is .Some(meta) {
+            items.push(preview_item(s,f,meta))
+            continue
+        }
         if f[0] == "empty" && f[5].is_empty() {
             if panel == "review" { items.push(empty_review(detail)); continue }
             if panel == "projects" { items.push(empty_projects()); continue }
@@ -191,6 +300,7 @@ pub fn draw(s: State) -> plugin.View {
                 else { f[4].clone() },
             metadata: info, actions: actions(f[5],f[1],f[2])))
     }
+    if s.page == "review" { return task_view(s,items,title,detail) }
     let files = s.page == "files" || s.page.starts_with("find-")
     let prompt = if naming(s.page) { "Enter a new name…" }
         else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }

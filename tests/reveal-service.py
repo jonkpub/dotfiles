@@ -89,15 +89,91 @@ def exercise(home, executable, port):
         (chosen.parent / "not-indexed.txt").write_text("only visible after refresh")
         assert call("GET", "card-files") == "1 file\t1 location"
         tiles = [row.split("\t") for row in call("GET", "status").splitlines()[1:]]
-        assert len(tiles) == 16 and all(len(row) == 6 for row in tiles)
+        assert len(tiles) == 20 and all(len(row) == 6 for row in tiles)
         assert {row[0] for row in tiles if row[5] != "go"} == {"sync"}
         badges = {row[0]: row[3] for row in tiles}
+        assert len(badges) == 20
+        assert list(badges)[:4] == ["health", "toolchain", "attention", "sync"]
+        assert badges["health"] == "3/3 enabled"
+        assert badges["current"] == "0 sources" and badges["attention"] != "0 sources"
+        assert "No verified sources" in call("GET", "current")
+        assert "Never synced" in call("GET", "attention")
         assert badges["files"] == "1 file" and badges["power"] == "No hold"
+
+        def lookup(term, scope="find"):
+            return call("GET", f"{scope}-" + term.encode().hex())
+
+        def selection(term, scope, kind):
+            data = lookup(term, scope)
+            assert "never preview me" not in data and "sample excerpt" not in data
+            row = data.splitlines()[1].split("\t")
+            assert len(row) == 6 and row[0].startswith("browse-0-") and row[5] == "go"
+            meta = row[4].split("|")
+            assert len(meta) == 5 and meta[0] == "preview" and meta[4] == kind
+            assert len(meta[1]) == 64 and meta[2].isdigit() and "T" in meta[3]
+            return meta[1] + "-" + row[0][9:]
+
+        # Filenames can be searched from Root, but neither typed prefixes
+        # nor a GET grants access to the contents of a filename-only file.
+        key_one = selection("Café", "names", "ask")
+        assert key_one == selection("Café", "find", "ask")
+        assert "not-indexed.txt" not in lookup("walk:not-indexed", "names")
+        assert "No current matches" in lookup("app:Calendar", "names")
+        peek, inspect = "peek-" + key_one, "preview/" + key_one
+        for method, route in [("GET", peek), ("POST", inspect)]:
+            call(method, route, 403, secret="invalid")
+            call("GET" if method == "POST" else "POST", route, 403)
+            call(method, route + "-00", 403)
+        assert call("GET", peek) == "Unavailable"
+        assert call("POST", inspect) == "Preview\tnever preview me"
+        call("POST", "preview/" + "0" * 64 + "-" + key_one.split("-")[1], 503)
+        assert call("GET", peek) == "Unavailable"
+        chosen.chmod(0)
+        call("POST", inspect, 503)
+        chosen.chmod(0o600)
+        invoke("search-index", ROOT, "refresh", "Projects")
+        key_one = selection("Café", "find", "ask")
         for name, route in (("search", "card-files"), ("files", "card-files"), ("power", "card-power")):
             invoke("feature", name, "off")
             assert call("GET", route) == f"Paused\t{name.title()}"
+            assert "\t1 paused\t" in call("GET", "status")
+            if name in ("search", "files"):
+                assert lookup("Café").startswith("Disabled")
+                assert lookup("Café", "names").startswith("Disabled")
+                call("POST", "preview/" + key_one, 503)
+                call("GET", "peek-" + key_one, 503)
+            if name == "search":
+                assert call("GET", "apps").startswith("Disabled")
             invoke("feature", name, "on")
+        fixture = chosen.with_name("sample.md")
+        fixture.write_text("sample excerpt\n" + "ø" * 400)
+        blocked = chosen.with_name("blocked.txt")
+        blocked.write_text("a" * 500 + "\npassword: fixture")
+        long_name = "weekly-" + "a" * 168 + ".txt"
+        chosen.with_name(long_name).write_text("weekly summary")
         invoke("search-index", ROOT, "remove", "Projects")
+        invoke("search-index", ROOT, "add-text", "Projects")
+        for source in ("names", "find"):
+            long_key = selection(long_name, source, "indexed")
+            assert call("GET", "peek-" + long_key) == "Preview\tweekly summary"
+        indexed = selection("sample", "find", "indexed")
+        excerpt = call("GET", "peek-" + indexed)
+        assert excerpt.startswith("Preview\tsample excerpt ") and len(excerpt.encode()) <= 428
+        sensitive = selection("blocked", "find", "indexed")
+        assert call("GET", "peek-" + sensitive) == "Unavailable"
+        assert call("POST", "preview/" + sensitive) == "Unavailable"
+        invoke("search-index", ROOT, "remove", "Projects")
+        invoke("search-index", ROOT, "add", "Projects")
+        assert call("GET", "peek-" + indexed) == "Unavailable"
+        assert "sample.md" not in lookup("text:excerpt")
+        fixture.write_text("replaced")
+        call("POST", "preview/" + indexed, 503)
+        assert "sample.md" not in lookup("sample")
+        assert "sample.md" not in lookup("sample", "names")
+        key_two = selection("Café", "names", "ask")
+        invoke("search-index", ROOT, "remove", "Projects")
+        call("POST", "preview/" + key_two, 503)
+        call("GET", "peek-" + key_two, 503)
         first, second = secrets.token_hex(16), secrets.token_hex(16)
         token = invoke("reveal", ROOT, "items", chosen)
         initial = f"reveal/{first}{token}"

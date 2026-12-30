@@ -15,6 +15,10 @@ source tests/fixtures/prepare-launcher.zsh
 launcher_fixture "$PWD"
 "$HOME/dotfiles/bin/workspace" dashboard
 [[ $(<"$HOME/invoked") == ext:dotfiles/status && ! -e $HOME/leaked ]]
+for view in apps review todos toolchain; do
+  "$HOME/dotfiles/bin/workspace" dashboard --tab "$view"
+  [[ $(<"$HOME/invoked") == ext:dotfiles/$view && ! -e $HOME/leaked ]]
+done
 if bin/workspace switchblade --unknown; then exit 1; fi
 bin/dev-stack doctor --json | grep -F '"conflicts":[]' >/dev/null
 bin/dev-stack provision --json | grep -F '"applied":false' >/dev/null

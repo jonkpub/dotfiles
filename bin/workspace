@@ -105,6 +105,7 @@ workspace note show|set|clear|undo PATH      (set reads up to 1024 UTF-8 bytes f
 workspace window [file:///absolute/path]       macOS: open the optional Files window
 workspace routing COMMAND=ALIAS... [--apply DIGEST | --rollback DIGEST] [--quit-confirmed]
 workspace routing --pin COMMAND... [--hide-builtins] [--apply DIGEST | --rollback DIGEST] [--quit-confirmed]
+workspace routing --home [--apply DIGEST | --rollback DIGEST] [--quit-confirmed]
 workspace files app:NAME --text
 workspace search tag|untag RELATIVE_FILE LABEL
 workspace search tags-on|tags-off|tags-status LOCATION

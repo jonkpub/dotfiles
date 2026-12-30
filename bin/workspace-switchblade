@@ -91,6 +91,7 @@ if [[ "$mode" == --preview ]]; then
   signature=$(stage_signature)
   if [[ -x "$host" ]]; then "$host" ext validate "$stage/pack"; fi
   print 'Preview only. Apply installs Switchblade if missing, pairs the plugin and enables the loopback service.'
+  print 'New pairings without saved widgets start with Apps, Review and System. Existing layouts stay intact.'
   exit 0
 fi
 if [[ -z "$host" ]]; then

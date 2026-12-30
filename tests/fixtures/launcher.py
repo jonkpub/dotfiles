@@ -42,11 +42,16 @@ with socket.socket(socket.AF_UNIX) as listener:
                                 "files": int((home / "nonempty").exists()), "visible": False}
                 elif op == "show":
                     (home / "shown").touch()
-                elif op == "search" and data["query"] in ("Dotfiles Reveal", "Dotfiles Status"):
+                elif op == "search" and data["query"] in ("Dotfiles Reveal", "Dotfiles System", "Dotfiles Apps",
+                                                          "Dotfiles Review", "Dotfiles To-dos", "Dotfiles Toolbelt"):
                     suffix = "x" if (home / "missing").exists() else ""
                     kind = "command" if (home / "bad-kind").exists() else "extension"
-                    response = [{"kind": kind, "key": "ext:dotfiles/" + data["query"].split()[1].lower() + suffix}]
-                elif op == "run" and data["command"] in ("ext:dotfiles/reveal", "ext:dotfiles/status") and data["reveal"]:
+                    label = data["query"].split()[1].lower()
+                    target = {"system": "status", "to-dos": "todos", "toolbelt": "toolchain"}.get(label, label)
+                    response = [{"kind": kind, "key": "ext:dotfiles/" + target + suffix}]
+                elif op == "run" and data["command"] in ("ext:dotfiles/reveal", "ext:dotfiles/status", "ext:dotfiles/apps",
+                                                         "ext:dotfiles/review", "ext:dotfiles/todos",
+                                                         "ext:dotfiles/toolchain") and data["reveal"]:
                     (home / "invoked").write_text(data["command"])
                     response = {"kind": "extension", "key": data["command"]}
                 else:

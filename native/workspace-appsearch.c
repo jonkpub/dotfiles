@@ -78,7 +78,7 @@ static const char *parents[] = {BASE "/System", APPS, NULL};
 static bool inspect(const char *path, const char *query, const char *token) {
     NSString *bundle = [NSString stringWithUTF8String:path];
     NSString *name = bundle.lastPathComponent.stringByDeletingPathExtension;
-    if (!name.length || (query && ![name localizedCaseInsensitiveContainsString:
+    if (!name.length || (query && *query && ![name localizedCaseInsensitiveContainsString:
             [NSString stringWithUTF8String:query]])) return false;
     NSString *contents = [bundle stringByAppendingPathComponent:@"Contents"];
     NSString *bin = [contents stringByAppendingPathComponent:@"MacOS"];
@@ -169,7 +169,9 @@ static bool inspect(const char *path, const char *query, const char *token) {
 static int run(int argc, char **argv) {
     if (argc != 3) return 2;
     const char *query = NULL, *token = NULL;
-    if (!strcmp(argv[1], "search") && clean(argv[2]) && strlen(argv[2]) <= 96) query = argv[2];
+    const bool list = !strcmp(argv[1], "list") && !*argv[2];
+    if (list) query = "";
+    else if (!strcmp(argv[1], "search") && clean(argv[2]) && strlen(argv[2]) <= 96) query = argv[2];
     else if (!strcmp(argv[1], "launch") && strlen(argv[2]) == 128 &&
              strspn(argv[2], "0123456789abcdef") == 128) token = argv[2];
     else return 2;
@@ -185,7 +187,7 @@ static int run(int argc, char **argv) {
         DIR *dir = opendir(roots[i]);
         if (!dir) continue;
         struct dirent *e;
-        for (int n = 0; n < 2048 && results < 12 && (e = readdir(dir)); ++n) {
+        for (int n = 0; n < 2048 && results < (list ? 48 : 12) && (e = readdir(dir)); ++n) {
             const char *file = e->d_name;
             if (*file == '.' || !clean(file) || !strrchr(file, '.') || strcmp(strrchr(file, '.'), SUFFIX)) continue;
             char path[512];

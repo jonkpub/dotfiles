@@ -1,10 +1,10 @@
 namespace workstation
 
 fn panel(op: str) -> bool {
-    for page in ["health","health-rollback","health-dependencies","files","screenshots","processes","maintenance","startup","power","workspaces","dictation"] {
+    for page in ["health","health-rollback","health-dependencies","files","screenshots","processes","maintenance","startup","power","workspaces","dictation","apps"] {
         if op == page { return true }
     }
-    (op.starts_with("shots-") || op.starts_with("power-") || op.starts_with("browse-") || op.starts_with("find-")) && slug(op)
+    (op.starts_with("shots-") || op.starts_with("power-") || op.starts_with("browse-") || op.starts_with("find-") || op.starts_with("apps-")) && slug(op)
 }
 
 fn manager() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -95,6 +95,8 @@ fn switch_window(kind: str,arg: str) -> str needs { std.sys.Fs, std.sys.Process,
 }
 
 fn system_panel(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "apps" { return appsearch_page(root,"",true)? }
+    if op.starts_with("apps-") { return appsearch_page(root,unwire(op[5..op.len()])?)? }
     if op == "power" || op.starts_with("power-") { return power_panel(root,op)? }
     if op == "health-dependencies" { return dependencies_page(root) }
     if op == "health" || op == "health-rollback" { return readiness_page(root,op == "health-rollback",false) }

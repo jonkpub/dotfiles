@@ -17,6 +17,16 @@ host, pack, dest, state = map(Path, sys.argv[1:])
 receipt = state / "plugin.sha256"
 key = state / "key"
 binary = Path.cwd() / ".build/workstation"
+# Keep the native fallback slots and their defaults behind the three home
+# cards. Only seed a new pairing with no saved widget layout.
+home_row = (b"SWITCHBLADE_WIDGETS_V1\n"
+            b"SLOT\tplugin:dotfiles/apps\t1\n"
+            b"SLOT\tplugin:dotfiles/review\t1\n"
+            b"SLOT\tplugin:dotfiles/summary\t1\n"
+            b"SLOT\tplugin:dotfiles/todos\t0\n"
+            b"SLOT\tplugin:dotfiles/catalog\t0\n"
+            b"SLOT\tplugin:dotfiles/sessions\t0\n"
+            b"SLOT\tschedule\t1\nSLOT\ttimer\t1\nSLOT\tnow_playing\t1\n")
 legacy = b"62b12b14364a0c413632657cdbc9ed8bf620c37189534531eac6453fa50e18cd 43259a91a5eb26555665d181d54617ef99f9494a8683b8edd6fe9a91bd02b15f\n"
 
 
@@ -72,6 +82,10 @@ def install():
     require(re.fullmatch(b"[a-f0-9]{64}", secret), key)
     core = read(binary)
     old, previous = snapshot(dest), snapshot(receipt)
+    widgets = dest.parent.parent / "widgets.tsv"
+    seed = old is None and not os.path.lexists(widgets)
+    if seed:
+        pin(widgets.parent)
     current_digest = fingerprint(old, secret) if old else None
     if old:
         require(current_digest == (previous[1] if previous else legacy), dest)
@@ -158,6 +172,11 @@ def install():
                 publish(receipt, journal / "retired", previous)
             publish(pending, receipt, new)
         require(plugin(dest) == active and read(receipt)[1] == digest, dest)
+        if seed and not os.path.lexists(widgets):
+            # Publish after the authenticated service check. Exclusive
+            # rename protects a preference saved concurrently by the host.
+            layout = work / "widgets.tsv"
+            publish(layout, widgets, create(layout, home_row))
     except BaseException:
         for src, dst, expected in reversed(moves):
             try:

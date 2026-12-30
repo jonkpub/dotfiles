@@ -41,7 +41,7 @@ if [[ "$mode" == --linux-arm64 ]]; then
   switchblade_download gfx-rs/wgpu-native "$gpu" wgpu-linux-aarch64-release.zip "$stage/gpu.json" "$stage/wgpu.zip"
   unzip -qo "$stage/wgpu.zip" -d "$stage/wgpu"
   # Keep the simulated manifests, signed payloads and expected target in sync.
-  sed -i 's/linux-x64/linux-arm64/g' "$sdk/scripts/write-build-info.sh" "$sdk/src/updater/updater_tests.blood"
+  switchblade_arm_target "$sdk" || { print -u2 'Check the upstream Linux target generator and updater fixtures.'; exit 1; }
   # The clipboard failure tests require an unavailable desktop clipboard.
   unset WAYLAND_DISPLAY DISPLAY
   if [[ "${SWITCHBLADE_RUN_TESTS:-}" == (1|batch) || "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -60,6 +60,8 @@ XML
   fi
   WGPU_NATIVE_PREFIX="$stage/wgpu" SWITCHBLADE_VERSION="${tag#v}" SWITCHBLADE_BUILD_CHANNEL=local bash "$sdk/scripts/build-linux.sh" --release
   grep -q 'SWITCHBLADE_LINUX_TARGET.*"linux-arm64"' "$sdk/src/build_info.blood"
+  [[ "$("$sdk/.build/switchblade" --version)" == "switchblade ${tag#v} (local)" ]] ||
+    { print -u2 'The built ARM64 launcher does not match the selected stable release.'; exit 1; }
   if [[ "${SWITCHBLADE_RUN_TESTS:-}" == batch ]]; then
     # Same test inputs as the upstream Linux build, sized for the live VM.
     (cd "$sdk" && bash -eu <<'BASH'
@@ -68,8 +70,8 @@ source scripts/toolchain.sh
 ensure_std_store
 mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
 tests+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
-for ((i=0; i<${#tests[@]}; i+=8)); do
-  "$BLOOD" --db .blood/store test "${tests[@]:i:8}"
+for ((i=0; i<${#tests[@]}; i+=4)); do
+  "$BLOOD" --db .blood/store test "${tests[@]:i:4}"
   rm -rf .blood/store/k2-tests
 done
 bash scripts/test-linux-host.sh
