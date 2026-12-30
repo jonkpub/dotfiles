@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ['.github/workflows/blood-release-pin.yml', 'environments/**', 'bin/**', 'core/**', 'skills/**', 'AGENTS.md', 'tools.js', 'build/blood.js', 'project.js']
+    paths: ['.github/workflows/blood-release-pin.yml', 'environments/**', 'bin/**', 'core/**', 'lib/**', 'skills/**', 'AGENTS.md', 'tools.js', 'build/blood.js', 'project.js']
 permissions:
   contents: read
 concurrency:
@@ -51,6 +51,23 @@ jobs:
       - name: Install test tools
         if: steps.refresh.outputs.check == 'true'
         run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon bubblewrap
+      - name: Diagnose native confinement on synthetic input
+        if: steps.refresh.outputs.check == 'true'
+        run: |
+          # Report only public runner metadata and a fixed, synthetic probe.
+          # Never relax runner isolation or run project code if this fails.
+          bwrap --version
+          dpkg-query -W bubblewrap apparmor || true
+          sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
+          cat /proc/self/attr/current || true
+          args=(--unshare-all --die-with-parent --new-session --cap-drop ALL
+                --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib
+                --proc /proc --dev /dev --tmpfs /tmp --dir /etc)
+          if [[ -d /lib64 ]]; then args+=(--ro-bind /lib64 /lib64); fi
+          if [[ -f /etc/ld.so.cache ]]; then args+=(--ro-bind /etc/ld.so.cache /etc/ld.so.cache); fi
+          # No checked-out files or host home are mounted in this diagnostic.
+          timeout 20s bwrap "${args[@]}" --clearenv --setenv PATH /usr/bin:/bin \
+            /usr/bin/python3 -I -c 'import os,sys; assert os.readlink("/proc/self/ns/net") != sys.argv[1]; print("native namespace probe passed")' "$(readlink /proc/self/ns/net)"
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
         run: |

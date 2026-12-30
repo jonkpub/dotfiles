@@ -371,6 +371,11 @@ class StorageTests(unittest.TestCase):
             [python, "-I", "-B", "-c", "import os; os.write(2,b'e'*65536); os.write(1,b'x'*4096)"],
             env=env, timeout=3, stdout_limit=4096)
         self.assertEqual(len(result), 4096)
+        with self.assertRaisesRegex(ValueError, r"local subprocess failed \(exit 73\)") as failure:
+            storage.bounded_command(
+                [python, "-I", "-B", "-c", "import sys; sys.stderr.write('private sentinel'); sys.exit(73)"],
+                env=env, timeout=3, stdout_limit=4096)
+        self.assertNotIn("private sentinel", str(failure.exception))
         commands = (
             ("import os; os.write(1,b'x'*(5*1024*1024))", 3, "output limit"),
             ("import os; os.write(2,b'x'*(128*1024))", 3, "output limit"),

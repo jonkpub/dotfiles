@@ -507,7 +507,7 @@ def bounded_command(command, *, env, timeout, stdout_limit, stderr_limit=64 * 10
         except subprocess.TimeoutExpired:
             raise ValueError("local Git subprocess deadline reached") from None
         completed = True
-        require(code == 0, "local Git command failed")
+        require(code == 0, f"local subprocess failed (exit {code})")
         return bytes(stdout)
     finally:
         try:
