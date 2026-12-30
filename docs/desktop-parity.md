@@ -64,9 +64,9 @@ restore the previous configuration immediately on data, privacy or sleep failure
 
 ## Release checklist v4
 
-**Keep Amphetamine, Finder and Spotlight enabled.** Each row records the
-scope of a check, not approval to retire an OS service. The extension is
-0.7.0. The terminal and native fallbacks remain usable independently.
+**Keep Amphetamine, Finder and Spotlight enabled.** These checks cover
+extension 0.8.0 in isolated profiles. The terminal and native fallbacks
+remain usable independently.
 
 | Capability | Verified with | Limits and fallback |
 | --- | --- | --- |
@@ -81,21 +81,28 @@ scope of a check, not approval to retire an OS service. The extension is
 
 ### Integration evidence
 
-Each new build resolves the current stable Switchblade release. The last
-verified versions are **v0.1.11** on macOS
-([`181b3a0`](https://github.com/anomalyco/switchblade/commit/181b3a0a352d9614a3cd1efe458cc9d212c9bcdc))
-and **v0.1.10** on Omarchy ARM64
-([`8f85e6a`](https://github.com/anomalyco/switchblade/commit/8f85e6ad6618a763453615b97bc6b0a04fd09fd4)).
-The macOS tests used signed, notarized Apple Silicon apps on both versions.
-With an isolated profile, all 17 commands, empty-index rescans, settings
-rollback and recovery after a failed plugin activation passed on both. The
+Each build resolves the current stable Switchblade release. We verified
+**v0.1.19** ([`2c2b995`](https://github.com/anomalyco/switchblade/commit/2c2b99507e9f2e746a9eefec31c98e16cee9368f))
+on Apple Silicon and Omarchy ARM64. The host and plugin SDK used Blood
+0.0.27; the workstation kept its separate Blood 0.0.26 pin. The macOS
+host passed signature and notarization checks. The
 [Omarchy 4.6.3 ARM64 image](https://github.com/omacom/omarchy/releases/tag/v4.6.3)
 ran under Apple Virtualization with Hyprland 0.57.2, software Vulkan and
 a volatile overlay. Both launcher and extension were built in that guest.
-The upstream Linux release tests passed across 250 files in 32 groups,
-including four reruns after memory pressure. See [fresh builds and archive
-recovery](omarchy-mac.md#build-switchblade-on-arm64-linux).
+All 47 workstation suites and 33 native host suites passed there. The
+Linux SDK run covered 3,160 tests across 311 files, including the groups
+rerun after memory pressure. Four extension view tests passed on both hosts.
+See [fresh builds and archive recovery](omarchy-mac.md#build-switchblade-on-arm64-linux).
 
+- Both hosts rendered all 17 commands, including the 16-tile dashboard,
+  with no layout audit warnings. The [three home cards](dev-stack.md#dashboard-and-widgets)
+  preserved a custom order and disabled card through routing and rollback.
+  In Hyprland, keyboard activation opened the dashboard, Files and Power.
+  A real logind hold showed **System awake**. Filtering the dashboard to
+  Power opened the active session. Stopping it cleared the inhibitor and
+  restored **No hold**. Pausing features and stopping the test service
+  replaced old counts with **Paused** and **Check service**. A rescan
+  left the managed native index empty.
 - Real hosts exercised three extension pins and restoration of prior settings.
   The Linux catalog provided one duplicate command (Search Files); macOS
   also provided Search Screenshots and Keep Awake. Hiding affects root
@@ -136,8 +143,14 @@ load before relying on these point measurements.
 
 | Platform | Initial index | Warm filename p95 | Warm text p95 | Change visible |
 | --- | ---: | ---: | ---: | ---: |
-| macOS | 832 ms | 28.49 ms | 58.48 ms | 456 ms |
-| Omarchy VM with RAM overlay | 68 ms | 3.61 ms | 3.45 ms | 169 ms |
+| macOS | 1,289 ms | 63.47 ms | 74.04 ms | 447 ms |
+| Omarchy VM with RAM overlay | 129 ms | 11.96 ms | 12.60 ms | 233 ms |
+
+In a separate macOS test, 24 rounds of three concurrent card requests and
+one dashboard request took 0.08 seconds of service CPU time in total. The
+slowest endpoint's p95 was 54.81 ms. During the following idle minute,
+the service used less than 0.5% CPU and answered all four requests again.
+This measurement excludes the launcher and child processes.
 
 Limit the current evaluation to filenames in `dotfiles/core` and
 `dotfiles/docs`. Exclude hidden and generated paths. Use disposable data
@@ -201,7 +214,10 @@ The session model in core/power.blood supports deadlines, triggers, one-shot con
 
 ## 2. Files and Finder
 
-Current core/files.blood supports scoped browsing, preview, copy path, editor launch and in-plugin Reveal. Reveal selects a file in its parent folder. It does not intercept requests from other apps.
+Files supports scoped browsing, preview, copy path and editor launch.
+Reveal selects an item in its parent folder. The optional Linux
+FileManager1 adapter accepts requests from desktop clients. On macOS,
+other apps can still send Reveal requests directly to Finder.
 
 1. Add keyboard navigation, history, favorites, recent locations, sort, hidden-file controls, tabs or multiple locations, multi-select, preview, Open With, information, permissions, tags, comments, aliases and saved searches. Preserve protected-path filtering. Use a companion Blood window if Switchblade cannot support drag and drop, multiple panes or accessible graphical views.
 2. Implement mkdir, duplicate, rename including batches, copy, move, paste, archive, extract, Trash, restore and undo. Preview conflicts, track progress, support cancellation and journal recoverable operations. Recheck file identity and permissions at commit. Preserve extended attributes, ACLs, links and package boundaries. Verify cross-volume copies before deleting sources. Never silently overwrite or permanently delete.
@@ -214,7 +230,11 @@ Current core/files.blood supports scoped browsing, preview, copy path, editor la
 
 ## 3. Search and Spotlight
 
-Switchblade already indexes files. Dotfiles uses bfd on demand for Projects and dotfiles. Switchblade's macOS screenshot_search.h uses MDQuery. A filename index cannot answer all metadata and content queries.
+Managed Switchblade keeps its native index empty. Files queries use the
+enrolled Blood catalog. Only an explicit `walk:TERM` requests a recursive
+search of Projects and dotfiles with `bfd`, `fdfind` or `fd`. Dotfiles
+Screenshots searches enrolled locations. Switchblade's built-in macOS
+screenshot command uses `MDQuery` and still depends on Spotlight.
 
 1. Benchmark the existing catalog and inspect plugin access. Reuse it where possible. If the SDK lacks access, prefer a narrow host API over duplicating its home scan. Keep bfd as the fallback and avoid a second full-disk crawler.
 2. Replace screenshot lookup first. Track configured capture directories, capture metadata and timestamps without Spotlight. Test custom names, edits, moves, imports and false positives against the current results. Replace the host query or redirect the command. A new plugin page alone leaves the old dependency intact.

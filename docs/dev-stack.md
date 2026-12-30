@@ -91,7 +91,8 @@ The launcher installer reuses an existing Switchblade executable or downloads
 the latest stable release and checks the asset digest from GitHub. For Linux
 ARM64, [build the launcher locally](omarchy-mac.md#build-switchblade-on-arm64-linux). On macOS it also verifies
 the signature before placing the app in `~/Applications`. Linux uses
-`~/.local/bin/switchblade`. Modified plugins and user units are preserved. Review it before removing and reapplying. The service uses a
+`~/.local/bin/switchblade`. Review any modified plugin or user unit before
+removing or reapplying it. The service uses a
 per-user key in a mode 0600 file and a privately paired WASM copy. Never
 commit or transmit either. The plugin can send local HTTP requests and show
 toasts. It cannot choose executable paths or issue arbitrary shell commands.
@@ -171,8 +172,10 @@ from the file manager. It has no dashboard tile.
 
 Open **Widgets** in Switchblade. Press Return to toggle a card and use
 Option/Alt + Up or Down to move it. The home screen has three slots.
-Move a card above other active widgets if it does not appear. Setup
-preserves the existing order.
+Move a card above other active widgets if it does not appear. Setup and
+routing preserve the order and disabled cards. With an empty search and
+the first result selected, press Up to focus the cards, Left or Right to
+choose one and Return to open its panel.
 
 | Card | What it shows | Opens | Refresh while visible |
 | --- | --- | --- | --- |
@@ -181,7 +184,10 @@ preserves the existing order.
 | Power | Blood's sleep prevention and session count | Power | 60 seconds |
 
 These are snapshots. Open a panel and choose **Refresh** for the latest
-state. **No hold** can coexist with a comparison session or another app's
+state. **Check sync** means the sources need attention even if the review
+queue is empty. Open **Upstreams** to inspect them. **Check service**
+means the card could not load. Run `workspace service --status` before
+retrying. **No hold** can coexist with a comparison session or another app's
 sleep assertion. The cards never enumerate folders, start a scan or show
 paths, search terms, rules or app names. Paused features report **Paused**.
 The service accepts these read-only requests with the usual local credential:

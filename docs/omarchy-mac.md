@@ -53,10 +53,12 @@ build, use this command **instead** of the last line above:
 SWITCHBLADE_RUN_TESTS=batch bin/build-switchblade --linux-arm64
 ```
 
-This uses eight test files per invocation. Leave room for compiler caches
-and temporary objects. In the 8 GiB live guest, four groups needed a rerun
-after reclaiming space from a superseded build and a disposable compiler
-cache. Use a persistent guest with more memory or disk space if necessary.
+This runs up to eight test files per invocation. Use a persistent build
+volume with room for compiler caches and temporary objects. A live ISO
+can store both in RAM. The 8 GiB test VM ran out of memory in three
+groups. We verified those files separately: one group in two batches of
+four and two groups after freeing the VM's disposable compiler cache.
+If the build exits early, give the guest more memory and rerun it.
 The build adjusts the SDK target and updater fixtures for `linux-arm64`,
 removes display variables for clipboard tests and selects Noto Sans for
 font metrics. It leaves the upstream signature-checking tests enabled.
@@ -93,8 +95,8 @@ inspect both before proceeding.
 
 ## Reuse the verified build
 
-The last verified launcher was **v0.1.10**, upstream commit
-`8f85e6ad6618a763453615b97bc6b0a04fd09fd4`, built with Blood 0.0.26,
+The last verified launcher was **v0.1.19**, upstream commit
+`2c2b99507e9f2e746a9eefec31c98e16cee9368f`, built with Blood 0.0.27,
 Clang 19.1.7 and wgpu-native v29.0.1.1 in an Omarchy 4.6.3 ARM64 live VM.
 This is an unsigned local-channel build. It includes the launcher,
 notices, installer and README. It contains no paired module or service key.
@@ -182,8 +184,9 @@ done
 ~/.local/bin/workspace search status
 ```
 
-Look for `omarchy` in the summary and `hyprctl` with the active desktop under
-Workspaces. If the service cannot see the compositor, run these commands from
+Look for `Omarchy` in the summary and `hyprctl` with the active desktop under
+Workspaces. Open [Widgets](dev-stack.md#dashboard-and-widgets) to arrange the
+three cards. If the service cannot see the compositor, run these commands from
 the active desktop and retry.
 
 ```bash
@@ -193,8 +196,11 @@ journalctl --user -u org.jonkpub.workspace -n 30 --no-pager
 ```
 
 Linux uses systemd sleep inhibition. Display-only and lid behavior must be
-checked on physical hardware. Indexing is opt-in. Install Poppler and Tesseract
-with English data through Omarchy's package manager for optional document search.
+checked on physical hardware. Indexing is opt-in. A live ISO can report
+different device IDs for a directory and its files. The catalog skips
+files across that boundary. Test with a disposable folder on a single
+filesystem and verify the file count before relying on search. Install
+Poppler and Tesseract with English data for optional document search.
 See [desktop commands](dev-stack.md#desktop-panels) and [test coverage](desktop-parity.md).
 
 ## Manual ARM64 setup without upstream sync
