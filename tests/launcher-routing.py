@@ -49,6 +49,14 @@ def main(host, tmp, port):
                 "B\t0\nMN\t0\nCT\t0\nFS\t1\nK\tcmd+ctrl+alt+shift+9\n").encode()
     settings = state / "config/overrides.tsv"
     settings.write_bytes(original)
+    # Give the synthetic user a nondefault order and a disabled extension
+    # card. Pinning commands must leave both preferences alone.
+    widgets = state / "config/widgets.tsv"
+    order = [("sessions", True), ("summary", False), ("catalog", True)]
+    layout = ("SWITCHBLADE_WIDGETS_V1\nPRICE\tAAPL\n" + "".join(
+        f"SLOT\tplugin:dotfiles/{name}\t{int(enabled)}\n" for name, enabled in order
+    )).encode()
+    widgets.write_bytes(layout)
     script = tree / "lib/workspace-routing.py"
     shutil.copyfile(ROOT / "lib/workspace-routing.py", script)
     launcher = tree / "lib/workspace-launcher.py"
@@ -130,9 +138,18 @@ def main(host, tmp, port):
                     "built-in visibility", slug, edited)
             if edited:
                 assert keys("")[:3] == ["ext:dotfiles/" + name for name in COMMANDS], "Missing root pins"
+            ctl("mode", "widgets")
+            menu = ctl("inspect")
+            assert not menu.get("audit_warnings")
+            rows = [e for e in menu["elements"] if e["ref"].startswith("row:")]
+            assert [(e["key"], e["checked"]) for e in rows[:3]] == [
+                ("widget:plugin:dotfiles/" + name, enabled) for name, enabled in order
+            ], "Widget order or enabled state changed"
+            assert not ctl("status")["visible"]
             print("Verified two roots and", "three pins and hidden duplicates" if edited else "original commands")
             ctl("quit")
             assert app.wait(timeout=8) == 0
+            assert widgets.read_bytes() == layout
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -185,7 +202,8 @@ def main(host, tmp, port):
             while sock.is_socket() and time.monotonic() < end:
                 time.sleep(0.05)
             assert not sock.is_socket()
-    print("Real host routing and exact settings rollback passed")
+    assert widgets.read_bytes() == layout
+    print("Real host routing, widget order and exact settings rollback passed")
 
 
 if __name__ == "__main__":
