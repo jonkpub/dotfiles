@@ -98,14 +98,20 @@ static int verify_executable(const char *path) {
     if(fd>=0) close(fd);
     return ok;
 }
-int workspace_sqlite_init(void) {
+/* Clear any inherited caller value for every invocation. Only SQLite-using
+ * routes request executable verification. A sandbox may prohibit inspection
+ * of the executable ancestors without making a non-SQL operation unsafe. */
+int workspace_sqlite_init(int prepare) {
+    if(unsetenv("WORKSTATION_SQL_SELF")) return -1;
+    if(!prepare) return 0;
+    if(prepare!=1) return -1;
     char path[PROC_PIDPATHINFO_MAXSIZE]={0}, resolved[PATH_MAX];
     if(!workspace_traversal_readback_impl() || proc_pidpath(getpid(),path,sizeof path)<=0 ||
         !memchr(path,0,sizeof path) || !realpath(path,resolved) || !verify_executable(resolved)) return 0;
     /* Never accept a caller's value. Derive the path from the running process
      * and inspect its current descriptor/name plus trusted ancestors. This
      * does not pin the loaded text inode against same-user replacement. */
-    return !setenv("WORKSTATION_SQL_SELF",resolved,1);
+    return setenv("WORKSTATION_SQL_SELF",resolved,1) ? -1 : 1;
 }
 static int check_state(const char *path,int write) {
     const char *home=getenv("HOME");
@@ -212,7 +218,7 @@ int workspace_sqlite_execute(const unsigned char *bytes,size_t n,int write) {
 }
 #else
 #include <stddef.h>
-int workspace_sqlite_init(void) { return 1; }
+int workspace_sqlite_init(int prepare) { (void)prepare;return 0; }
 int workspace_sqlite_execute(const unsigned char *bytes,size_t n,int write) {
     (void)bytes;(void)n;(void)write;return 1; /* Linux keeps its existing CLI. */
 }

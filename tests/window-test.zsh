@@ -32,11 +32,20 @@ url="$base/a%20%3B%5B2%5D.txt"
 print 'Never preview automatically' > "$file"
 deny select "$url"  # No policy binary.
 cp "${WS:-$PWD/.build/workstation}" "$tmp/workstation"
+# The metadata-only sandbox may deny executable ancestor inspection. Non-SQL
+# operations must still run under the mandatory process no-hydration policy.
+# A direct check makes a Blood startup problem visible rather than hiding the
+# Cocoa NSTask's stderr; actual window selection/list tests still follow.
+window_core() { /usr/bin/sandbox-exec -D "FIXTURE=$tmp" -p "$sandbox" "$tmp/workstation" "$@"; }
+[[ $(window_core traversal-policy) == darwin:off ]]
+[[ $(window_core links linux) == *AGENTS.md* ]]
 touch "$folder/.hidden" "$folder/password" "$folder/key.pem" "$folder/old.icloud" "$HOME/Documents/no"
 ln -s "$file" "$folder/link"
 ln -s "$folder" "$HOME/Downloads/alias"
 mkfifo "$folder/pipe"
+direct=$(window_core window-rows item "$file")
 row=$(check select "$url")
+[[ $row == "$direct" ]]
 [[ $row == $'Projects/demo/a ;[2].txt\t'*$'\tFile' ]]
 stamp=$(print -r -- "$row" | cut -f2)
 [[ ${#stamp} == 20 ]]

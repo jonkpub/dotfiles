@@ -111,11 +111,18 @@ fn plan(a: Vec<str>) -> str {
 extern service TraversalPolicy {
     fn enable() -> i32 = "workspace_traversal_enable"
     fn readback() -> i32 = "workspace_traversal_readback"
-    fn sql_init() -> i32 = "workspace_sqlite_init"
+    fn sql_init(prepare: i32) -> i32 = "workspace_sqlite_init"
     fn sql_execute(path: [u8],write: i32) -> i32 = "workspace_sqlite_execute"
 }
 
 fn traversal_ready(enabled: i32, observed: i32) -> bool { enabled == 1 && observed == 1 }
+
+fn sqlite_route(route: str) -> bool {
+    for candidate in ["sqlite-policy","sqlite-exec","monitor","control","search-index","serve","job"] {
+        if route == candidate { return true }
+    }
+    false
+}
 
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     // All public entrypoints, including long-lived service requests, run
@@ -126,15 +133,32 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, st
         std.sys.Stdio.eprintln("No verified no-hydration process policy")
         fail problem("No verified no-hydration process policy")
     }
-    if std.os.target() is .MacOs {
-        let sql_ready = provide { TraversalPolicy } { TraversalPolicy.sql_init() }
+    let args = std.os.args()
+    let sql_ready = if std.os.target() is .MacOs {
+        // A non-SQL command must remain usable in a metadata-only or sealed
+        // build sandbox. Every Mac invocation clears a forged inherited value;
+        // only relevant routes attempt self identity, and none falls back.
+        let route = if args.is_empty() { "" } else { args[0].clone() }
+        let prepare = if sqlite_route(route) { 1i32 } else { 0i32 }
+        provide { TraversalPolicy } { TraversalPolicy.sql_init(prepare) }
+    } else { 0i32 }
+    if sql_ready < 0 {
+        std.sys.Stdio.eprintln("Cannot safely initialize guarded SQLite process identity")
+        fail problem("Cannot safely initialize guarded SQLite process identity")
+    }
+    if args.len()==1 && args[0]=="sqlite-policy" {
         if sql_ready != 1 {
             std.sys.Stdio.eprintln("Guarded SQLite process identity unavailable")
             fail problem("Guarded SQLite process identity unavailable")
         }
+        std.sys.Stdio.write_out("darwin:verified\n")?
+        return
     }
-    let args = std.os.args()
     if args.len()==3 && args[0]=="sqlite-exec" {
+        if sql_ready != 1 {
+            std.sys.Stdio.eprintln("Guarded SQLite process identity unavailable")
+            fail problem("Guarded SQLite process identity unavailable")
+        }
         if !(std.os.target() is .MacOs) || (args[1]!="read" && args[1]!="write") { fail problem("Invalid SQLite boundary invocation") }
         let path = std.bytes.of_str(args[2])
         let mode = if args[1]=="write" { 1i32 } else { 0i32 }
@@ -301,4 +325,17 @@ test "guard readiness rejects failed or unknown policy" {
     assert !traversal_ready(1,-1)
     assert !traversal_ready(2,1)
     assert !traversal_ready(1,2)
+}
+
+test "non-SQL sandbox entrypoints do not require executable inspection" {
+    assert !sqlite_route("links")
+    assert !sqlite_route("window-rows")
+    assert !sqlite_route("traversal-policy")
+    assert !sqlite_route("cloud-plan")
+    assert sqlite_route("sqlite-policy")
+    assert sqlite_route("sqlite-exec")
+    assert sqlite_route("monitor")
+    assert sqlite_route("control")
+    assert sqlite_route("search-index")
+    assert sqlite_route("serve")
 }

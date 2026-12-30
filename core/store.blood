@@ -53,6 +53,14 @@ fn process(program: str,args: Vec<str>) -> str needs { std.sys.Process } fails {
     result.stdout
 }
 
+fn guarded_sql_executable() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    // Startup clears the inherited value, then sets it only for verified
+    // SQLite routes using the process identity obtained from the kernel.
+    let executable = std.sys.Env.var("WORKSTATION_SQL_SELF") ?? fail problem("Guarded SQLite process unavailable")
+    if !executable.starts_with("/") { fail problem("Invalid SQLite process identity") }
+    executable
+}
+
 // SQL is supplied on stdin. Persisted values are hex literals, never shell
 // arguments or sqlite dot commands. Ignore startup files on both platforms.
 fn sql(path: str, query: str, write: bool) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
@@ -60,11 +68,8 @@ fn sql(path: str, query: str, write: bool) -> str needs { std.sys.Process, std.s
     if !write { args.push("-readonly") }
     args.push(path.clone())
     let cmd = if std.os.target() is .MacOs {
-        // Startup overwrites this private process value with the executable
-        // identity obtained from the kernel after the verified traversal guard.
         // No arbitrary PATH sqlite binary can open a provider-backed DB.
-        let executable = std.sys.Env.var("WORKSTATION_SQL_SELF") ?? fail problem("Guarded SQLite process unavailable")
-        if !executable.starts_with("/") { fail problem("Invalid SQLite process identity") }
+        let executable = guarded_sql_executable()?
         command(executable,["sqlite-exec",if write { "write" } else { "read" },path.clone()])
     } else { command("sqlite3",args) }
     let child = std.sys.spawn_stdin(cmd)?
@@ -78,6 +83,8 @@ fn sql(path: str, query: str, write: bool) -> str needs { std.sys.Process, std.s
 }
 
 fn check_store(write: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    // An unavailable SQL identity must not create even a new state directory.
+    if std.os.target() is .MacOs { let _ = guarded_sql_executable()? }
     let path = home_dir()
     if !path.starts_with("/") || path == "/" { fail problem("Invalid HOME") }
     for part in [".local","share","dev-stack"] {

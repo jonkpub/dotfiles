@@ -16,6 +16,7 @@ mkdir -p "$HOME/Projects/demo" "$HOME/dotfiles/.build" "$HOME/fake-bin"
 print 'fixture' > "$HOME/Projects/demo/local.txt"
 if [[ $OSTYPE == darwin* ]]; then
     [[ $("$ws" traversal-policy) == darwin:off ]]
+    [[ $("$ws" sqlite-policy) == darwin:verified ]]
     "$root/bin/build-workspace-window"
     window="$root/.build/Workspace Files.app/Contents/MacOS/workspace-window"
     [[ $("$window" --traversal-policy) == darwin:off ]]
@@ -74,16 +75,25 @@ if [[ $OSTYPE == darwin* ]]; then
     mkdir -m 700 "$tmp/exe"
     cp "$ws" "$tmp/exe/workstation"
     chmod 700 "$tmp/exe/workstation"
-    [[ $("$tmp/exe/workstation" traversal-policy) == darwin:off ]]
+    [[ $("$tmp/exe/workstation" sqlite-policy) == darwin:verified ]]
     /bin/chmod +a 'everyone allow write' "$tmp/exe/workstation"
-    if "$tmp/exe/workstation" traversal-policy >"$tmp/out" 2>"$tmp/err"; then exit 1; fi
+    # The global process guard is still active, but this untrusted executable
+    # must not route SQLite work or accept a forged inherited self identity.
+    [[ $("$tmp/exe/workstation" traversal-policy) == darwin:off ]]
+    [[ $("$tmp/exe/workstation" links linux) == *AGENTS.md* ]]
+    if WORKSTATION_SQL_SELF="$ws" "$tmp/exe/workstation" sqlite-policy >"$tmp/out" 2>"$tmp/err"; then exit 1; fi
     grep -Fq 'Guarded SQLite process identity unavailable' "$tmp/err"
+    if print -rn "INSERT INTO sample VALUES('unsafe');" | WORKSTATION_SQL_SELF="$ws" "$tmp/exe/workstation" sqlite-exec write "$db"; then exit 1; fi
+    [[ $(query read 'SELECT count(*) FROM sample;') == 1 ]]
+    mkdir -p "$tmp/unsafe-home/Projects/demo"
+    if HOME="$tmp/unsafe-home" WORKSTATION_SQL_SELF="$ws" "$tmp/exe/workstation" search-index "$root" add Projects/demo; then exit 1; fi
+    [[ ! -e "$tmp/unsafe-home/.local" ]]
     /bin/chmod -a 'everyone allow write' "$tmp/exe/workstation"
     /bin/chmod +a 'everyone allow add_file' "$tmp/exe"
-    if "$tmp/exe/workstation" traversal-policy >"$tmp/out" 2>"$tmp/err"; then exit 1; fi
+    if "$tmp/exe/workstation" sqlite-policy >"$tmp/out" 2>"$tmp/err"; then exit 1; fi
     grep -Fq 'Guarded SQLite process identity unavailable' "$tmp/err"
     /bin/chmod -a 'everyone allow add_file' "$tmp/exe"
-    [[ $("$tmp/exe/workstation" traversal-policy) == darwin:off ]]
+    [[ $("$tmp/exe/workstation" sqlite-policy) == darwin:verified ]]
     /bin/chmod -a 'everyone deny delete' "$HOME"
     ln -s "$HOME" "$tmp/home-alias"
     if print -rn 'SELECT count(*) FROM sample;' | HOME="$tmp/home-alias" "$ws" sqlite-exec read "$tmp/home-alias/.local/share/dev-stack/monitor.db"; then exit 1; fi

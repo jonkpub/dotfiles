@@ -480,7 +480,10 @@ refreshed. The service does no continuous process sampling.
   check compares current descriptor/name identity; it does not pin the same
   inode across the SQLite open itself. SQLite uses no-follow open flags. The
   kernel-derived executable path is also checked through trusted ancestors
-  and its current descriptor, not pinned to the running text inode. This does
+  and its current descriptor when a SQLite-using route needs it, not pinned
+  to the running text inode. Metadata-only and sealed build commands do not
+  require SQLite executable identity; SQLite work fails closed if it cannot
+  be verified, and an inherited caller value is always cleared. This does
   not claim an adversarial same-user filesystem race is impossible.
   Linux search behavior is unchanged. This guarantee is scoped to automatic
   path traversal in the verified processes. Explicit user-approved open,
