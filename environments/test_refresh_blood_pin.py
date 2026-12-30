@@ -36,6 +36,12 @@ class TestRelease(unittest.TestCase):
         self.refs.clear()
         with self.assertRaises(ValueError): self.resolve()
 
+    def test_official_annotated_tag_is_peeled(self):
+        tag_object = {"ref":"refs/tags/"+self.tag,"object":{"type":"tag","sha":"a"*40}}
+        peeled = {"sha":"a"*40,"object":{"type":"commit","sha":"b"*40}}
+        with patch.object(refresh_blood_pin, "fetch", side_effect=[json.dumps(tag_object).encode(),json.dumps(peeled).encode()]):
+            self.assertEqual(refresh_blood_pin.official_refs(self.tag),self.refs)
+
     def test_candidate_updates_current_consumers(self):
         # Use the current checkout to catch stale paths and missed compiler pins.
         with tempfile.TemporaryDirectory() as temp:
@@ -50,7 +56,7 @@ class TestRelease(unittest.TestCase):
             tag = 'f' * 40
             with patch.object(refresh_blood_pin, 'ROOT', root), \
                  patch.object(refresh_blood_pin, 'fetch', side_effect=[metadata, sums]), \
-                 patch.object(refresh_blood_pin.subprocess, 'check_output', return_value=f'{tag} refs/tags/v{new}\n'):
+                 patch.object(refresh_blood_pin, 'official_refs', return_value={f'refs/tags/v{new}':tag}):
                 refresh_blood_pin.main()
             for name in ('bin/build-core', 'bin/build-blood-tools', 'bin/dev-stack', 'bin/with-blood',
                          'bootstrap.sh', 'core/desktop.blood', 'core/map.blood', 'environments/verify.sh'):

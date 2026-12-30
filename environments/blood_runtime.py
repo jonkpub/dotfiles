@@ -112,12 +112,29 @@ def activate_locked(current, candidate, old, new):
     return slot
 
 
+def verify_setup_lock(parent, fd):
+    parent = Path(parent)
+    lock = parent/".blood-setup.lock"
+    expected = lock.lstat()
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(expected.st_mode) or expected.st_uid != os.getuid() or expected.st_nlink != 1 or expected.st_mode & 0o077:
+        raise ValueError("unsafe setup lock")
+    if (expected.st_dev,expected.st_ino) != (opened.st_dev,opened.st_ino):
+        raise ValueError("setup lock descriptor mismatch")
+    # An inherited shared open-file-description reasserts its held lock.
+    # A stale env variable or unrelated FD cannot bypass a competing lock.
+    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--verify-setup-lock":
+        verify_setup_lock(sys.argv[2],int(sys.argv[3]))
+        return 0
     if len(sys.argv) > 3 and sys.argv[1] == "--setup-lock":
         parent = Path(sys.argv[2])
         script = Path(sys.argv[3])
         with activation_lock(parent,".blood-setup.lock") as fd:
-            env = {**os.environ,"WORKSTATION_BLOOD_SETUP_LOCK":str(parent)}
+            env = {**os.environ,"WORKSTATION_BLOOD_SETUP_LOCK":str(parent),"WORKSTATION_BLOOD_SETUP_LOCK_FD":str(fd)}
             return subprocess.call(["bash",str(script),*sys.argv[4:]],env=env,pass_fds=(fd,))
     p = argparse.ArgumentParser()
     p.add_argument("current", type=Path)

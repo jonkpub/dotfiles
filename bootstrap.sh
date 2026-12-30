@@ -165,6 +165,11 @@ main() {
   system_packages
   if [[ ${1:-} != --local ]]; then checkout; fi
   [[ -x "$root/bin/workspace" ]] || die 'This revision does not contain the workspace installer.'
+  [[ ! -L "$root/.build" && ! -L "$root/.build/runtime" ]] || die 'Refusing redirected build directory.'
+  mkdir -p "$root/.build/runtime"
+  if [[ "${WORKSTATION_BLOOD_SETUP_LOCK:-}" != "$root/.build/runtime" ]] || ! python3 -I "$root/environments/blood_runtime.py" --verify-setup-lock "$root/.build/runtime" "${WORKSTATION_BLOOD_SETUP_LOCK_FD:-}" >/dev/null 2>&1; then
+    exec python3 -I "$root/environments/blood_runtime.py" --setup-lock "$root/.build/runtime" "$root/bootstrap.sh" --local
+  fi
   runtime
   if [[ $blood_platform == linux-arm64 ]]; then
     "$root/bin/workspace" setup --apply --first-run --host --no-switchblade

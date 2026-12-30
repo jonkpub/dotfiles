@@ -29,7 +29,7 @@ class ReleaseContext(unittest.TestCase):
 
     def discovery(self, sums=None):
         with patch.object(br.pin, "fetch", side_effect=[json.dumps(self.release).encode(), (self.sums if sums is None else sums).encode()]), \
-             patch.object(br.subprocess, "check_output", return_value=f"{self.rev} refs/tags/{self.tag}\n"):
+             patch.object(br.pin, "official_refs", return_value={f"refs/tags/{self.tag}":self.rev}):
             return br.verified_latest()
 
     def test_discovery_verifies_platforms_and_tag(self):

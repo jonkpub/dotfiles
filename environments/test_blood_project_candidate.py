@@ -33,10 +33,10 @@ class ProjectSandbox(unittest.TestCase):
                 return subprocess.check_output(["git","-C",str(proj),*args])
             git("init","-q","-b","dev"); git("add",".")
             git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture")
-            output=temp/"candidate.patch"
+            output=scratch/"candidate.patch"
             with patch.object(pc.br,"verified_release",return_value=(version,tag,sums)):
                 pc.candidate(proj,archive,output,scratch)
             self.assertEqual((proj/"package.blood").read_text(),manifest)
             self.assertFalse(git("status","--porcelain"))
             self.assertIn(f'+    toolchain: "{version}"',output.read_text())
-            self.assertEqual(list(scratch.iterdir()),[])
+            self.assertEqual(list(scratch.iterdir()),[output])

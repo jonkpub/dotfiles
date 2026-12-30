@@ -32,10 +32,7 @@ def verified_release():
     tag = release["tag_name"]
     if not tag.startswith("v") or not normalize(tag[1:]) or release.get("draft") or release.get("prerelease"):
         raise ValueError("invalid stable release")
-    refs = dict((ref, sha) for sha, ref in (
-        row.split() for row in subprocess.check_output(
-            ["git", "ls-remote", pin.REPO + ".git", "refs/tags/" + tag, "refs/tags/" + tag + "^{}"],
-            text=True, timeout=30).splitlines()))
+    refs = pin.official_refs(tag)
     # Reject duplicate rows, including ambiguous checksum manifests.
     sums = {}
     for line in pin.fetch(f"{pin.REPO}/releases/download/{tag}/SHA256SUMS.txt").decode().splitlines():

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 import subprocess
 import sys
 import tarfile
@@ -39,10 +40,10 @@ def candidate(source, archive, output, scratch):
         raise ValueError("scratch must be external to source")
 
     source, archive, output = [Path(p).absolute() for p in (source, archive, output)]
-    if output.exists() or output.is_symlink() or output.parent.resolve() != output.parent:
-        raise ValueError("output must be a new file in a canonical directory")
-    if output.is_relative_to(source):
-        raise ValueError("patch must be outside the source repository")
+    storage.canonical(str(output.parent),existing=True,anchor=scratch)
+    storage.canonical(str(archive.parent),existing=True)
+    if output.exists() or output.is_symlink() or not output.is_relative_to(scratch):
+        raise ValueError("output must be a new file in admitted external scratch")
     newest, tag, sums = br.verified_release()
     arch = {"x86_64":"x86_64", "aarch64":"arm64", "arm64":"arm64"}.get(platform.machine())
     target = ("macos" if sys.platform == "darwin" else "linux") + "-" + str(arch)
@@ -61,9 +62,12 @@ def candidate(source, archive, output, scratch):
                    BLOOD_TOOLCHAIN="local", BLOOD_CACHE_DIR=str(root/"cache"),
                    BLOOD_JOBS="2", TMPDIR=str(root), GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0",
                    GIT_ALLOW_PROTOCOL="file", GIT_NO_REPLACE_OBJECTS="1")
-        def run(args, cwd=root, *, capture=False):
-            return subprocess.run(list(map(str,args)), cwd=cwd, env=env, check=True, timeout=180,
-                                  text=not capture, stdout=subprocess.PIPE if capture else None)
+        def run(args, cwd=root, *, capture=False, limit=1024*1024):
+            argv=list(map(str,args))
+            if argv[0]=="git":
+                argv=["git","-C",str(cwd),*argv[1:]]
+            # Reuse the same bounded pipe/time/process-group boundary as stage-one.
+            return storage.bounded_command(argv,env=env,timeout=180,stdout_limit=limit,stderr_limit=1024*1024)
         run(["git","-c","core.hooksPath=/dev/null","clone","--no-local","--no-hardlinks",
              "--single-branch","--branch","dev","--no-recurse-submodules",source,checkout])
         old = br.tracked_pin(checkout)
@@ -96,9 +100,40 @@ def candidate(source, archive, output, scratch):
                     "--setenv","GIT_CONFIG_GLOBAL","/dev/null","--setenv","GIT_ALLOW_PROTOCOL","",
                     "--setenv","GIT_OPTIONAL_LOCKS","0","--setenv","GIT_NO_LAZY_FETCH","1",
                     "--setenv","GIT_TERMINAL_PROMPT","0","--setenv","GIT_NO_REPLACE_OBJECTS","1"]
+        # Verify the exact isolation arguments before executing any compiler or
+        # project test. Probe only synthetic data and a private loopback socket.
+        probe = r"""
+import os,socket,sys
+sentinel, host_net, port = sys.argv[1:]
+assert not os.path.exists(sentinel), "host sentinel visible"
+assert os.environ.get("HOME")=="/work/home" and "DOT_RECONCILE_SECRET_PROBE" not in os.environ
+assert os.readlink("/proc/self/ns/net") != host_net, "host networking shared"
+for path in ("/work/checkout/.git/.confinement-probe","/work/compiler/.confinement-probe"):
+    try:
+        fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_EXCL,0o600)
+    except OSError:
+        pass
+    else:
+        os.close(fd)
+        raise SystemExit("read-only mount writable")
+try:
+    conn=socket.create_connection(("127.0.0.1",int(port)),timeout=1)
+except OSError:
+    pass
+else:
+    conn.close()
+    raise SystemExit("host loopback reachable")
+"""
+        with tempfile.NamedTemporaryFile(dir=scratch,prefix="blood-host-probe.") as sentinel, socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            listener.listen(1)
+            env["DOT_RECONCILE_SECRET_PROBE"]="synthetic-not-a-secret"
+            run(sandbox+["/usr/bin/python3","-I","-c",probe,sentinel.name,os.readlink("/proc/self/ns/net"),str(listener.getsockname()[1])])
+        env.pop("DOT_RECONCILE_SECRET_PROBE",None)
+        # Time/output/file-size process caps are not an aggregate filesystem quota.
         def native(*params,capture=False):
-            return run(sandbox+["/work/compiler/blood",*params],capture=capture)
-        v = native("--version",capture=True).stdout.decode()
+            return run(sandbox+["/usr/bin/prlimit","--fsize=134217728","--cpu=180","--","/work/compiler/blood",*params],capture=capture)
+        v = native("--version",capture=True).decode()
         if not v.startswith("blood "+newest+" ") or (toolchain/"share/skill/.version").read_text().strip() != newest:
             raise ValueError("archive compiler/skill identity mismatch")
         if (checkout/"package.lock").is_file():
@@ -109,7 +144,7 @@ def candidate(source, archive, output, scratch):
         native("lint")
         native("test","--offline")
         # Do not silently alter releases/build scripts or introduce new files.
-        changes = run(["git","diff","--no-ext-diff","--no-textconv","--name-status","-z"],checkout,capture=True).stdout.split(b"\0")
+        changes = run(["git","diff","--no-ext-diff","--no-textconv","--name-status","-z"],checkout,capture=True).split(b"\0")
         names = []
         for idx in range(0,len(changes)-1,2):
             status, name = changes[idx:idx+2]
@@ -125,13 +160,13 @@ def candidate(source, archive, output, scratch):
                 pins.extend(re.findall(r'^\s*toolchain:\s*"([^"\n]+)"\s*[,]?\s*(?://.*)?$', manifest.read_text(), re.M))
         if not pins or any(x != newest for x in pins):
             raise ValueError("candidate manifest pin not exactly updated")
-        if run(["git","ls-files","--others","--exclude-standard"],checkout,capture=True).stdout:
+        if run(["git","ls-files","--others","--exclude-standard"],checkout,capture=True):
             raise ValueError("unexpected untracked files; add explicit ignores and retry")
-        if run(["git","diff","--no-ext-diff","--no-textconv","--summary"],checkout,capture=True).stdout:
+        if run(["git","diff","--no-ext-diff","--no-textconv","--summary"],checkout,capture=True):
             raise ValueError("unexpected mode or file change")
         run(["git","diff","--no-ext-diff","--no-textconv","--check"],checkout)
-        patch = run(["git","diff","--no-ext-diff","--no-textconv","--binary"],checkout,capture=True).stdout
-        base = run(["git","rev-parse","HEAD"],checkout,capture=True).stdout.decode().strip()
+        patch = run(["git","diff","--no-ext-diff","--no-textconv","--binary"],checkout,capture=True,limit=2*1024*1024)
+        base = run(["git","rev-parse","HEAD"],checkout,capture=True).decode().strip()
         fd = os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"wb") as f:
             f.write(patch)

@@ -223,6 +223,6 @@ jobs:
           fi
           gh pr create --base dev --head "$branch" \
             --title "Refresh Blood $version" \
-            --body "Exact candidate patch passed Linux, clean-home and macOS release gates. Review this dev candidate independently before squashing; no stable or deployment mutation."
+            --body "Exact candidate patch passed Linux, clean-home and macOS release gates. Workflow-created PR checks can require owner approval to run. Review exact head and all required PR CI independently before squashing; no stable or deployment mutation."
         env:
           GH_TOKEN: ${{ github.token }}

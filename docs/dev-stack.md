@@ -797,7 +797,7 @@ bin/blood-project-candidate --project /path/to/project \
 
 The adapter verifies the release archive, clones only dev into a disposable
 HOME, strips inherited credentials, previews the official rewrite, applies it,
-runs native check/lint/test offline inside a mandatory Bubblewrap filesystem and network sandbox, and writes a bounded reviewed patch. Unsupported sandbox hosts fail closed.
+runs native check/lint/test offline inside a mandatory Bubblewrap filesystem and network sandbox, and writes a bounded reviewed patch. Unsupported sandbox hosts fail closed. A synthetic confinement probe must prove the host sentinel, credentials environment, host loopback and read-only Git/compiler mounts are isolated. The adapter bounds output, patch size and process time, but is not an aggregate disk quota; choose a disposable runner with adequate external capacity.
 Projects with custom wrappers or uncached dependencies are held for their own
 migration recipes. No push or deployment occurs here. A successful native gate
 still requires the project's real browser, WASM, integration or application

@@ -41,11 +41,6 @@ if [[ "$profile" == agent && "$root" != "$HOME/dotfiles" ]]; then die 'agent con
 safe_dir(){ local p=$1; [[ ! -L "$p" && ( ! -e "$p" || -d "$p" ) ]] || die "unsafe directory: $p"; mkdir -p -- "$p"; }
 for p in "$root/.build" "$root/.build/runtime" "$root/.build/blood-bin" "$HOME/.local" "$HOME/.local/bin"; do safe_dir "$p"; done
 store="$root/.build/runtime"; dest="$HOME/.local/bin"
-# Serialize cooperating profile installs and the compiler generation switch.
-# This is not an exclusion lock against unrelated manual build processes.
-if [[ "${WORKSTATION_BLOOD_SETUP_LOCK:-}" != "$store" ]]; then
-  exec python3 -I "$root/environments/blood_runtime.py" --setup-lock "$store" "$root/environments/setup.sh" "${original_args[@]}"
-fi
 
 if [[ "$packages" == yes ]]; then
   elevate=()
@@ -65,6 +60,11 @@ if [[ "$packages" == yes ]]; then
   fi
 fi
 for command in git sqlite3 curl zsh shasum tar clang cc python3; do command -v "$command" >/dev/null || die "missing prerequisite: $command"; done
+# Install interpreter prerequisites before acquiring the shared setup lock.
+if [[ "${WORKSTATION_BLOOD_SETUP_LOCK:-}" != "$store" ]] || ! python3 -I "$root/environments/blood_runtime.py" --verify-setup-lock "$store" "${WORKSTATION_BLOOD_SETUP_LOCK_FD:-}" >/dev/null 2>&1; then
+  exec python3 -I "$root/environments/blood_runtime.py" --setup-lock "$store" "$root/environments/setup.sh" "${original_args[@]}"
+fi
+
 work=$(mktemp -d "$store/.headless.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
 fetch(){ local url=$1 sha=$2; curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$work/archive"; (cd "$work" && printf '%s  archive\n' "$sha" | shasum -a 256 -c -); }
 install_archive(){ local name=$1 url=$2 hash=$3 strip=$4; [[ ! -L "$store/$name" ]] || die "redirected runtime: $name"; if [[ ! -d "$store/$name" ]]; then fetch "$url" "$hash"; mkdir -- "$work/$name"; tar -xzf "$work/archive" --strip-components="$strip" -C "$work/$name"; mv -T -- "$work/$name" "$store/$name"; fi; }
