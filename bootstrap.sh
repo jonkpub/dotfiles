@@ -74,13 +74,15 @@ runtime() {
     [[ ! -L "$store/blood" ]] || die 'Refusing redirected Blood installation.'
     if [[ -e "$store/blood" ]]; then
       [[ -d "$store/blood" && -x "$store/blood/blood" && ! -L "$store/blood/blood" ]] || die 'Check the existing local Blood installation.'
-      [[ $("$store/blood/blood" --version 2>/dev/null || :) == 'blood 0.0.20 '* ]] || die 'Unrecognized local Blood installation; preserving it.'
-      case "$blood_platform" in
-        linux-x86_64) old_sha=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 ;;
-        macos-arm64) old_sha=37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92 ;;
-        *) die 'No recognized previous Blood release for this platform.' ;;
-      esac
-      fetch "https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-$blood_platform.tar.gz" "$old_sha"
+      previous=$("$store/blood/blood" --version | awk '{print $2}')
+      [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unrecognized Blood version; preserving it.'
+      old_sha=$(awk -v name="blood-$previous-$blood_platform.tar.gz" '$2==name {print $1}' "$root/core/BLOOD_HISTORY_SHA256SUMS")
+      [[ "$old_sha" =~ ^[0-9a-f]{64}$ ]] || die 'No recognized previous Blood version for this platform.'
+      python3 - "$previous" 0.0.28 <<'PYTHON'
+import sys
+assert tuple(map(int,sys.argv[1].split("."))) < tuple(map(int,sys.argv[2].split("."))), "refuse downgrade"
+PYTHON
+      fetch "https://github.com/anomalyco/blood/releases/download/v$previous/blood-$previous-$blood_platform.tar.gz" "$old_sha"
       mkdir "$tmp/old-reference"
       tar -xzf "$tmp/archive" -C "$tmp/old-reference"
       [[ -z $(find "$store/blood" -type l -print -quit) ]] && diff -qr "$store/blood" "$tmp/old-reference" >/dev/null || die 'Local Blood differs from the verified previous release; preserving it.'
@@ -92,13 +94,9 @@ runtime() {
     tar -xzf "$tmp/archive" -C "$tmp/blood"
     [[ $("$tmp/blood/blood" --version 2>/dev/null || :) == 'blood 0.0.28 '* ]] || die 'Verified archive has an unexpected Blood version.'
     if [[ -d "$store/blood" ]]; then
-      # Repeat the comparison before moving the old directory into the staging area.
+      # No rename gap and no rollback data inside the exit-trap staging path.
       [[ ! -L "$store/blood" && -z $(find "$store/blood" -type l -print -quit) ]] && diff -qr "$store/blood" "$tmp/old-reference" >/dev/null || die 'Local Blood changed during upgrade.'
-      mv "$store/blood" "$tmp/previous-blood"
-      if ! mv "$tmp/blood" "$store/blood"; then
-        mv "$tmp/previous-blood" "$store/blood" || { trap - EXIT; die "Blood upgrade failed; previous files remain at $tmp/previous-blood"; }
-        die 'Blood upgrade failed; previous installation restored.'
-      fi
+      python3 -I "$root/environments/blood_runtime.py" "$store/blood" "$tmp/blood" "$previous" 0.0.28 || die 'Compiler activation held; previous generation preserved.'
     else
       [[ ! -e "$store/blood" && ! -L "$store/blood" ]] || die 'Blood destination changed during setup.'
       mv "$tmp/blood" "$store/blood"

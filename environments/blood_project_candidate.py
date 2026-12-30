@@ -26,10 +26,19 @@ def digest(path):
         return h.hexdigest()
 
 
-def candidate(source, archive, output):
+def candidate(source, archive, output, scratch):
+    if sys.platform != "linux":
+        raise ValueError("project migration requires an isolated Linux runner")
+    import workspace_storage as storage
+    from shutil import which
+    if not which("bwrap"):
+        raise ValueError("bubblewrap required; do not run native project code without isolation")
+    source,_ = br.admit_git(source)
+    scratch = storage.canonical(str(Path(scratch).absolute()), existing=True)
+    if scratch.is_relative_to(source):
+        raise ValueError("scratch must be external to source")
+
     source, archive, output = [Path(p).absolute() for p in (source, archive, output)]
-    if source.resolve() != source or source.is_symlink():
-        raise ValueError("canonical Git root required")
     if output.exists() or output.is_symlink() or output.parent.resolve() != output.parent:
         raise ValueError("output must be a new file in a canonical directory")
     if output.is_relative_to(source):
@@ -41,7 +50,7 @@ def candidate(source, archive, output):
     if archive.name != expected_name or archive.is_symlink() or not archive.is_file() or digest(archive) != sums.get(expected_name):
         raise ValueError("archive does not match exact verified upstream release")
     # A clean, disposable clone from the integration branch (not the working tree).
-    with tempfile.TemporaryDirectory(prefix="blood-project-candidate.") as temp:
+    with tempfile.TemporaryDirectory(prefix="blood-project-candidate.",dir=scratch) as temp:
         root = Path(temp).resolve()
         home, checkout, toolchain = root/"home", root/"checkout", root/"compiler"
         home.mkdir(mode=0o700)
@@ -50,7 +59,8 @@ def candidate(source, archive, output):
         env = {k: v for k, v in os.environ.items() if k in {"PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"}}
         env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
                    BLOOD_TOOLCHAIN="local", BLOOD_CACHE_DIR=str(root/"cache"),
-                   BLOOD_JOBS="2", TMPDIR=str(root))
+                   BLOOD_JOBS="2", TMPDIR=str(root), GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0",
+                   GIT_ALLOW_PROTOCOL="file", GIT_NO_REPLACE_OBJECTS="1")
         def run(args, cwd=root, *, capture=False):
             return subprocess.run(list(map(str,args)), cwd=cwd, env=env, check=True, timeout=180,
                                   text=not capture, stdout=subprocess.PIPE if capture else None)
@@ -68,22 +78,38 @@ def candidate(source, archive, output):
             raise ValueError("custom wrapper pin requires project-specific migration")
         with tarfile.open(archive, "r:gz") as tf:
             tf.extractall(toolchain, filter="data")
-        blood = toolchain/"blood"
-        v = run([blood,"--version"],capture=True).stdout.decode()
+        # Mount only the disposable project, compiler and minimal system tools.
+        # No host home, credentials, external checkout, or network namespace.
+        sandbox = ["bwrap","--unshare-all","--die-with-parent","--new-session","--cap-drop","ALL",
+                   "--ro-bind","/usr","/usr","--ro-bind","/bin","/bin","--ro-bind","/lib","/lib",
+                   "--proc","/proc","--dev","/dev","--tmpfs","/tmp","--dir","/etc"]
+        if Path("/lib64").exists():
+            sandbox += ["--ro-bind","/lib64","/lib64"]
+        if Path("/etc/ld.so.cache").is_file():
+            sandbox += ["--ro-bind","/etc/ld.so.cache","/etc/ld.so.cache"]
+        sandbox += ["--bind",str(root),"/work","--ro-bind",str(checkout/".git"),"/work/checkout/.git",
+                    "--ro-bind",str(toolchain),"/work/compiler","--chdir","/work/checkout","--clearenv",
+                    "--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
+                    "--setenv","TMPDIR","/tmp","--setenv","BLOOD_CACHE_DIR","/work/cache",
+                    "--setenv","BLOOD_TOOLCHAIN","local","--setenv","BLOOD_OFFLINE","1",
+                    "--setenv","BLOOD_JOBS","2","--setenv","GIT_CONFIG_NOSYSTEM","1",
+                    "--setenv","GIT_CONFIG_GLOBAL","/dev/null","--setenv","GIT_ALLOW_PROTOCOL","",
+                    "--setenv","GIT_OPTIONAL_LOCKS","0","--setenv","GIT_NO_LAZY_FETCH","1",
+                    "--setenv","GIT_TERMINAL_PROMPT","0","--setenv","GIT_NO_REPLACE_OBJECTS","1"]
+        def native(*params,capture=False):
+            return run(sandbox+["/work/compiler/blood",*params],capture=capture)
+        v = native("--version",capture=True).stdout.decode()
         if not v.startswith("blood "+newest+" ") or (toolchain/"share/skill/.version").read_text().strip() != newest:
             raise ValueError("archive compiler/skill identity mismatch")
-        # Use only official compiler commands. Offline by default: a project
-        # needing uncached deps is held for an explicitly scoped CI migration.
-        env["BLOOD_OFFLINE"] = "1"
         if (checkout/"package.lock").is_file():
-            run([blood,"pkg","update","--offline"],checkout)
-        run([blood,"rewrite","--to",newest,"--from",old],checkout)
-        run([blood,"rewrite","--to",newest,"--from",old,"--apply","--allow-dirty"],checkout)
-        run([blood,"check","--offline"],checkout)
-        run([blood,"lint"],checkout)
-        run([blood,"test","--offline"],checkout)
+            native("pkg","update","--offline")
+        native("rewrite","--to",newest,"--from",old)
+        native("rewrite","--to",newest,"--from",old,"--apply","--allow-dirty")
+        native("check","--offline")
+        native("lint")
+        native("test","--offline")
         # Do not silently alter releases/build scripts or introduce new files.
-        changes = run(["git","diff","--name-status","-z"],checkout,capture=True).stdout.split(b"\0")
+        changes = run(["git","diff","--no-ext-diff","--no-textconv","--name-status","-z"],checkout,capture=True).stdout.split(b"\0")
         names = []
         for idx in range(0,len(changes)-1,2):
             status, name = changes[idx:idx+2]
@@ -101,8 +127,10 @@ def candidate(source, archive, output):
             raise ValueError("candidate manifest pin not exactly updated")
         if run(["git","ls-files","--others","--exclude-standard"],checkout,capture=True).stdout:
             raise ValueError("unexpected untracked files; add explicit ignores and retry")
-        run(["git","diff","--check"],checkout)
-        patch = run(["git","diff","--binary"],checkout,capture=True).stdout
+        if run(["git","diff","--no-ext-diff","--no-textconv","--summary"],checkout,capture=True).stdout:
+            raise ValueError("unexpected mode or file change")
+        run(["git","diff","--no-ext-diff","--no-textconv","--check"],checkout)
+        patch = run(["git","diff","--no-ext-diff","--no-textconv","--binary"],checkout,capture=True).stdout
         base = run(["git","rev-parse","HEAD"],checkout,capture=True).stdout.decode().strip()
         fd = os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"wb") as f:
@@ -117,9 +145,10 @@ def main():
     p.add_argument("--project", required=True)
     p.add_argument("--archive", required=True)
     p.add_argument("--output", required=True)
+    p.add_argument("--scratch", required=True, help="admitted local CI scratch directory outside source")
     args=p.parse_args()
     try:
-        candidate(args.project,args.archive,args.output)
+        candidate(args.project,args.archive,args.output,args.scratch)
     except (OSError,ValueError,subprocess.SubprocessError) as e:
         print(f"Project candidate held: {type(e).__name__}",file=sys.stderr)
         return 1

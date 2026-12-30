@@ -63,22 +63,30 @@ def main():
         print('Already on latest stable Blood:', current); return
     refs = dict((ref, sha) for sha, ref in (line.split() for line in subprocess.check_output(['git','ls-remote',REPO+'.git','refs/tags/'+release['tag_name'],'refs/tags/'+release['tag_name']+'^{}'],text=True).splitlines()))
     old_hashes = {p: re.search(r'([0-9a-f]{64})  blood-'+re.escape(current)+'-'+re.escape(p)+r'\.tar\.gz',sumsfile.read_text())[1] for p in PLATFORMS}
-    sums = dict((name, sha) for sha,name in (line.split() for line in fetch(f'{REPO}/releases/download/v{new}/SHA256SUMS.txt').decode().splitlines() if line.strip()))
+    sums = {}
+    for line in fetch(f'{REPO}/releases/download/v{new}/SHA256SUMS.txt').decode().splitlines():
+        if not line.strip():
+            continue
+        digest,name = line.split()
+        if name in sums:
+            raise ValueError("duplicate release checksum")
+        sums[name] = digest
     result = release_metadata(release,current,old_hashes,refs,sums)
     if result is None: return
     new, hashes, commit = result
     # Preserve the exact predecessor digest for already-installed profiles.
     history = ROOT/'core/BLOOD_HISTORY_SHA256SUMS'
-    old_row = f"{old_hashes['linux-x86_64']}  blood-{current}-linux-x86_64.tar.gz"
-    if history.exists():
-        lines = history.read_text().splitlines()
-        same = [row for row in lines if row.split()[-1] == old_row.split()[-1]]
+    if not history.exists():
+        raise ValueError("missing tracked release history")
+    lines = history.read_text().splitlines()
+    for platform in PLATFORMS:
+        old_row = f"{old_hashes[platform]}  blood-{current}-{platform}.tar.gz"
+        same = [row for row in lines if row.split() and row.split()[-1] == old_row.split()[-1]]
         if same and same != [old_row]:
             raise ValueError("conflicting historical digest")
         if not same:
-            history.write_text(history.read_text().rstrip()+"\n"+old_row+"\n")
-    else:
-        raise ValueError("missing tracked release history")
+            lines.append(old_row)
+    history.write_text("\n".join(lines)+"\n")
     oldrev = re.search(r'^rev=([0-9a-f]{40})$',(ROOT/'bin/build-blood-tools').read_text(),re.M)[1]
     for filename in (*FILES, 'core/SHA256SUMS'):
         p=ROOT/filename; text=p.read_text().replace(current,new).replace(oldrev,commit)

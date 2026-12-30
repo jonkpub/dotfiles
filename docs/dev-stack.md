@@ -781,7 +781,7 @@ an unverified status, never a guessed version or an executable release note.
 
 `bin/blood-reconcile --project PROJECT_ROOT` compares the committed root Blood manifest toolchain and optional
 `.blood-version` wrapper pin; it reads only those Git blobs, never scans or edits the
-project. Declaring the pin is not itself a migration. The project owner must
+project. Linux local-Git admission is required; Darwin project scans remain held until a native no-hydration path is verified. Declaring the pin is not itself a migration. The project owner must
 also align actual build/CI pins and register version-specific tests. A
 candidate that fails any compatibility check remains on its development
 branch; no deployment occurs.
@@ -791,12 +791,13 @@ For an explicit native-pinned project on a cloud/CI machine, prepare a candidate
 ```sh
 bin/blood-project-candidate --project /path/to/project \
   --archive /path/to/blood-VERSION-linux-x86_64.tar.gz \
+  --scratch /private/scratch \
   --output /private/scratch/project-upgrade.patch
 ```
 
 The adapter verifies the release archive, clones only dev into a disposable
 HOME, strips inherited credentials, previews the official rewrite, applies it,
-runs native check/lint/test offline, and writes a bounded reviewed patch.
+runs native check/lint/test offline inside a mandatory Bubblewrap filesystem and network sandbox, and writes a bounded reviewed patch. Unsupported sandbox hosts fail closed.
 Projects with custom wrappers or uncached dependencies are held for their own
 migration recipes. No push or deployment occurs here. A successful native gate
 still requires the project's real browser, WASM, integration or application

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import blood_runtime as runtime
 
 
-@unittest.skipUnless(sys.platform == "linux", "Linux-only portable activation")
+@unittest.skipUnless(sys.platform in {"linux","darwin"}, "native atomic exchange required")
 class Activation(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -54,6 +54,12 @@ class Activation(unittest.TestCase):
         self.fixture(self.candidate, "0.0.28")
         slot = runtime.activate(self.current, self.candidate, "0.0.26", "0.0.28")
         self.assertEqual(runtime.version(slot), "0.0.26")
+
+    def test_cooperating_activation_lock_refuses_concurrent_switch(self):
+        with runtime.activation_lock(self.current.parent):
+            with self.assertRaises(BlockingIOError):
+                runtime.activate(self.current,self.candidate,"0.0.26","0.0.28")
+        self.assertEqual(runtime.version(self.current),"0.0.26")
 
     def test_conflicting_slot_held(self):
         slot = self.root/"blood-previous.0.0.26"

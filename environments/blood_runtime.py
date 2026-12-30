@@ -1,12 +1,14 @@
-"""Atomic Linux activation of a verified compiler/resource/skill directory.
+"""Atomic native activation of a verified compiler/resource/skill directory.
 
 The setup adapter verifies archive digests and the legacy tree against the
 known release before calling this helper. This helper is not a downloader.
-The stable path remains present throughout a kernel exchange. The previous
+The stable path remains present throughout a supported kernel exchange. The previous
 generation survives the staging trap at a version-specific recovery path.
 """
 import argparse
 import ctypes
+import contextlib
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -33,14 +35,21 @@ def regular_dir(path):
 
 
 def exchange(a, b):
-    # Linux-only headless setup. No non-atomic rename fallback.
-    if sys.platform != "linux":
-        raise ValueError("atomic generation exchange requires Linux")
+    # Native kernel exchange; never fall back to a gap-producing rename pair.
     libc = ctypes.CDLL(None, use_errno=True)
-    fn = libc.renameat2
-    fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    fn.restype = ctypes.c_int
-    if fn(-100, os.fsencode(a), -100, os.fsencode(b), 2) != 0:
+    if sys.platform == "linux":
+        fn = libc.renameat2
+        fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        fn.restype = ctypes.c_int
+        result = fn(-100, os.fsencode(a), -100, os.fsencode(b), 2)
+    elif sys.platform == "darwin":
+        fn = libc.renamex_np
+        fn.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        fn.restype = ctypes.c_int
+        result = fn(os.fsencode(a), os.fsencode(b), 2)
+    else:
+        raise ValueError("atomic generation exchange unavailable")
+    if result != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e))
     fd = os.open(a.parent, os.O_DIRECTORY | os.O_RDONLY)
@@ -50,7 +59,29 @@ def exchange(a, b):
         os.close(fd)
 
 
+@contextlib.contextmanager
+def activation_lock(parent, name=".blood-activation.lock"):
+    if parent.resolve(strict=True) != parent:
+        raise ValueError("redirected activation parent")
+    regular_dir(parent)
+    fd = os.open(parent/name, os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC, 0o600)
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_nlink != 1 or s.st_mode & 0o077:
+            raise ValueError("unsafe activation lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def activate(current, candidate, old, new):
+    current = Path(current)
+    with activation_lock(current.parent):
+        return activate_locked(current, candidate, old, new)
+
+
+def activate_locked(current, candidate, old, new):
     current, candidate = Path(current), Path(candidate)
     if current.name != "blood" or current.parent.resolve() != current.parent:
         raise ValueError("expected canonical managed runtime")
@@ -72,6 +103,9 @@ def activate(current, candidate, old, new):
             raise ValueError("previous-generation slot differs; preserving it")
     else:
         os.rename(candidate, slot)
+    # Recheck the identities under the exclusive cooperating activation lock.
+    if version(current) != old or version(slot) != new:
+        raise ValueError("runtime changed before exchange")
     exchange(current, slot)
     if version(current) != new or version(slot) != old:
         raise ValueError("activation result unverified; recovery slot retained")
@@ -79,6 +113,12 @@ def activate(current, candidate, old, new):
 
 
 def main():
+    if len(sys.argv) > 3 and sys.argv[1] == "--setup-lock":
+        parent = Path(sys.argv[2])
+        script = Path(sys.argv[3])
+        with activation_lock(parent,".blood-setup.lock") as fd:
+            env = {**os.environ,"WORKSTATION_BLOOD_SETUP_LOCK":str(parent)}
+            return subprocess.call(["bash",str(script),*sys.argv[4:]],env=env,pass_fds=(fd,))
     p = argparse.ArgumentParser()
     p.add_argument("current", type=Path)
     p.add_argument("candidate", type=Path)
@@ -89,4 +129,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

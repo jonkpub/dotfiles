@@ -17,7 +17,8 @@ if [[ $1 == agent ]]; then
   printf '%s\n' "$version"
   [[ "$version" == 'opencode v2.6.7' ]]
   [[ -f "$HOME/AGENTS.md" && -f "$HOME/.agents/skills/anomaly-stack/SKILL.md" && -f "$HOME/.local/share/workstation/SYSTEM_MAP.md" ]]
-  [[ -f "$HOME/.agents/skills/blood/SKILL.md" && -f "$HOME/.agents/skills/blood/.version" && $(cat "$HOME/.agents/skills/blood/.version") == 0.0.28 ]] || {
+  root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+  [[ -L "$HOME/.agents/skills/blood" && $(readlink "$HOME/.agents/skills/blood") == "$root/.build/runtime/blood/share/skill" && -f "$HOME/.agents/skills/blood/SKILL.md" && -f "$HOME/.agents/skills/blood/.version" && $(cat "$HOME/.agents/skills/blood/.version") == 0.0.28 ]] || {
     printf 'Blood skill does not match the compiler; existing user data preserved.\n' >&2
     exit 1
   }

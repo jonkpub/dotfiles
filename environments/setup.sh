@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Composable environment targets; no workstation config in headless/agent.
 set -Eeuo pipefail
+original_args=("$@")
 umask 077
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 die(){ printf 'environment: %s\n' "$*" >&2; exit 1; }
@@ -40,6 +41,12 @@ if [[ "$profile" == agent && "$root" != "$HOME/dotfiles" ]]; then die 'agent con
 safe_dir(){ local p=$1; [[ ! -L "$p" && ( ! -e "$p" || -d "$p" ) ]] || die "unsafe directory: $p"; mkdir -p -- "$p"; }
 for p in "$root/.build" "$root/.build/runtime" "$root/.build/blood-bin" "$HOME/.local" "$HOME/.local/bin"; do safe_dir "$p"; done
 store="$root/.build/runtime"; dest="$HOME/.local/bin"
+# Serialize cooperating profile installs and the compiler generation switch.
+# This is not an exclusion lock against unrelated manual build processes.
+if [[ "${WORKSTATION_BLOOD_SETUP_LOCK:-}" != "$store" ]]; then
+  exec python3 -I "$root/environments/blood_runtime.py" --setup-lock "$store" "$root/environments/setup.sh" "${original_args[@]}"
+fi
+
 if [[ "$packages" == yes ]]; then
   elevate=()
   if (( EUID != 0 )); then

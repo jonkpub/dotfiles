@@ -87,11 +87,11 @@ PR against dev only after Linux, clean-home, and macOS gates pass. A failed
 migration leaves pins untouched. A candidate PR may require approval of its
 own CI run; do not treat bot creation as a merge or stable promotion.
 The actual promotion remains reviewed and explicit. Re-run normal setup to
-adopt the promoted pin. On Linux, an exact known predecessor archive is verified
+adopt the promoted pin. On supported Linux/macOS, an exact known predecessor archive is verified
 before an atomic compiler/skill directory exchange; the old directory remains
 in a version-specific recovery slot rather than temporary staging. Unknown
 predecessors and conflicting skill links are preserved. Native rollback of the
-compiler bundle is separate from a full workstation/build rollback.
+compiler bundle is separate from a full workstation/build rollback. Automatic live activation of a running workstation is held until the separate versioned whole-generation storage contract and recovery are validated; a release check never starts setup or interrupts a service.
 The scheduler refreshes the local Blood context; new project guidance points
 at the version-matched skill and native manifest. See docs/dev-stack.md.
 The updater never writes credentials or changes provider configuration.

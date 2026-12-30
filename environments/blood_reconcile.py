@@ -59,19 +59,46 @@ def verified_latest():
     return version, rev
 
 
+def admit_git(root):
+    # Stage-one no-follow local filesystem boundary. No Darwin project scan
+    # until native no-hydration policy is integrated and verified for Git.
+    if not sys.platform.startswith("linux"):
+        raise ValueError("non-Linux project scan held")
+    import workspace_storage as storage
+    raw = str(Path(root).absolute())
+    mounts = storage.mount_table()
+    root = storage.canonical(raw, existing=True, mounts=mounts)
+    budget = storage.Budget()
+    gitdir = storage.local_git(root, budget, mounts)
+    identity = storage.git_identity(gitdir)
+    env = {"PATH": os.defpath, "LANG": "C", "GIT_OPTIONAL_LOCKS": "0",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_ALLOW_PROTOCOL": "", "GIT_PROTOCOL_FROM_USER": "0",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CEILING_DIRECTORIES": str(root.parent),
+           "GIT_CONFIG_COUNT": "0"}
+    command = ["git", f"--git-dir={gitdir}", f"--work-tree={root}"]
+    config = storage.bounded_command(command+["config","--local","--no-includes","--null","--name-only","--list"],
+                                     timeout=budget.timeout(),env=env,stdout_limit=64*1024)
+    keys = config.lower().split(b"\0")
+    if any(k.startswith((b"include.",b"includeif.")) or k.endswith((b".promisor",b".partialclone",b".partialclonefilter",b".worktreeconfig")) for k in keys):
+        raise ValueError("Git include or partial clone held")
+    def git(*params):
+        if storage.git_identity(gitdir) != identity:
+            raise ValueError("Git identity changed")
+        value = storage.bounded_command(command+list(params), timeout=budget.timeout(),env=env,stdout_limit=128*1024)
+        if storage.git_identity(gitdir) != identity:
+            raise ValueError("Git identity changed")
+        return value.decode("utf-8")
+    return root, git
+
+
 def tracked_pin(root):
     # Read committed native toolchain declarations or an explicit wrapper pin.
-    # Legacy repos without a declared pin are unknown, never inferred from prose.
-    root = Path(root).absolute()
-    if any(p in {"CloudStorage", "Mobile Documents", "FileProvider", "FileProviderStorage", "com.apple.CloudDocs"} for p in root.parts) or root.is_symlink() or root.resolve() != root:
-        raise ValueError("redirected or cloud project root")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
-    args = ["git", "-C", str(root)]
-    def git(*params):
-        return subprocess.check_output(args + list(params), env=env, timeout=10, text=True, stderr=subprocess.DEVNULL)
-    if Path(git("rev-parse", "--show-toplevel").strip()) != root:
-        raise ValueError("expected project Git root")
+    try:
+        _, git = admit_git(root)
+    except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):
+        return "unknown"
     def blob(name, cap):
         tree = git("ls-tree", "HEAD", "--", name).strip()
         if not tree:
@@ -110,18 +137,24 @@ def compiler_version():
 
 
 def skill_version(home):
-    # Metadata is not an approval or trust proof. Avoid reading SKILL.md or
-    # following an arbitrary unrecognized path as executable guidance.
+    # Accept only the known exact packaged skill target. Never read a foreign
+    # skill or resolve an arbitrary provider-controlled symlink.
+    link = home / ".agents/skills/blood"
     try:
-        path = home / ".agents/skills/blood/.version"
-        target = path.resolve(strict=True)
-        allowed = (home / ".blood/toolchains", ROOT / ".build/runtime/blood")
-        if not any(target.is_relative_to(p) for p in allowed):
+        with private_files.directory(str(link.parent)) as parent:
+            target = Path(os.readlink(link.name, dir_fd=parent))
+        pinned = ROOT / ".build/runtime/blood/share/skill"
+        pool = home / ".blood/toolchains"
+        parts = target.parts
+        official = target.is_relative_to(pool) and len(parts)==len(pool.parts)+3 and parts[-2:]==("share","skill") and parts[-3].startswith("v") and normalize(parts[-3][1:])
+        if target != pinned and not official:
             return ""
-        if target.stat().st_size > 64 or not target.is_file():
-            return ""
-        return normalize(target.read_text())
-    except (OSError, RuntimeError):
+        with private_files.directory(str(target)) as directory:
+            with private_files.regular(directory, ".version") as fd:
+                if os.fstat(fd).st_size > 64:
+                    return ""
+                return normalize(os.read(fd,64).decode("utf-8"))
+    except (OSError, ValueError, UnicodeError):
         return ""
 
 
@@ -135,10 +168,11 @@ def retained_rollback_versions():
         if not expected or slot.is_symlink() or not slot.is_dir():
             continue
         try:
-            version_file = slot/"share/skill/.version"
-            if version_file.resolve() == version_file and version_file.stat().st_size <= 64 and normalize(version_file.read_text()) == expected:
-                versions.append(expected)
-        except OSError:
+            with private_files.directory(str(slot/"share/skill")) as directory:
+                with private_files.regular(directory,".version") as fd:
+                    if os.fstat(fd).st_size <= 64 and normalize(os.read(fd,64).decode("utf-8")) == expected:
+                        versions.append(expected)
+        except (OSError,ValueError,UnicodeError):
             continue
     return " ".join(versions)
 

@@ -12,7 +12,7 @@ from refresh_blood_pin import REPO, PLATFORMS
 
 class ReleaseContext(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=br.ROOT.parent)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.home = self.root/"home"
@@ -99,6 +99,31 @@ class ReleaseContext(unittest.TestCase):
         git("add", ".blood-version")
         git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","conflict")
         self.assertEqual(br.tracked_pin(project), "unknown")
+
+    def test_darwin_project_scan_is_lexically_held(self):
+        with patch.object(br.sys,"platform","darwin"), patch.object(br.Path,"resolve",side_effect=AssertionError("must not resolve")):
+            self.assertEqual(br.tracked_pin("/not-an-authorized-provider"),"unknown")
+
+    def test_foreign_skill_even_matching_metadata_not_verified(self):
+        skill = self.home/".agents/skills/blood"
+        skill.mkdir(parents=True)
+        (skill/".version").write_text("0.0.28\n")
+        self.assertEqual(br.skill_version(self.home),"")
+        (skill/".version").unlink()
+        skill.rmdir()
+        target = self.home/".blood/toolchains/v0.0.28/share/skill"
+        target.mkdir(parents=True)
+        (target/".version").write_text("0.0.28\n")
+        skill.symlink_to(target)
+        self.assertEqual(br.skill_version(self.home),"0.0.28")
+
+    def test_installed_cli_symlinks_resolve_source(self):
+        for name in ("blood-reconcile", "blood-project-candidate"):
+            alias = self.root/name
+            alias.symlink_to(br.ROOT/"bin"/name)
+            result = subprocess.run([str(alias),"--help"], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("usage:",result.stdout)
 
     def test_normalize_fails_closed(self):
         for bad in ("00.1.2", "0.0.28-rc.1", "1.2", "3.4.5\n# injection"):

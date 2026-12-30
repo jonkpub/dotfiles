@@ -50,7 +50,7 @@ jobs:
           VALIDATE_ONLY: ${{ inputs.validate_only }}
       - name: Install test tools
         if: steps.refresh.outputs.check == 'true'
-        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
+        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon bubblewrap
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
         run: |
@@ -66,6 +66,18 @@ jobs:
             bin/build-core
             bin/build-blood-tools
           '
+      - name: Exercise actual isolated project candidate
+        if: steps.refresh.outputs.check == 'true'
+        env:
+          EXPECTED: ${{ steps.refresh.outputs.expected }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/blood-candidate.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          archive="blood-$EXPECTED-linux-x86_64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$EXPECTED/$archive" -o "$work/$archive"
+          grep -F "  $archive" core/SHA256SUMS > "$work/sums"
+          (cd "$work" && sha256sum -c sums)
+          BLOOD_CANDIDATE_ARCHIVE="$work/$archive" BLOOD_CANDIDATE_SCRATCH="$work" python3 -m unittest discover -s environments -p test_blood_project_candidate.py
       - name: Build the Switchblade plugin with authenticated release discovery
         if: steps.refresh.outputs.check == 'true'
         env:
@@ -153,20 +165,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}
-      - name: Open validated candidate against dev (never push stable)
+      - name: Validate and commit candidate without persisted credentials
         run: |
           git apply --check "$RUNNER_TEMP/blood-pin.patch"
           git apply "$RUNNER_TEMP/blood-pin.patch"
           # Re-check the artifact scope in the write job; the build never gets write credentials.
-          python3 - <<'PY'
-          import sys, subprocess
-          sys.path.insert(0,"environments")
-          from refresh_blood_pin import FILES
-          allowed=set(FILES)|{"core/SHA256SUMS","core/BLOOD_HISTORY_SHA256SUMS"}
+          python3 -I -S - <<'PY'
+          import subprocess
+          # This allowlist is part of the trusted workflow definition. Never
+          # import executable Python from the checked-out dev branch here.
+          allowed={"README.md", "bin/build-blood-tools", "bin/build-core", "bin/dev-stack",
+                   "bin/with-blood", "bootstrap.sh", "build/blood.js", "core/desktop.blood",
+                   "core/map.blood", "docs/dev-stack.md", "docs/omarchy-mac.md",
+                   "environments/README.md", "environments/setup.sh", "environments/verify.sh",
+                   "core/SHA256SUMS", "core/BLOOD_HISTORY_SHA256SUMS"}
           allowed |= {p for p in subprocess.check_output(["git","ls-files","core"],text=True).splitlines() if p.endswith(".blood")}
           changes=subprocess.check_output(["git","diff","--name-status"],text=True).splitlines()
           assert changes and all(line.startswith("M\t") and line[2:] in allowed for line in changes),changes
@@ -177,7 +194,11 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -u
-          git commit -m 'Refresh Blood stable release pin after compatibility checks'
+          git -c core.hooksPath=/dev/null commit -m 'Refresh Blood stable release pin after compatibility checks'
+      - name: Open validated candidate against dev (never push stable)
+        run: |
+          # Only trusted Git/GitHub commands run with the write token.
+          gh auth setup-git
           version=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           base=$(git rev-parse HEAD^)
@@ -198,7 +219,7 @@ jobs:
               exit 0
             fi
           else
-            git push origin "HEAD:refs/heads/$branch"
+            git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$branch"
           fi
           gh pr create --base dev --head "$branch" \
             --title "Refresh Blood $version" \

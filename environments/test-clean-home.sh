@@ -56,3 +56,8 @@ printf 'user-owned skill\n' > "$HOME/.agents/skills/blood/SKILL.md"
 printf '0.0.0\n' > "$HOME/.agents/skills/blood/.version"
 if bash environments/verify.sh agent; then exit 1; fi
 grep -Fxq 'user-owned skill' "$HOME/.agents/skills/blood/SKILL.md"
+
+# A foreign skill with a forged matching version must not pass either.
+printf '%s\n' "$expected" > "$HOME/.agents/skills/blood/.version"
+if bash environments/verify.sh agent; then exit 1; fi
+grep -Fxq 'user-owned skill' "$HOME/.agents/skills/blood/SKILL.md"
