@@ -95,6 +95,7 @@ jobs:
           export TMPDIR="${TMPDIR:-/tmp}"
           python3 -m unittest discover -s environments -p 'test_transfuse.py'
           python3 -m unittest discover -s environments -p 'test_bleed_setup.py'
+          python3 -m unittest discover -s environments -p 'test_storage_contract.py'
           for script in bin/* lib/*.zsh tests/*.zsh tests/fixtures/*.zsh; do
             zsh -n "$script"
           done
@@ -124,6 +125,7 @@ jobs:
           export TMPDIR="$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))')"
           python3 -m unittest discover -s environments -p 'test_transfuse.py'
           python3 -m unittest discover -s environments -p 'test_bleed_setup.py'
+          python3 -m unittest discover -s environments -p 'test_storage_contract.py'
           zsh tests/private-file-test.zsh
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh

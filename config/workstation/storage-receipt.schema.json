@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workstation generation receipt, version 1",
+  "description": "Stage-one contract only. The generation is SHA-256 of canonical sorted compact JSON excluding generation. Runtime checks also enforce case-fold and ancestor/descendant path collisions within input and output namespaces, private-path exclusions, unique tool identities, and valid platform tuple.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "generation", "source", "platform", "inputs", "toolchains", "outputs"],
+  "properties": {
+    "schema": {"const": 1},
+    "generation": {"$ref": "#/$defs/sha256"},
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["commit", "tree"],
+      "properties": {"commit": {"$ref": "#/$defs/gitSha"}, "tree": {"$ref": "#/$defs/gitSha"}}
+    },
+    "platform": {
+      "oneOf": [
+        {"const": {"os": "darwin", "arch": "arm64", "abi": "darwin"}},
+        {"const": {"os": "linux", "arch": "x86_64", "abi": "glibc"}}
+      ]
+    },
+    "inputs": {
+      "type": "object", "minProperties": 1, "maxProperties": 128,
+      "propertyNames": {"$ref": "#/$defs/relativePath"},
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
+    "toolchains": {
+      "type": "array", "maxItems": 64,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["name", "version", "kind", "sha256"],
+        "properties": {
+          "name": {"$ref": "#/$defs/component"},
+          "version": {"$ref": "#/$defs/component"},
+          "kind": {"enum": ["managed-archive", "external-executable"]},
+          "sha256": {"$ref": "#/$defs/sha256"}
+        }
+      }
+    },
+    "outputs": {
+      "type": "array", "minItems": 1, "maxItems": 4096,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["path", "sha256", "size", "mode"],
+        "properties": {
+          "path": {"$ref": "#/$defs/relativePath"},
+          "sha256": {"$ref": "#/$defs/sha256"},
+          "size": {"type": "integer", "minimum": 0, "maximum": 8589934592},
+          "mode": {"enum": [384, 420, 448, 493]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "gitSha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "component": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$"},
+    "relativePath": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[A-Za-z0-9._+ -]+(?:/[A-Za-z0-9._+ -]+)*$"}
+  }
+}

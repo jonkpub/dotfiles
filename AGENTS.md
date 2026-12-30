@@ -93,6 +93,18 @@ requests during pairing even when room transport is encrypted. Never copy
 codes or design contents into public logs or register a hosted/remote
 provider without separate precise authorization and scope.
 
+## Workstation storage boundary
+
+Keep tracked dotfiles source-only. Preview the [storage contract](docs/storage-layout.md)
+with `workspace storage plan` or `workspace cache gc --plan`; both are
+read-only diagnostics, not a cleanup authorization. Do not add new build
+output, compilers, package caches, logs or machine state to the repository.
+Prefer a verified compatible user-managed toolchain, otherwise a versioned
+workstation-owned installation. Never move or prune another package
+manager's files, a running service, personal project state or private
+credentials. Existing installations remain unchanged until a separately
+reviewed, explicitly approved migration with an exact rollback path.
+
 ## Repository branches
 
 For personally owned repositories, preserve the existing default stable branch
