@@ -34,7 +34,7 @@ Repeat runs reuse the expected origin without pulling over changes.
   reinstall them, first make sure local hosts or privacy filters do not block
   Apple's Software Update hosts, then use Software Update or
   `xcode-select --install`.
-- Compatible Blood 0.0.26 and Thorn 0.3.12 are reused.
+- Compatible Blood 0.0.28 and Thorn 0.3.12 are reused.
   Missing versions are downloaded into the checkout's ignored
   `.build/runtime` and verified against pinned SHA-256 hashes. The workspace
   launcher adds them to its own PATH. No system toolchain
@@ -73,7 +73,7 @@ sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING 
 Install [Thorn 0.3.12](https://github.com/anomalyco/thorn/releases/tag/v0.3.12)
 and use a host that supports Casket. Linux amd64 requires unprivileged user
 namespaces and nested mounts. Use `bin/build-core --fetch`
-for the host build without Thorn. The core uses Blood 0.0.26 and Clang.
+for the host build without Thorn. The core uses Blood 0.0.28 and Clang.
 The plugin uses the [latest stable Switchblade SDK](https://github.com/anomalyco/switchblade/releases/latest)
 at a checked revision with its matching Blood toolchain and LLVM
 `wasm-ld`. The build helper also detects the linker shipped with the local
@@ -475,7 +475,7 @@ be restarted if its plugin generation changed.
 `bin/workspace setup` previews the workspace. Add `--apply` to build and
 install. The script uses Thorn when available. With `--host` or without
 Thorn it uses the host compiler. If needed it fetches a
-temporary Blood 0.0.26 release verified against `core/SHA256SUMS`.
+temporary Blood 0.0.28 release verified against `core/SHA256SUMS`.
 Even with `--no-sync`, a build may fetch dependencies. The underlying
 `install-core` command stays strict unless given `--keep-local`.
 
@@ -635,8 +635,8 @@ cargo install --locked --path integrations/netwatch
 
 ## Blood utilities and Homebrew
 
-Run `bin/build-blood-tools` with Blood 0.0.26 to compile the twenty-one official
-[Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.26/apps)
+Run `bin/build-blood-tools` with Blood 0.0.28 to compile the twenty-one official
+[Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.28/apps)
 into `.build/blood-bin`. The host build checks the exact release commit and
 archives its package sources. Set `BLOOD_SOURCE` to reuse a matching Git checkout.
 The additional explicit commands are `bhash`, `bwc`, `bsed`, `blood-sd`,
@@ -768,6 +768,41 @@ project code. A failed scan reports stale data and retains the previous cursor.
 Run sync again after fixing the cause. The monitor rejects non-descendant
 history and excessive diffs. Review the new baseline before removing and
 re-enrolling an affected project, which clears that project's decision history.
+
+## Reconcile Blood releases and project guidance
+
+`bin/blood-reconcile --preview` checks the official stable release, verifies
+the platform checksum metadata and resolves its exact tag commit. The Blood
+planner compares that release to the workstation pin, installed compiler and
+version metadata of its canonical skill. Run `--refresh` to update the marked
+private BLOOD_CONTEXT.md, which the System Map and AGENTS.md reference.
+The scheduled maintenance run refreshes it too. A failed lookup publishes
+an unverified status, never a guessed version or an executable release note.
+
+`bin/blood-reconcile --project PROJECT_ROOT` compares the committed root Blood manifest toolchain and optional
+`.blood-version` wrapper pin; it reads only those Git blobs, never scans or edits the
+project. Linux local-Git admission is required; Darwin project scans remain held until a native no-hydration path is verified. Declaring the pin is not itself a migration. The project owner must
+also align actual build/CI pins and register version-specific tests. A
+candidate that fails any compatibility check remains on its development
+branch; no deployment occurs.
+
+For an explicit native-pinned project on a cloud/CI machine, prepare a candidate:
+
+```sh
+bin/blood-project-candidate --project /path/to/project \
+  --archive /path/to/blood-VERSION-linux-x86_64.tar.gz \
+  --scratch /private/scratch \
+  --output /private/scratch/project-upgrade.patch
+```
+
+The adapter verifies the release archive, clones only dev into a disposable
+HOME, strips inherited credentials, previews the official rewrite, applies it,
+runs native check/lint/test offline inside a mandatory Bubblewrap filesystem and network sandbox, and writes a bounded reviewed patch. Unsupported sandbox hosts fail closed. A synthetic confinement probe must prove the host sentinel, credentials environment, host loopback and read-only Git/compiler mounts are isolated. The adapter bounds output, patch size and process time, but is not an aggregate disk quota; choose a disposable runner with adequate external capacity.
+Projects with custom wrappers or uncached dependencies are held for their own
+migration recipes. No push or deployment occurs here. A successful native gate
+still requires the project's real browser, WASM, integration or application
+tests before review and squash-merge. Put those gates in project CI.
+Recheck from the exact dev base if it advances.
 
 ## Sync skills and the System Map
 

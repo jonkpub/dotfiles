@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ['.github/workflows/blood-release-pin.yml', '.github/workflows/environment-profiles.yml', 'environments/test-*.sh', 'environments/test_candidate_gate.py', 'bin/build-blood-tools', 'tools.js', 'build/blood.js', 'project.js', 'core/SHA256SUMS']
+    paths: ['.github/workflows/blood-release-pin.yml', 'environments/**', 'bin/**', 'core/**', 'lib/**', 'skills/**', 'AGENTS.md', 'tools.js', 'build/blood.js', 'project.js']
 permissions:
   contents: read
 concurrency:
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.validate_only)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ (github.event_name == 'pull_request' || inputs.validate_only) && github.ref || 'refs/heads/dev' }}
           persist-credentials: false
       - name: Discover and pin stable release
         id: refresh
@@ -82,7 +83,7 @@ jobs:
           import sys, subprocess
           sys.path.insert(0,"environments")
           from refresh_blood_pin import FILES
-          allowed=set(FILES)|{"core/SHA256SUMS"}
+          allowed=set(FILES)|{"core/SHA256SUMS","core/BLOOD_HISTORY_SHA256SUMS"}
           changed=set(subprocess.check_output(["git","diff","--name-only"],text=True).splitlines())
           allowed |= {p for p in subprocess.check_output(["git","ls-files","core"],text=True).splitlines() if p.endswith(".blood")}
           assert changed <= allowed, changed-allowed
@@ -95,6 +96,84 @@ jobs:
           name: verified-blood-pin
           path: ${{ runner.temp }}/blood-pin.patch
           retention-days: 1
+  project-sandbox:
+    needs: validate
+    if: needs.validate.outputs.check == 'true'
+    # Temporary GitHub-hosted VM compatibility gate. Ubuntu 24.04's stock
+    # bwrap profile refused loopback setup; never relax host policies.
+    # Replace this before the documented April 2027 hosted 22.04 retirement.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-blood-pin
+          path: ${{ runner.temp }}
+      - name: Apply exactly the validated pin candidate
+        run: |
+          test -f "$RUNNER_TEMP/blood-pin.patch"
+          if [[ -s "$RUNNER_TEMP/blood-pin.patch" ]]; then
+            git apply --check "$RUNNER_TEMP/blood-pin.patch"
+            git apply "$RUNNER_TEMP/blood-pin.patch"
+          fi
+      - name: Install runner isolation and synthetic test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap curl git ca-certificates gnupg build-essential
+      - name: Diagnose native confinement on synthetic input
+        run: |
+          # Report only public runner metadata and a fixed, synthetic probe.
+          # Never relax runner isolation or run project code if this fails.
+          bwrap --version
+          dpkg-query -W bubblewrap apparmor || true
+          sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
+          cat /proc/self/attr/current || true
+          args=(--unshare-all --die-with-parent --new-session --cap-drop ALL
+                --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib
+                --proc /proc --dev /dev --tmpfs /tmp --dir /etc)
+          if [[ -d /lib64 ]]; then args+=(--ro-bind /lib64 /lib64); fi
+          if [[ -f /etc/ld.so.cache ]]; then args+=(--ro-bind /etc/ld.so.cache /etc/ld.so.cache); fi
+          # No checked-out files or host home are mounted in this diagnostic.
+          timeout 20s bwrap "${args[@]}" --clearenv --setenv PATH /usr/bin:/bin \
+            /usr/bin/python3 -I -c 'import os,sys; assert os.readlink("/proc/self/ns/net") != sys.argv[1]; print("native namespace probe passed")' "$(readlink /proc/self/ns/net)"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install official LLVM 22 native linker
+        run: |
+          # LLVM's published archive key, scoped to its own signed repository.
+          key="$RUNNER_TEMP/llvm-archive.asc"
+          curl --proto '=https' --proto-redir '=https' -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr" {print $10; exit}')
+          [[ "$fingerprint" == 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 ]]
+          [[ $(gpg --batch --show-keys --with-colons "$key" | grep -c '^pub:') == 1 ]]
+          sudo install -m 0644 "$key" /usr/share/keyrings/workstation-llvm-archive.asc
+          echo 'deb [signed-by=/usr/share/keyrings/workstation-llvm-archive.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-22 main' | sudo tee /etc/apt/sources.list.d/workstation-llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22
+          # bwrap admits /usr and its system tools only. Select compiler/linker
+          # on this disposable hosted VM, not a user's workstation.
+          [[ ! -e /usr/bin/clang || -L /usr/bin/clang ]]
+          [[ ! -e /usr/bin/ld.lld || -L /usr/bin/ld.lld ]]
+          sudo ln -sfn /usr/bin/clang-22 /usr/bin/clang
+          sudo ln -sfn /usr/bin/ld.lld-22 /usr/bin/ld.lld
+          /usr/bin/clang --version
+          /usr/bin/ld.lld --version
+      - name: Exercise actual isolated project candidate
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/blood-candidate.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          archive="blood-$EXPECTED-linux-x86_64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$EXPECTED/$archive" -o "$work/$archive"
+          grep -F "  $archive" core/SHA256SUMS > "$work/sums"
+          (cd "$work" && sha256sum -c sums)
+          BLOOD_CANDIDATE_ARCHIVE="$work/$archive" BLOOD_CANDIDATE_SCRATCH="$work" python3 -m unittest discover -s environments -p test_blood_project_candidate.py
   clean-home:
     needs: validate
     if: needs.validate.outputs.check == 'true'
@@ -141,30 +220,36 @@ jobs:
           fi
           bash environments/test-macos-blood-stack.sh "$EXPECTED"
   publish:
-    needs: [validate, clean-home, macos-stack]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.validate.outputs.changed == 'true' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'
+    needs: [validate, project-sandbox, clean-home, macos-stack]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.validate.outputs.changed == 'true' && needs.project-sandbox.result == 'success' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}
-      - name: Publish validated pin (no force push)
+      - name: Validate and commit candidate without persisted credentials
         run: |
           git apply --check "$RUNNER_TEMP/blood-pin.patch"
           git apply "$RUNNER_TEMP/blood-pin.patch"
           # Re-check the artifact scope in the write job; the build never gets write credentials.
-          python3 - <<'PY'
-          import sys, subprocess
-          sys.path.insert(0,"environments")
-          from refresh_blood_pin import FILES
-          allowed=set(FILES)|{"core/SHA256SUMS"}
+          python3 -I -S - <<'PY'
+          import subprocess
+          # This allowlist is part of the trusted workflow definition. Never
+          # import executable Python from the checked-out dev branch here.
+          allowed={"README.md", "bin/build-blood-tools", "bin/build-core", "bin/dev-stack",
+                   "bin/with-blood", "bootstrap.sh", "build/blood.js", "core/desktop.blood",
+                   "core/map.blood", "docs/dev-stack.md", "docs/omarchy-mac.md",
+                   "environments/README.md", "environments/setup.sh", "environments/verify.sh",
+                   "core/SHA256SUMS", "core/BLOOD_HISTORY_SHA256SUMS"}
           allowed |= {p for p in subprocess.check_output(["git","ls-files","core"],text=True).splitlines() if p.endswith(".blood")}
           changes=subprocess.check_output(["git","diff","--name-status"],text=True).splitlines()
           assert changes and all(line.startswith("M\t") and line[2:] in allowed for line in changes),changes
@@ -175,5 +260,35 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -u
-          git commit -m 'Refresh Blood stable release pin after compatibility checks'
-          git push origin HEAD:main
+          git -c core.hooksPath=/dev/null commit -m 'Refresh Blood stable release pin after compatibility checks'
+      - name: Open validated candidate against dev (never push stable)
+        run: |
+          # Only trusted Git/GitHub commands run with the write token.
+          gh auth setup-git
+          version=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base=$(git rev-parse HEAD^)
+          [[ "$(git ls-remote origin refs/heads/dev | cut -f1)" == "$base" ]] || {
+            echo 'dev advanced during validation; retry from the new base' >&2
+            exit 1
+          }
+          branch="automation/blood-v$version"
+          existing=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          if [[ -n "$existing" ]]; then
+            git fetch --no-tags origin "refs/heads/$branch"
+            [[ "$(git rev-parse FETCH_HEAD)" == "$existing" &&                "$(git rev-parse FETCH_HEAD^)" == "$base" &&                "$(git rev-parse FETCH_HEAD^{tree})" == "$(git rev-parse HEAD^{tree})" ]] || {
+              echo 'Existing candidate differs; review it without overwriting.' >&2
+              exit 1
+            }
+            if [[ "$(gh pr list --state open --base dev --head "$branch" --json number --jq length)" != 0 ]]; then
+              echo "Already has an open candidate PR."
+              exit 0
+            fi
+          else
+            git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base dev --head "$branch" \
+            --title "Refresh Blood $version" \
+            --body "Exact candidate patch passed Linux, native project sandbox, clean-home and macOS release gates. Workflow-created PR checks can require owner approval to run. Review exact head and all required PR CI independently before squashing; no stable or deployment mutation."
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -178,6 +178,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, st
         std.sys.Stdio.write_out("$result\n")?
         return
     }
+    if args.len() == 8 && args[0] == "blood-release-context" {
+        std.sys.Stdio.write_out(blood_release_context(args[1],args[2],args[3],args[4],args[5],args[6],args[7]))?
+        return
+    }
     if args.len() == 2 && args[0] == "local-map" {
         std.sys.Stdio.write_out("${local_map(args[1])?}\n")?
         return

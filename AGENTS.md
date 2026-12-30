@@ -53,6 +53,26 @@ provider-specific setup guidance; explicitly select the provider only when known
 - Do not run a publish, install, Tailnet, cloud, or destructive action merely
   because it is available. Explain the concrete change and verify the target.
 
+## Live Blood release context
+
+Before Blood work, read the generated private
+`~/.local/share/workstation/BLOOD_CONTEXT.md` and the compiler's exact
+`share/skill/SKILL.md`. Refresh with `~/dotfiles/bin/blood-reconcile --refresh`
+if missing, unverified or older than 24 hours. The workstation scheduler also
+refreshes this context. It separates official stable upstream, tracked
+workstation pin, installed compiler and canonical skill. Do not mistake a
+fresh release notification for a tested migration. See [version and provider guidance](skills/anomaly-stack/SKILL.md#blood-skills-and-cryptographic-providers).
+
+For existing projects, run `~/dotfiles/bin/blood-reconcile --project "$PWD"`
+from the Git root. The committed root package/workspace manifest’s `toolchain:` is the native
+compiler contract; a `.blood-version` marker can declare a custom wrapper pin.
+Contradictory or absent pins remain
+unknown until their actual build pin is verified. New Blood projects should
+record this contract and gate upgrades against their real entry points. Never
+rewrite hand-authored AGENTS.md or adopt raw upstream agent instructions.
+Use version-matched skills for the old pin until a candidate passes the
+project's exact tests. Develop on dev-based branches, not the stable branch.
+
 ## Interactive HTTP debugging
 
 For manual inspection of a local HTTP API, prefer the optional

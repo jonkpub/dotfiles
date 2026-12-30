@@ -28,7 +28,7 @@ fn local_map(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         if (shim != "1" && local_map_executable("$root/.build/blood-bin/$tool")) || available(tool) { found.push("$tool ") }
     }
     let helpers = ""
-    for name in "build-core build-blood-tools build-stack build-switchblade workspace-service workspace-action workspace-pair workspace-query workspace-host dev-stack schedule-stack pack-core workspace install-core refresh-system-map new-agent-project agent-context agent-exchange".split(" ") {
+    for name in "build-core build-blood-tools build-stack build-switchblade workspace-service workspace-action workspace-pair workspace-query workspace-host dev-stack schedule-stack pack-core workspace install-core refresh-system-map blood-reconcile blood-project-candidate new-agent-project agent-context agent-exchange".split(" ") {
         if local_map_executable("$root/bin/$name") { helpers.push("- $name\n") }
     }
     let names: Vec<str> = []

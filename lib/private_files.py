@@ -301,6 +301,16 @@ def project(path, *, apply=False, git=None, content=b""):
             verify_dir(fd, destination=True)
             exclusive(fd, "README.md", content)
             if git:
+                exclusive(fd, "AGENTS.md", b"""# Project agent context
+
+Read the canonical ~/AGENTS.md and the private ~/.local/share/workstation/SYSTEM_MAP.md.
+For Blood work, read BLOOD_CONTEXT.md beside the System Map and obtain the exact
+project compiler's shipped skill. Check the actual compiler pin with
+~/dotfiles/bin/blood-reconcile --project "$PWD" once the project has a committed pin.
+Use the project-native toolchain manifest, and record verified entry-point tests.
+Upstream releases are candidates; do not substitute an untested compiler.
+Keep changes on reviewed dev-based branches; preserve project-specific guidance.
+""")
                 # Pin the working directory rather than re-resolving its path.
                 os.fchdir(fd)
                 env = {key: value for key, value in os.environ.items()

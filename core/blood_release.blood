@@ -1,0 +1,76 @@
+namespace workstation
+
+// Only normalized version/revision facts enter this report, never release notes,
+// arbitrary upstream Markdown, paths, or executable project instructions.
+fn blood_release_version(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 9 || !power_digits(part) { return false }
+        if part.len() > 1 && part.starts_with("0") { return false }
+    }
+    true
+}
+
+fn blood_release_compare(local: str, latest: str) -> str {
+    if !blood_release_version(local) || !blood_release_version(latest) { return "unknown" }
+    match release_status(local,latest) {
+        "Update available" => "candidate available"
+        "Up to date" => "aligned"
+        "Ahead" => "ahead; never downgrade automatically"
+        _ => "unknown"
+    }
+}
+
+fn blood_release_context(pin: str, installed: str, skill: str, latest: str, revision: str, project: str, previous: str) -> str {
+    let stable = blood_release_version(latest) && revision.len() == 40 && std.enc.is_lower_hex(revision)
+    let shown = if stable { latest.clone() } else { "unverified" }
+    let pinned = if blood_release_version(pin) { pin.clone() } else { "unknown" }
+    let compiler = if blood_release_version(installed) { installed.clone() } else { "unknown" }
+    let docs = if blood_release_version(skill) { skill.clone() } else { "unknown" }
+    let out = "## Blood release reconciliation\n\n"
+    out.push("- Verified stable upstream: $shown\n")
+    if stable { out.push("- Exact upstream tag commit: $revision\n") }
+    out.push("- Workstation repository pin: $pinned (${blood_release_compare(pin,shown)})\n")
+    out.push("- Installed compiler: $compiler (${blood_release_compare(installed,shown)})\n")
+    let skill_state = if !blood_release_version(skill) || !blood_release_version(installed) { "unknown" }
+        else if skill == installed { "aligned" } else { "mismatch; load exact compiler skill" }
+    out.push("- Canonical agent skill: $docs ($skill_state against installed compiler)\n")
+    let retained = Vec.new<str>()
+    for candidate in previous.split(" ") {
+        if blood_release_version(candidate) && !retained.contains(candidate) { retained.push(candidate.clone()) }
+    }
+    retained.sort()
+    let rollback = if retained.is_empty() { "none observed" } else { std.text.join(retained,", ") }
+    out.push("- Retained portable rollback metadata: $rollback\n")
+    if !project.is_empty() {
+        let project_pin = if blood_release_version(project) { project.clone() } else { "unknown" }
+        out.push("- Project compiler pin: $project_pin (${blood_release_compare(project,shown)})\n")
+    }
+    out.push("\nUse documentation from the exact compiler version selected by the project. ")
+    out.push("New upstream versions are migration candidates, not evidence of compatibility. ")
+    out.push("If a pin is unknown, establish it from tracked project configuration before building. ")
+    out.push("Do not change a project's pin, existing agent-owned guidance, or production deployment automatically. ")
+    out.push("Validate a candidate from dev in an isolated checkout: compiler rewrite preview, check, lint, tests and application-specific gates; retain the previous verified revision.\n")
+    out
+}
+
+test "release facts distinguish workstation installed skill and project" {
+    let rev = "0123456789abcdef0123456789abcdef01234567"
+    let result = blood_release_context("0.0.26","0.0.28","0.0.28","0.0.28",rev,"0.0.23","0.0.26")
+    assert result.contains("Workstation repository pin: 0.0.26 (candidate available)")
+    assert result.contains("Installed compiler: 0.0.28 (aligned)")
+    assert result.contains("Canonical agent skill: 0.0.28 (aligned against installed compiler)")
+    assert result.contains("Project compiler pin: 0.0.23 (candidate available)")
+    assert result.contains("Retained portable rollback metadata: 0.0.26")
+    assert blood_release_compare("0.0.29","0.0.28") == "ahead; never downgrade automatically"
+}
+
+test "untrusted strings cannot become agent context" {
+    let result = blood_release_context("0.0.026","bad\n# inject","0.0.28-rc","9.0.0","bad","unknown","bad\n# inject")
+    assert !result.contains("inject") && !result.contains("9.0.0")
+    assert result.contains("Verified stable upstream: unverified")
+    assert result.contains("Project compiler pin: unknown")
+    assert !blood_release_version("1.2") && !blood_release_version("1.2.3-rc")
+    assert blood_release_compare("1.10.0","1.9.0").starts_with("ahead")
+}

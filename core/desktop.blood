@@ -76,7 +76,7 @@ fn inventory(root: str,db: Monitor) -> Vec<Map<str, std.json.Value>> needs { std
                 ver = version_token(if result.stdout.is_empty() { result.stderr.clone() } else { result.stdout.clone() })
             }
         }
-        let pin = if name == "blood" { "0.0.26" } else if name == "thorn" { "0.3.12" } else { "" }
+        let pin = if name == "blood" { "0.0.28" } else if name == "thorn" { "0.3.12" } else { "" }
         let old = match name {
             "bgrep" => "rg", "bfd" => "fd", "bdu" => "du", "bjq" => "jq",
             "bawk" => "awk", "bdiff" => "diff", "bsort" => "sort", _ => ""

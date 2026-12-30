@@ -192,7 +192,7 @@ stay in their native formats.
 
 Each checkout needs a native planner. On Linux use Clang 16+, Git, Zsh,
 curl, tar and shasum. On Apple Silicon use macOS 15+ and Xcode Command Line
-Tools. Blood 0.0.26 has no pinned Intel macOS release here.
+Tools. Blood 0.0.28 has no pinned Intel macOS release here.
 
 ```sh
 cd ~/dotfiles
@@ -203,7 +203,7 @@ bin/install-core
 The explicit fetch downloads a temporary compiler, checks it against
 [the release hashes](core/SHA256SUMS), runs Blood checks and tests, and
 builds `.build/workstation`. Run `bin/build-core` without the flag when
-Blood 0.0.26 is already on PATH. Rebuild after changing the Blood sources.
+Blood 0.0.28 is already on PATH. Rebuild after changing the Blood sources.
 Normal use of the five workstation commands needs no compiler or network.
 The installer defaults to an installation preview. The map refresher
 defaults to writing the private map.
@@ -214,7 +214,7 @@ Run `bin/dev-stack doctor --json`. The Blood planner checks duplicate and unsafe
 targets and desktop ownership. Missing optional tools are informational.
 Run `zsh tests/native-test.zsh` for offline Git and SQLite checks.
 
-On Linux amd64, `bin/pack-core` uses Blood 0.0.26, Clang, static libc and
+On Linux amd64, `bin/pack-core` uses Blood 0.0.28, Clang, static libc and
 [bpack](https://github.com/anomalyco/bpack/tree/1b916d47e8befbac98a46b037a7fa7971597f119)
 on PATH. Build that bpack revision separately with Blood 0.0.19 and its
 upstream build.sh. The command compares all three static and native link

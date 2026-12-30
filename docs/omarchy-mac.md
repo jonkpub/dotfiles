@@ -207,7 +207,7 @@ See [desktop commands](dev-stack.md#desktop-panels) and [test coverage](desktop-
 
 If the prerequisites are already installed, use these commands instead of
 bootstrap. Run from the repository root, with a network connection for the
-verified compiler download if Blood 0.0.26 is absent.
+verified compiler download if Blood 0.0.28 is absent.
 
 ```bash
 bin/workspace setup --host --no-switchblade --no-sync

@@ -41,6 +41,7 @@ case "$mode" in
     rc=0
     result="$("$root/.build/workstation" scheduled "$root")" || rc=$?
     if [[ "$result" != current ]]; then print -u2 'Sync incomplete. Check bin/dev-stack status.'; rc=1; fi
+    "$root/bin/blood-reconcile" --refresh || rc=1
     "$root/bin/refresh-system-map" --apply
     exit "$rc" ;;
   --check|--apply|--remove) ;;

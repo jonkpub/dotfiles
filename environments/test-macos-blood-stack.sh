@@ -33,6 +33,7 @@ export PATH="$work:$PATH"
 [[ $(casket --version) == 'casket 0.1.0' ]] || exit 1
 xcode-select -p
 sqlite3 --version
+python3 -m unittest discover -s environments -p test_blood_runtime.py
 # Check the release pin with the verified compiler, then run actual Thorn
 # recipes using the same candidate checkout, not a different host toolchain.
 bin/with-blood --fetch bash -euo pipefail -c '

@@ -68,7 +68,7 @@ print -- "kind: $KIND"
 print -- "target: $TARGET"
 print -- "MKDIR   $TARGET"
 print -- "CREATE  $README"
-[[ "$KIND" == project ]] && print -- "GIT INIT $TARGET"
+[[ "$KIND" == project ]] && { print -- "CREATE  $TARGET/AGENTS.md"; print -- "GIT INIT $TARGET"; }
 
 if [[ "$MODE" == dry-run ]]; then
   print -- 'Dry run complete; no files were changed.'

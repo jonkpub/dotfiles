@@ -35,6 +35,11 @@ bash environments/verify.sh agent
 test -L "$HOME/.codex/AGENTS.md"
 test -L "$HOME/AGENTS.md"
 test -L "$HOME/.agents/skills/anomaly-stack"
+test -L "$HOME/.agents/skills/blood"
+test "$(cat "$HOME/.agents/skills/blood/.version")" = "$expected"
+test -f "$HOME/.agents/skills/blood/SKILL.md"
+test -f "$HOME/.local/share/workstation/BLOOD_CONTEXT.md"
+
 test ! -e "$HOME/.zshrc"
 test ! -e "$HOME/.gitconfig"
 printf '%s\n' 'user-owned provider guidance' > "$HOME/.codex/AGENTS.md.preserve"
@@ -44,3 +49,15 @@ bash environments/setup.sh agent --apply --skip-packages --provider codex
 grep -Fxq 'user-owned provider guidance' "$HOME/.codex/AGENTS.md"
 bash environments/verify.sh agent
 dev-stack doctor --json
+# Foreign guidance remains untouched and cannot masquerade as matching.
+rm "$HOME/.agents/skills/blood"
+mkdir "$HOME/.agents/skills/blood"
+printf 'user-owned skill\n' > "$HOME/.agents/skills/blood/SKILL.md"
+printf '0.0.0\n' > "$HOME/.agents/skills/blood/.version"
+if bash environments/verify.sh agent; then exit 1; fi
+grep -Fxq 'user-owned skill' "$HOME/.agents/skills/blood/SKILL.md"
+
+# A foreign skill with a forged matching version must not pass either.
+printf '%s\n' "$expected" > "$HOME/.agents/skills/blood/.version"
+if bash environments/verify.sh agent; then exit 1; fi
+grep -Fxq 'user-owned skill' "$HOME/.agents/skills/blood/SKILL.md"

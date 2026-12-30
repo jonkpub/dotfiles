@@ -6,7 +6,7 @@ Install targets are independent of those profiles:
 | Target | Intended use | Installs |
 |---|---|---|
 | `desktop` | Personal macOS or Linux workstation | Existing bootstrap, profiles, Blood service and Switchblade plugin |
-| `headless` | Linux x86-64 CLI VM / dev container | System development packages, SQLite, Blood 0.0.26 + twenty-one utilities, Thorn 0.3.12, Casket 0.1.0, headless planner / monitor CLI |
+| `headless` | Linux x86-64 CLI VM / dev container | System development packages, SQLite, Blood 0.0.28 + twenty-one utilities, Thorn 0.3.12, Casket 0.1.0, headless planner / monitor CLI |
 | `agent` | Cloud coding environment | Headless stack plus OpenCode 2.6.7, canonical AGENTS.md pointer and the anomaly-stack skill; fresh private System Map when installed at ~/dotfiles |
 
 ```bash
@@ -81,10 +81,17 @@ Native binaries are built locally with verified pinned releases. Keep the checko
 
 ### Blood release updates
 
-The pinned compiler is advanced automatically by the `Refresh Blood release pin`
-workflow twice daily. It checks the official stable release, source tag and
-publisher SHA-256 manifest, migrates source, refreshes the package lock and runs
-compatibility gates. A failed migration leaves the existing pin untouched and
-produces a failed workflow run. Re-run the normal setup on a machine to adopt the
-new pin; previously managed compiler directories are retained for rollback.
+The twice-daily release workflow discovers and verifies official stable Blood
+release metadata, tests a migration against current dev, and opens a candidate
+PR against dev only after Linux, clean-home, and macOS gates pass. A failed
+migration leaves pins untouched. A candidate PR may require approval of its
+own CI run; do not treat bot creation as a merge or stable promotion.
+The actual promotion remains reviewed and explicit. Re-run normal setup to
+adopt the promoted pin. On supported Linux/macOS, an exact known predecessor archive is verified
+before an atomic compiler/skill directory exchange; the old directory remains
+in a version-specific recovery slot rather than temporary staging. Unknown
+predecessors and conflicting skill links are preserved. Native rollback of the
+compiler bundle is separate from a full workstation/build rollback. Automatic live activation of a running workstation is held until the separate versioned whole-generation storage contract and recovery are validated; a release check never starts setup or interrupts a service.
+The scheduler refreshes the local Blood context; new project guidance points
+at the version-matched skill and native manifest. See docs/dev-stack.md.
 The updater never writes credentials or changes provider configuration.

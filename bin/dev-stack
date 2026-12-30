@@ -73,7 +73,7 @@ case $op in
     cmd=(brew bundle install --no-upgrade --file "$root/profiles/darwin/Brewfile.anomaly")
     if [[ $apply == yes ]]; then "$cmd[@]" >&2; fi
     if [[ $json == yes ]]; then
-      perl -MJSON::PP -e 'print encode_json({tap=>"anomalyco/tap",applied=>shift eq "yes"?JSON::PP::true:JSON::PP::false,command=>\@ARGV,pins=>{blood=>"0.0.26",thorn=>"0.3.12"}}),"\n"' "$apply" "$cmd[@]"
+      perl -MJSON::PP -e 'print encode_json({tap=>"anomalyco/tap",applied=>shift eq "yes"?JSON::PP::true:JSON::PP::false,command=>\@ARGV,pins=>{blood=>"0.0.28",thorn=>"0.3.12"}}),"\n"' "$apply" "$cmd[@]"
     else print -r -- "$apply $cmd"; fi
     exit 0 ;;
 esac

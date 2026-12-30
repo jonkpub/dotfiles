@@ -54,6 +54,35 @@ def fetch(url):
     with urlopen(Request(url, headers={'User-Agent':'dotfiles-blood-pin-refresh'}), timeout=30) as response:
         return response.read(2_000_000)
 
+def official_refs(tag):
+    # Use only the official GitHub public API. No local Git config, URL
+    # rewriting, credential helpers, or repository-controlled code.
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+",tag):
+        raise ValueError("invalid stable tag")
+    api = "https://api.github.com/repos/anomalyco/blood/git"
+    ref = "refs/tags/"+tag
+    data = json.loads(fetch(api+"/ref/tags/"+tag))
+    if data.get("ref") != ref:
+        raise ValueError("unexpected release tag ref")
+    obj = data["object"]
+    rows = {ref:obj["sha"]}
+    for _ in range(5):
+        sha,kind = obj["sha"],obj["type"]
+        if not re.fullmatch(r"[0-9a-f]{40}",sha):
+            raise ValueError("invalid tag object SHA")
+        if kind == "commit":
+            if sha != rows[ref]:
+                rows[ref+"^{}"] = sha
+            return rows
+        if kind != "tag":
+            raise ValueError("unexpected release tag object")
+        peeled = json.loads(fetch(api+"/tags/"+sha))
+        if peeled.get("sha") != sha:
+            raise ValueError("tag object identity mismatch")
+        obj = peeled["object"]
+    raise ValueError("annotated tag nesting limit exceeded")
+
+
 def main():
     sumsfile = ROOT/'core/SHA256SUMS'
     current = re.search(r'blood-(\d+\.\d+\.\d+)-linux-x86_64', sumsfile.read_text())[1]
@@ -61,12 +90,32 @@ def main():
     new = release['tag_name'].removeprefix('v')
     if version(new) <= version(current):
         print('Already on latest stable Blood:', current); return
-    refs = dict((ref, sha) for sha, ref in (line.split() for line in subprocess.check_output(['git','ls-remote',REPO+'.git','refs/tags/'+release['tag_name'],'refs/tags/'+release['tag_name']+'^{}'],text=True).splitlines()))
+    refs = official_refs(release["tag_name"])
     old_hashes = {p: re.search(r'([0-9a-f]{64})  blood-'+re.escape(current)+'-'+re.escape(p)+r'\.tar\.gz',sumsfile.read_text())[1] for p in PLATFORMS}
-    sums = dict((name, sha) for sha,name in (line.split() for line in fetch(f'{REPO}/releases/download/v{new}/SHA256SUMS.txt').decode().splitlines() if line.strip()))
+    sums = {}
+    for line in fetch(f'{REPO}/releases/download/v{new}/SHA256SUMS.txt').decode().splitlines():
+        if not line.strip():
+            continue
+        digest,name = line.split()
+        if name in sums:
+            raise ValueError("duplicate release checksum")
+        sums[name] = digest
     result = release_metadata(release,current,old_hashes,refs,sums)
     if result is None: return
     new, hashes, commit = result
+    # Preserve the exact predecessor digest for already-installed profiles.
+    history = ROOT/'core/BLOOD_HISTORY_SHA256SUMS'
+    if not history.exists():
+        raise ValueError("missing tracked release history")
+    lines = history.read_text().splitlines()
+    for platform in PLATFORMS:
+        old_row = f"{old_hashes[platform]}  blood-{current}-{platform}.tar.gz"
+        same = [row for row in lines if row.split() and row.split()[-1] == old_row.split()[-1]]
+        if same and same != [old_row]:
+            raise ValueError("conflicting historical digest")
+        if not same:
+            lines.append(old_row)
+    history.write_text("\n".join(lines)+"\n")
     oldrev = re.search(r'^rev=([0-9a-f]{40})$',(ROOT/'bin/build-blood-tools').read_text(),re.M)[1]
     for filename in (*FILES, 'core/SHA256SUMS'):
         p=ROOT/filename; text=p.read_text().replace(current,new).replace(oldrev,commit)
