@@ -14,6 +14,8 @@ trap cleanup EXIT
 export HOME=$tmp PATH="$tmp:$PATH"
 source "$repo/tests/fixtures/prepare-launcher.zsh"
 launcher_fixture "$repo"
+export GH_TOKEN=fixture-only OPENAI_API_KEY=fixture-only SSH_AUTH_SOCK=/fixture-not-a-socket
+export DOTFILES_AUTH_CANARY=fixture-only PYTHONPATH=/fixture-not-a-python-path
 root=$HOME/dotfiles
 store=$SWITCHBLADE_HOME
 index=$store/.dotfiles-empty
@@ -92,4 +94,5 @@ cmp "$HOME/args" "$tmp/expected"
 mv "$pack/plugin.wasm" "$tmp/prior"
 cp "$tmp/prior" "$pack/plugin.wasm"
 reject --show
+[[ ! -e "$HOME/native-env-leaked" && ! -e "$HOME/native-home-leaked" ]]
 print 'Managed launcher: empty native index, version, peer, extension and receipt checks passed'

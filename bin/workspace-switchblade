@@ -89,7 +89,10 @@ cp integrations/switchblade/switchblade.toml "$stage/pack/"
 if [[ "$mode" == --preview ]]; then
   bin/workspace-pair "$stage/pack" "$stage/service"
   signature=$(stage_signature)
-  if [[ -x "$host" ]]; then "$host" ext validate "$stage/pack"; fi
+  if [[ -x "$host" ]]; then
+    command -v python3 >/dev/null || { print -u2 'Missing python3 for native Switchblade validation.'; exit 1; }
+    python3 -I lib/workspace_pair.py --validate "$host" "$stage/pack"
+  fi
   print 'Preview only. Apply installs Switchblade if missing, pairs the plugin and enables the loopback service.'
   print 'New pairings without saved widgets start with Apps, Review and System. Existing layouts stay intact.'
   exit 0

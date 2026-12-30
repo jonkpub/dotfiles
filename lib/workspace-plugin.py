@@ -11,7 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workspace_pair import check_host, fingerprint, identity, names, plugin, read, require, version_for
+from workspace_pair import check_host, fingerprint, identity, names, native_env, plugin, read, require, validate_host, version_for
 
 host, pack, dest, state = map(Path, sys.argv[1:])
 receipt = state / "plugin.sha256"
@@ -73,15 +73,17 @@ def check_paths(*paths):
 
 def install():
     pin(state)
+    require(not os.fstat(dirs[state]).st_mode & 0o077, state)
     fcntl.flock(dirs[state], fcntl.LOCK_EX | fcntl.LOCK_NB)
     require(dest.parent.resolve() == dest.parent, dest.parent)
     dest.parent.mkdir(parents=True, exist_ok=True)
     pin(dest.parent)
     credential = read(key)
     secret = credential[1]
-    require(re.fullmatch(b"[a-f0-9]{64}", secret), key)
+    require(not credential[0][2] & 0o077 and re.fullmatch(b"[a-f0-9]{64}", secret), key)
     core = read(binary)
     old, previous = snapshot(dest), snapshot(receipt)
+    require(previous is None or not previous[0][2] & 0o077, receipt)
     widgets = dest.parent.parent / "widgets.tsv"
     seed = old is None and not os.path.lexists(widgets)
     if seed:
@@ -113,7 +115,7 @@ def install():
     candidate = plugin(pack)
     digest = fingerprint(candidate, secret)
     check_host(host, version_for(digest))
-    subprocess.run([host, "ext", "validate", pack], check=True)
+    validate_host(host, pack)
     require(plugin(pack) == candidate, pack)
     unchanged()
     require(snapshot(dest) == old, dest)
@@ -146,9 +148,9 @@ def install():
     try:
         active = old
         if current_digest != digest:
-            env = dict(os.environ, HOME=str(work), SWITCHBLADE_HOME=str(work))
-            env.pop("SWITCHBLADE_CONTROL_SOCK", None)
-            subprocess.run([host, "ext", "install", pack, "--yes"], env=env, check=True)
+            subprocess.run([host, "ext", "install", pack, "--yes"],
+                           env=native_env(work), stdin=subprocess.DEVNULL,
+                           check=True, timeout=120)
             pin(staged.parent)
             active = plugin(staged)
             require(fingerprint(active, secret) == digest, staged)

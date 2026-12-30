@@ -17,14 +17,15 @@ if [[ "$mode" == --run ]]; then
   export PATH="$search"
   source "$root/lib/workspace-key.zsh"
   workspace_key "$state/key" || exit 1
-  unset secret
   if [[ $OSTYPE == darwin* ]]; then
     # Preserve a running owner. A lost one may only recover the original
     # comparison and deadline. A bad journal must not disable other panels.
     "$root/bin/workspace-host" power-resume "$root/.build/workstation" >/dev/null ||
       print -u2 'Power comparison unavailable. Check workspace power --text.'
   fi
-  exec "$root/.build/workstation" serve "$root" "$state/key"
+  # The non-exported shell variable is consumed through a private pipe.
+  # exec preserves the service manager's PID; no credential in argv/env.
+  exec "$root/.build/workstation" serve "$root" --key-stdin < <(print -rn -- "$secret")
 fi
 os="$(uname -s)"
 case "$os" in

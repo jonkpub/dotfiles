@@ -63,6 +63,7 @@ def main(host, tmp, port):
     launcher = tree / "lib/workspace-launcher.py"
     shutil.copyfile(ROOT / "lib/workspace-launcher.py", launcher)
     shutil.copyfile(ROOT / "lib/workspace_pair.py", tree / "lib/workspace_pair.py")
+    shutil.copyfile(ROOT / "lib/private_files.py", tree / "lib/private_files.py")
     # Compare the installed manifest against a copy with this fixture's
     # endpoint. The reserved socket never listens or accepts connections.
     endpoint = b"127.0.0.1:47651"

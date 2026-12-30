@@ -12,6 +12,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -22,33 +23,51 @@ LISTEN = "127.0.0.1"
 def exercise(home, executable, port):
     env = dict(os.environ, HOME=str(home))
     key = secrets.token_hex(32)
-    credential = home / "local.key"
+    credential = home / "key"
     credential.write_text(key)
     credential.chmod(0o600)
     chosen = home / "Projects" / "Café '1'.txt"
     chosen.parent.mkdir()
     chosen.write_text("never preview me")
-    command = [executable, "serve", ROOT, credential]
-    def denied():
-        p = subprocess.run(command, env=env, capture_output=True, timeout=3)
+    command = [executable, "serve", ROOT, "--key-stdin"]
+    key_helper = [sys.executable, "-I", ROOT / "lib/workspace-private-key.py", "--read", credential]
+
+    def denied_file():
+        p = subprocess.run(key_helper, env=env, capture_output=True, timeout=3)
+        assert p.returncode and not p.stdout and key.encode() not in p.stderr
+
+    def denied_input(value):
+        p = subprocess.run(command, input=value, env=env, capture_output=True, timeout=3)
         assert p.returncode and key.encode() not in p.stdout + p.stderr
 
     credential.chmod(0o644)
-    denied()
+    denied_file()
     credential.chmod(0o600)
     alias = home / "extra-link"
     os.link(credential, alias)
-    denied()
+    denied_file()
     alias.unlink()
     credential.rename(alias)
     credential.symlink_to(alias)
-    denied()
+    denied_file()
     credential.unlink()
     alias.rename(credential)
     credential.write_text("z" * 64)
-    denied()
+    denied_file()
+    denied_input(b"z" * 64)
+    denied_input(b"a" * 65)
+    denied_input(b"a" * 63)
     credential.write_text(key)
-    child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    old = subprocess.run([executable, "serve", ROOT, credential], env=env,
+                         capture_output=True, timeout=3)
+    assert old.returncode and key.encode() not in old.stdout + old.stderr
+    validated = subprocess.check_output(key_helper, env=env, timeout=3)
+    assert validated==key.encode()
+    child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    child.stdin.write(validated)
+    child.stdin.close()
+    child.stdin = None
 
     def call(method, op, code=200, secret=key, **extra):
         headers = {"X-Workspace-Key": secret, **extra}
