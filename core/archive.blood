@@ -1,0 +1,33 @@
+namespace workstation
+
+// Leave traversal to the descriptor walker: lstat of a deep absolute path
+// could cross a placeholder before the intermediate components are checked.
+fn archive_policy(op: str, source: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let home = home_dir()
+    if !home.starts_with("/") || home.ends_with("/") || !source.starts_with("$home/") ||
+        feature_off("files") || (op!="create" && op!="extract") { fail problem("Archive unavailable") }
+    let rel = source[home.len()+1..source.len()].clone()
+    if !local_folder(rel) || !search_allowed(rel) { fail problem("Unsafe archive location") }
+    let parts = rel.split("/")
+    let name = parts[parts.len()-1].clone()
+    let member = name.clone()
+    if op=="extract" {
+        if !name.ends_with(".zip") { fail problem("Expected a workspace ZIP") }
+        member = name[0..name.len()-4].clone()
+    }
+    let fields = member.split(".")
+    if fields.len()!=2 || (fields[1]!="txt" && fields[1]!="md") || fields[0].trim()!=fields[0] ||
+        fields[0].is_empty() || member.len()>100 { fail problem("Expected NAME.txt or NAME.md") }
+    let parent = rel[0..rel.len()-name.len()].clone()
+    let target = if op=="create" { "$member.zip" } else { "${fields[0]}-extracted.${fields[1]}" }
+    for path in [rel.clone(),"$parent${fields[0]}","$parent$member","$parent$target"] {
+        if !local_folder(path) || !search_allowed(path) || search_sensitive(path) { fail problem("Unsafe archive name") }
+        let lower = std.text.lower(path)
+        if lower.contains("api-key") || lower.contains("id_rsa") { fail problem("Sensitive archive name") }
+        for c in path.chars() {
+            if !((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) ||
+                c==32 || c==45 || c==46 || c==47 || c==95) { fail problem("Unsupported archive name") }
+        }
+    }
+    "$member\n$target\n"
+}

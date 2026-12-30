@@ -1,0 +1,229 @@
+namespace workstation
+
+// The wire format never accepts an absolute host path. Recheck every component
+// at use time, including results returned by a search utility.
+fn wire(value: str) -> str { std.enc.hex_str(std.bytes.of_str(value)) }
+fn unwire(value: str) -> str fails { std.sys.IoError } {
+    let buf = (try std.enc.hex_decode_vec(value)).ok() ?? fail problem("Invalid token")
+    (try buf.to_str()).ok() ?? fail problem("Invalid text")
+}
+
+fn browse_root(root: str,name: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    if name == "dotfiles" { return root.clone() }
+    if name == "Projects" || name == "Downloads" || name == "Desktop" || name == "Pictures" || name == "Documents" { return "${home_dir()}/$name" }
+    fail problem("Unknown location")
+}
+fn visible_path(rel: str) -> bool {
+    if !eligible(rel) { return false }
+    for part in std.text.lower(rel).split("/") {
+        if part.ends_with(".key") || part.ends_with(".pem") || part.ends_with(".p12") ||
+            part == "id_rsa" || part.starts_with("id_ed") || part.contains("password") || part.contains("token") { return false }
+    }
+    true
+}
+fn browse_path(root: str,rel: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !visible_path(rel) { fail problem("Private or invalid location") }
+    let parts = rel.split("/")
+    let path = browse_root(root,parts[0])?
+    if !(std.sys.Fs.lstat(path)?.kind is .Dir) { fail problem("Invalid root") }
+    for i in 1..parts.len() {
+        path.push("/${parts[i]}")
+        let st = std.sys.Fs.lstat(path)?
+        if !(st.kind is .Dir || (i+1 == parts.len() && st.kind is .File)) { fail problem("Redirected path") }
+    }
+    path
+}
+fn file_row(mut out: str, rel: str,dir: bool,tab: str = "") {
+    let parts = rel.split("/")
+    let title = parts[parts.len()-1].clone()
+    let kind = if dir { "Folder" } else { "File" }
+    row(mut out,"browse-0-${wire(rel)}$tab",title,rel,kind,if dir { "Browse this folder" } else { "Inspect this file" },"go")
+}
+fn directory(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) { return st.kind is .Dir }
+    false
+}
+fn text_file(path: str) -> bool {
+    for ext in [".md",".txt",".blood",".rs",".toml",".json",".ts",".js",".css",".py",".html",".zsh",".sh",".kdl",".yaml",".yml",".csv",".log"] {
+        if path.ends_with(ext) { return true }
+    }
+    false
+}
+
+fn search_files(root: str,q: str,interactive: bool = false) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if q.len() < 2 || q.len() > 224 || (q.len()>120 && q.contains(":")) ||
+        q.contains("\0") || q.starts_with("-") { fail problem("Enter a filename") }
+    if feature_off("search") { return feature_disabled("search") }
+    if q.starts_with("app:") { return appsearch_page(root,q[4..q.len()])? }
+    if indexed_query(q) { return search_index(root,q,interactive)? }
+    // Never expand an ordinary query to a recursive walk, including when
+    // the local catalog is missing, empty, damaged or awaiting repair.
+    if !q.starts_with("walk:") { return search_index(root,"index:$q",interactive)? }
+    let term = q[5..q.len()].trim()
+    if term.len()<2 || term.starts_with("-") { fail problem("Enter a filename") }
+    let out = "File search\tProjects and dotfiles"
+    let count: u64 = 0
+    for base in ["dotfiles","Projects"] {
+        let folder = browse_root(root,base)?
+        if !directory(folder) { continue }
+        let finder = if available("bfd") { "bfd" } else if available("fdfind") { "fdfind" } else { "fd" }
+        if !available(finder) {
+            row(mut out,"integrations","Install Blood tools","Build bfd for recursive search","Setup","","go")
+            return out
+        }
+        let cmd = command(finder,["--max-results","50","-F","-i","-0","-t","f","-E","node_modules","-E","target","-E","vendor","--",term.clone(),folder.clone()])
+        cmd.timeout_ns = 1500000000
+        let result = std.sys.Process.run_status(cmd)?
+        if !(result.status is .Code { code } && code == 0) { fail problem("Search unavailable") }
+        let paths: Vec<str> = []
+        let names: Vec<str> = []
+        for p in result.stdout.split("\0") {
+            if !p.starts_with("$folder/") || count + paths.len() >= 80 { continue }
+            let rel = "$base/${p[folder.len()+1..p.len()]}"
+            if !search_allowed(rel) || (try search_path(root,rel)).is_err() { continue }
+            paths.push(p.clone())
+            names.push(rel)
+        }
+        let allowed = search_access(root,paths)?
+        for i in 0..names.len() {
+            if !allowed[i] { continue }
+            file_row(mut out,names[i],false)
+            count += 1
+        }
+    }
+    if count == 0 { row(mut out,"files","No matching files","Back to locations","","","go") }
+    out
+}
+struct FolderItem {
+    key: str
+    stat: std.sys.Stat
+}
+
+fn permission_digits(bits: u16) -> str {
+    "${(bits/64)%8}${(bits/8)%8}${bits%8}"
+}
+
+fn files_page(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "files" { return location_list(root,[])? }
+    if op.starts_with("find-") { return search_files(root,unwire(op[5..op.len()])?)? }
+    if op.len()>1024 { fail problem("Invalid page") }
+    let parts = op.split("-")
+    if parts.len()==3 && parts[1]=="tree" { return file_review(root,unwire(parts[2])?)? }
+    if parts.len()==3 && parts[1]=="index" { return search_options(root,unwire(parts[2])?)? }
+    if (parts.len()==3 || parts.len()==4) && (parts[1]=="m" || parts[1]=="n") { return file_name_page(root,parts)? }
+    if parts.len()!=3 && parts.len()!=5 { fail problem("Invalid page") }
+    if parts.len()==5 && parts[1]=="home" && parts[2]=="0" { return location_list(root,parts)? }
+    let mode = folder_view(parts[1])?
+    let prefix = mode.kind.clone()
+    let page = mode.page
+    let reveal = prefix=="r" || prefix=="d"
+    let selecting = prefix=="k"
+    let target = unwire(parts[2])?
+    let rel = target.clone()
+    if reveal {
+        let item = browse_path(root,target)?
+        if !target.contains("/") || (prefix=="r" && !regular(item)) || (prefix=="d" && !directory(item)) { fail problem("Invalid selection") }
+        let segments = target.split("/")
+        rel = target[0..target.len()-segments[segments.len()-1].len()-1].clone()
+    }
+    let path = browse_path(root,rel)?
+    if selecting && !directory(path) { fail problem("Expected a folder") }
+    let out = "Files\t${cell(rel)}"
+    let levels = rel.split("/")
+    let parent = ""
+    for i in 0..levels.len()-1 {
+        if i != 0 { parent.push("/") }
+        parent.push(levels[i])
+    }
+    let links = ""
+    let tab = tab_links(root,mut links,parts)?
+    if reveal && page == 0 {
+        let names = target.split("/")
+        row(mut out,"browse-0-${parts[2]}$tab",names[names.len()-1],target,"Selected",if prefix=="d" { "Browse this folder" } else { "Inspect this file" },"go")
+    }
+    out.push(links)
+    let up = if tab.is_empty() { "files" } else { "browse-home-0$tab" }
+    row(mut out,if parent.is_empty() { up } else { "browse-0-${wire(parent)}$tab" },"Up",if parent.is_empty() { "Locations" } else { parent.clone() },"","","go")
+    if regular(path) {
+        let info = std.sys.Fs.lstat(path)?
+        let size = info.len
+        let preview = "Preview unavailable"
+        if size <= 65536 && text_file(path) && search_allowed(rel) {
+            let text = (try search_read_scoped(root,path,search_signature(info),true,"")).ok() ?? ""
+            if !text.is_empty() { preview = text.clone() }
+        }
+        row(mut out,"copy-${parts[2]}",levels[levels.len()-1],"Copy absolute path","$size bytes",preview,"control")
+        row(mut out,"info","File information",std.time.format_rfc3339(info.modified),"Mode ${permission_digits(info.mode)}","$size bytes · ${info.nlink} links · inode ${info.inode}","")
+        if text_file(path) { row(mut out,"open-${parts[2]}","Open in editor",rel,"",preview,"control") }
+        row(mut out,"browse-r0-${parts[2]}$tab","Reveal in folder",parent,"","Show this file first in its folder","go")
+        file_actions(root,mut out,rel,false,false)?
+        return out
+    }
+    let contents = std.sys.Fs.list(path)?
+    let available = regular("$root/.build/workspace-file-io") && can_mark("$rel/x")
+    let files = ""
+    if selecting {
+        if !available { fail problem("Selection unavailable") }
+        row(mut out,"browse-0-${parts[2]}$tab","Done selecting",rel,"","Keep selection and browse normally","go")
+        files = selection_toolbar(mut out)?
+    } else {
+        if available { row(mut out,"browse-k0-${wire(rel)}$tab","Select files",rel,"","Mark multiple files from this folder","go") }
+        file_actions(root,mut out,rel,true,contents.is_empty())?
+        if !feature_off("search") && search_allowed(rel) {
+            row(mut out,"browse-index-${wire(rel)}","Search settings for this folder",rel,"Opt-in","Manage local indexing and extraction.","go")
+        }
+        row(mut out,"copy-${wire(rel)}","Copy folder path",rel,"","","control")
+        if !reveal {
+            if prefix!="" { row(mut out,"browse-0-${parts[2]}$tab","Sort by name","Folders first","","","go") }
+            if prefix!="s" { row(mut out,"browse-s0-${parts[2]}$tab","Sort by size","Largest first","","","go") }
+            if prefix!="t" { row(mut out,"browse-t0-${parts[2]}$tab","Sort by date modified","Newest first","","","go") }
+        }
+    }
+    let entries: Vec<FolderItem> = []
+    for e in contents {
+        let child = "$rel/${e.name}"
+        if (reveal && child == target) || !visible_path(child) { continue }
+        let abs = "$path/${e.name}"
+        if (try std.sys.Fs.lstat(abs)) is .Ok(stat) {
+            if selecting && (!(stat.kind is .File) || stat.nlink!=1 || !can_mark(child)) { continue }
+            if stat.kind is .Dir { entries.push(FolderItem { key: "d$child", stat }) }
+            else if stat.kind is .File { entries.push(FolderItem { key: "f$child", stat }) }
+        }
+    }
+    if prefix=="s" {
+        entries.sort_by(|a: FolderItem,b: FolderItem| -> std.Ordering {
+            if a.stat.len != b.stat.len { std.Ord.cmp(b.stat.len,a.stat.len) } else { std.Ord.cmp(a.key,b.key) }
+        })
+    } else if prefix=="t" {
+        entries.sort_by(|a: FolderItem,b: FolderItem| -> std.Ordering {
+            if a.stat.modified.ns != b.stat.modified.ns { std.Ord.cmp(b.stat.modified.ns,a.stat.modified.ns) } else { std.Ord.cmp(a.key,b.key) }
+        })
+    } else { entries.sort_by(|a: FolderItem,b: FolderItem| -> std.Ordering { std.Ord.cmp(a.key,b.key) }) }
+    if page > 0 { row(mut out,"browse-$prefix${page-1}-${parts[2]}$tab","Previous page","","","","go") }
+    let i = page*60
+    while i < entries.len() && i < (page+1)*60 {
+        let item = entries[i].key.clone()
+        let child = item[1..item.len()].clone()
+        if selecting {
+            selection_item(mut out,child,entries[i].stat,files)
+        } else if !fits_tabs(child,tab) {
+            let names = child.split("/")
+            row(mut out,"browse-0-${wire(child)}",names[names.len()-1],child,"Single tab","Long path · Back returns to both tabs","go")
+        } else if prefix=="s" || prefix=="t" {
+            let names = child.split("/")
+            let badge = if prefix=="s" { "${entries[i].stat.len} bytes" } else { std.time.format_rfc3339(entries[i].stat.modified) }
+            row(mut out,"browse-0-${wire(child)}$tab",names[names.len()-1],child,badge,"","go")
+        } else { file_row(mut out,child,item.starts_with("d"),tab) }
+        i += 1
+    }
+    if i < entries.len() { row(mut out,"browse-$prefix${page+1}-${parts[2]}$tab","Next page","","","","go") }
+    out
+}
+
+test "file tokens reject traversal, hidden files and invalid encoding" {
+    assert !visible_path("Projects/../other")
+    assert !visible_path("Projects/.ssh/config")
+    assert !visible_path("Downloads/private.pem")
+    assert unwire(wire("Projects/Café/file.txt"))? == "Projects/Café/file.txt"
+    assert (try unwire("zz")).is_err()
+}

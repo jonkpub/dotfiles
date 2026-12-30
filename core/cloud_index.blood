@@ -1,0 +1,71 @@
+namespace workstation
+
+priv const INDEX_UNAVAILABLE: str = "File Provider indexing: unavailable\n"
+
+priv fn index_report(record: str) -> str {
+    if record.starts_with("section ") {
+        let report = index_counts(record[8..record.len()])
+        if report==INDEX_UNAVAILABLE { return report }
+        return "${report}Stopped after the aggregate section. Full diagnostic completion unverified.\n"
+    }
+    index_counts(record)
+}
+
+priv fn index_counts(record: str) -> str {
+    let unavailable = INDEX_UNAVAILABLE
+    if record=="timeout 0\n" || record=="timeout 1\n" {
+        let out = "File Provider indexing · iCloud Drive\nCounters: timed out\n"
+        if record=="timeout 1\n" { out.push(index_unreachable()) }
+        return out
+    }
+    if record.len()>82 || !record.ends_with("\n") { return unavailable }
+    let fields = record[0..record.len()-1].clone().split(" ")
+    if fields.len()!=9 || (fields[8]!="0" && fields[8]!="1") { return unavailable }
+    for i in 0..8 {
+        let value = fields[i]
+        if value.is_empty() || value.len()>9 || (value.len()>1 && value.starts_with("0")) { return unavailable }
+        for j in 0..value.len() {
+            if value.byte(j)<48 || value.byte(j)>57 { return unavailable }
+        }
+    }
+    let out = "File Provider indexing · iCloud Drive\n"
+    out.push("Pending: ${fields[0]} (updates: ${fields[1]}, undownloaded: ${fields[2]}, overlap: ${fields[3]}, deletions: ${fields[4]})\n")
+    out.push("Total: ${fields[5]} (donatable: ${fields[6]}, deletions: ${fields[7]})\n")
+    out.push("Indexing counters only. They do not measure sync, uploads, downloads or unique files.\n")
+    if fields[8]=="1" {
+        out.push(index_unreachable())
+    }
+    out
+}
+
+priv fn index_unreachable() -> str {
+    "Spotlight: index unreachable (-2001) reported; time unknown. Current reachability unknown.\n"
+}
+
+fn cloud_index(root: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return "File Provider indexing: macOS only\n" }
+    let reader = "$root/.build/workspace-cloud-index"
+    if root.starts_with("/") && regular(reader) {
+        let cmd = command(reader,[])
+        cmd.timeout_ns = 12000000000
+        if (try std.sys.Process.run_status(cmd)) is .Ok(result) &&
+            result.status is .Code { code } && code==0 {
+            return index_report(result.stdout)
+        }
+    }
+    index_report("")
+}
+
+test "cloud index accepts only canonical aggregate records" {
+    let unavailable = "File Provider indexing: unavailable\n"
+    for bad in ["","1 1 0 0 0 2 2 0 0","01 1 0 0 0 2 2 0 0\n","1 1 0 0 0 2 2 0 2\n","1 1 0 0 0 2 2 0 0\nPRIVATE\n","1 1 0 0 0 2 2 PRIVATE 1\n"] {
+        assert index_report(bad)==unavailable
+    }
+    assert index_report("3 2 0 0 1 2 1 1 1\n").contains("time unknown")
+    assert !index_report("0 0 0 0 0 0 0 0 0\n").contains("Spotlight")
+    assert index_report("timeout 1\n").contains("unreachable")
+    assert index_report("section timeout 1\n").contains("completion unverified")
+    assert index_report("section section timeout 1\n")==unavailable
+    assert index_report("section 1 1 0 0 0 2 2 0 0\nPRIVATE\n")==unavailable
+    assert index_report("timeout 1\nPRIVATE\n")==unavailable
+}

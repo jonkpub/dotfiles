@@ -39,9 +39,17 @@ provider-specific setup guidance; explicitly select the provider only when known
 - Never put credential values, private keys, tokens, personal-account data, or
   private host inventory into tracked configuration, generated agent context,
   prompts, logs, or public projections.
-- New agent-owned work may use the organization guidance in the system map.
-  Existing durable files and projects are moved only with an explicit preview,
-  reference/Git check, recovery path, and user approval.
+- Create new development projects and clones in `~/Projects/<area>/<project>`.
+  Use an existing relevant area, or `personal` when none is specified. Keep
+  disposable experiments in `~/Projects/_scratch/YYYY-MM-topic`. Reserve
+  `~/Documents` for personal documents. A tool's suggested folder or a chat's
+  temporary workspace does not determine the project location.
+- For new standalone work, prefer `~/dotfiles/bin/new-agent-project` with
+  `--kind project --area <area> --name <slug>` or `--kind scratch --name <slug>`.
+  Preview the destination, then add `--apply` to create it. Initialize Git for
+  new durable projects before implementation. Work in place on existing
+  projects. Move durable files only with an explicit preview, reference/Git
+  check, recovery path, and user approval.
 - Do not run a publish, install, Tailnet, cloud, or destructive action merely
   because it is available. Explain the concrete change and verify the target.
 

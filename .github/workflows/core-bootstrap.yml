@@ -1,28 +1,22 @@
 name: Core bootstrap
 
-# This becomes active when dotfiles is published as its own GitHub repository.
-# The current profile-repository subtree mirror does not expose nested workflow
-# files to GitHub Actions.
-
 on:
   push:
     paths:
       - 'AGENTS.md'
       - 'bin/**'
       - 'core/**'
+      - 'native/**'
       - 'build/**'
-      - 'dashboard/**'
-      - 'lib/**'
-      - 'dashboard.js'
       - 'bootstrap.sh'
       - 'tools.js'
       - 'project.js'
       - 'thorn.lock'
-      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
       - 'config/desktop/**'
       - 'integrations/**'
+      - 'lib/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
@@ -33,19 +27,17 @@ on:
       - 'AGENTS.md'
       - 'bin/**'
       - 'core/**'
+      - 'native/**'
       - 'build/**'
-      - 'dashboard/**'
-      - 'lib/**'
-      - 'dashboard.js'
       - 'bootstrap.sh'
       - 'tools.js'
       - 'project.js'
       - 'thorn.lock'
-      - 'package*.json'
       - 'profiles/**'
       - 'config/workstation/**'
       - 'config/desktop/**'
       - 'integrations/**'
+      - 'lib/**'
       - 'config/starship.toml'
       - 'config/atuin/**'
       - 'config/broot/**'
@@ -70,15 +62,33 @@ jobs:
           persist-credentials: false
 
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang
+        run: sudo apt-get update && sudo apt-get install --yes zsh ripgrep clang lld sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
       - name: Build and test Blood planner
         run: bin/build-core --fetch
+      - name: Test authenticated file handoff in a disposable home
+        run: python3 -I tests/reveal-service.py
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
+      - name: Build the Switchblade plugin with authenticated release discovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/build-switchblade
+      - name: Check the local service and workstation setup
+        run: |
+          export HOME="$(mktemp -d)"
+          bin/workspace-pair
+          bin/workspace-service --run &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          bin/workspace-query summary --wait
+          bin/workspace-query config | grep -q "zsh"
+          for page in health health-rollback files reveal screenshots processes startup maintenance workspaces power dictation; do
+            printf 'X-Workspace-Key: %s\n' "$(cat "$HOME/.local/share/workstation/service/key")" |
+              curl -q --noproxy '*' -fsS --header @- "http://127.0.0.1:47651/v1/$page" |
+              awk -F '\t' 'NR == 1 && NF != 2 {exit 1} NR > 1 && NF != 6 {exit 1} END {if (NR < 2) exit 1}'
+          done
+          kill -0 "$pid"
       - name: Audit workstation policy
-        run: npm ci --ignore-scripts && npm test
+        run: bin/dev-stack doctor --json
 
       - name: Validate and test the portable core
         run: |
@@ -86,19 +96,19 @@ jobs:
           python3 -m unittest discover -s environments -p 'test_transfuse.py'
           python3 -m unittest discover -s environments -p 'test_bleed_setup.py'
           python3 -m unittest discover -s environments -p 'test_storage_contract.py'
-          for script in bin/* tests/*.zsh; do
-            if [[ "$script" != bin/dev-stack ]]; then zsh -n "$script"; fi
+          for script in bin/* lib/*.zsh tests/*.zsh tests/fixtures/*.zsh; do
+            zsh -n "$script"
           done
           bash -n bootstrap.sh
           bash -n profiles/common/bash/workflow.bash
           bash -n profiles/common/blood.sh
           zsh -n profiles/common/blood.sh
-          for suite in tests/*.zsh; do zsh "$suite"; done
+          for suite in tests/*.zsh; do echo "Running $suite"; zsh "$suite"; done
 
   macos-private-files:
     name: macOS private-file safety
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -108,7 +118,12 @@ jobs:
         run: bin/build-core --fetch
 
       - name: Install test dependencies
-        run: command -v rg >/dev/null || brew install ripgrep
+        run: |
+          command -v rg >/dev/null || brew install ripgrep
+          if ! sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body);'; then
+            brew list --versions sqlite >/dev/null || brew install sqlite
+            echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Validate native descriptor and ACL behavior
         run: |
@@ -120,3 +135,15 @@ jobs:
           zsh tests/agent-context-test.zsh
           zsh tests/new-agent-project-test.zsh
           zsh tests/install-core-test.zsh
+
+      - name: Verify native desktop adapters and power upgrades
+        run: |
+          # Search requires list permission on every ancestor of a fixture.
+          # Use the runner's own canonical workspace for these synthetic homes.
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          sqlite3 --version
+          for suite in tests/{power*,cloud*,dependencies,window,reveal,launcher-scope,plugin-upgrade,archive,parity,appsearch,transfer,large-transfer,file*,navigation,routing,search-metadata,search-events,search-stream,search-grants}-test.zsh; do
+            echo "Running $suite"
+            zsh "$suite"
+          done
+          python3 -I tests/reveal-service.py

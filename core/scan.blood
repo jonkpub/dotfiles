@@ -1,0 +1,137 @@
+namespace workstation
+
+// Paths and cache keys stay in the host. Return one slot per input, including
+// files without references, so a cold index needs only one process per batch.
+@derive(std.Json)
+struct SourceFile { language: str, text: str }
+
+fn index_batch(input: str) -> str {
+    try {
+        let files = std.json.decode<Vec<SourceFile>>(input)?
+        let results = Vec.new<Vec<Reference>>()
+        for file in files { results.push(references(file.language, file.text)) }
+        std.json.encode(results)
+    } catch { std.json.Bad { .. } => "invalid source batch" }
+}
+
+@derive(std.Json)
+struct PatchQuery { patch: str, symbols: Vec<str> }
+
+@derive(std.Json)
+struct PatchLine { file: u64, line: u64, removed: bool, text: str, other: str }
+
+@derive(std.Json)
+struct PatchResult { files: u64, changes: Vec<PatchLine> }
+
+// Git -U0 omits a count only for a single line. Do not infer a replacement
+// for a deletion, an insertion or a many-to-many edit.
+fn patch_start(field: str) -> u64 {
+    if field.len() < 2 { return 0 }
+    let parts = field[1..field.len()].clone().split(",")
+    try { std.num.parse_u64(parts[0])? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+// Consume each requested symbol once. Most patches have only a handful of
+// hits. Avoid sending the entire diff back to the host for exact watches.
+fn patch_take(row: str, mut pending: Set<str>) -> bool {
+    let count = pending.len()
+    let start: u64 = 0
+    for end in 0..=row.len() {
+        if end < row.len() && token_byte(row.byte(end)) { continue }
+        let last = symbol_end(row, start, end)
+        if last > start { pending.remove(row[start..last]) }
+        start = end + 1
+    }
+    pending.len() != count
+}
+
+fn patch_output(files: u64, move changes: Vec<PatchLine>, symbols: Vec<str>) -> str {
+    // Manual phrases need the host's Unicode normalization.
+    if symbols.is_empty() {
+        return std.json.encode(PatchResult { files: files, changes: move changes })
+    }
+    let pending = Set.new<str>()
+    for s in symbols { pending.insert(s.clone()) }
+    let selected = Vec.new<PatchLine>()
+    for removed in [false, true] {
+        for change in changes {
+            if pending.len() == 0 { break }
+            if change.removed == removed && patch_take(change.text, mut pending) {
+                selected.push(change.clone())
+            }
+        }
+    }
+    std.json.encode(PatchResult { files: files, changes: move selected })
+}
+
+fn patch_input(input: str) -> str {
+    try {
+        let query = std.json.decode<PatchQuery>(input)?
+        parse_patch(query.patch, query.symbols)
+    } catch { std.json.Bad { .. } => "invalid patch query" }
+}
+
+fn parse_patch(input: str, symbols: Vec<str>) -> str {
+    let changes = Vec.new<PatchLine>()
+    let files: u64 = 0
+    let old: u64 = 0
+    let next: u64 = 0
+    let pair = false
+    let previous = ""
+    for row in input.lines() {
+        if row.starts_with("diff --git ") {
+            files += 1
+            old = 0
+            next = 0
+            pair = false
+        } else if row.starts_with("@@ -") {
+            let fields = row.split(" ")
+            if files == 0 || fields.len() < 4 || !fields[2].starts_with("+") || fields[3] != "@@" {
+                return "invalid hunk"
+            }
+            old = patch_start(fields[1])
+            next = patch_start(fields[2])
+            pair = !fields[1].contains(",") && !fields[2].contains(",")
+            previous = ""
+        } else if old != 0 || next != 0 {
+            let removed = row.starts_with("-")
+            if !removed && !row.starts_with("+") { continue }
+            let number = if removed { old } else { next }
+            if number == 0 { return "invalid line number" }
+            if removed { old += 1 } else { next += 1 }
+            let text = row[1..row.len()].clone().trim()
+            if text.is_empty() { continue }
+            if changes.len() >= 200000 { return "patch exceeds line limit" }
+            let other = if pair && !removed { previous.clone() } else { "" }
+            if pair && removed { previous = text.clone() }
+            if !other.is_empty() { changes[changes.len()-1].other = text.clone() }
+            changes.push(PatchLine { file: files-1, line: number, removed: removed, text: text, other: other })
+        }
+    }
+    patch_output(files, move changes, symbols)
+}
+
+test "a batch keeps empty slots and separates languages" {
+    assert index_batch(r#"[{"language":"blood","text":"// ui.run()"},{"language":"rune","text":"rune::run()"}]"#) ==
+        r#"[[],[{"symbol":"rune::run","line":1}]]"#
+}
+
+test "patch file boundaries, single edits and added content resembling headers" {
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -5 +9 @@\n-old\n+new\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -0,0 +1,2 @@\n+\n+++ y\n"
+    let out = parse_patch(patch, [])
+    assert out.contains(r#"{"file":0,"line":5,"removed":true,"text":"old","other":"new"}"#)
+    assert out.contains(r#"{"file":0,"line":9,"removed":false,"text":"new","other":"old"}"#)
+    assert out.contains(r#"{"file":1,"line":2,"removed":false,"text":"++ y","other":""}"#)
+}
+
+test "exact candidates keep current definitions and first removed-only evidence" {
+    let patch = "diff --git a/x b/x\n@@ -1,2 +1,2 @@\n-ui.run()\n-ui.old()\n+ui.runner()\n+ui.run().\n"
+    let out = parse_patch(patch, ["ui.run", "ui.old"])
+    assert out.contains(r#""removed":false,"text":"ui.run().""#)
+    assert out.contains(r#""removed":true,"text":"ui.old()""#)
+    assert !out.contains("ui.runner")
+    assert !out.contains(r#""removed":true,"text":"ui.run()""#)
+}

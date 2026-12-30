@@ -21,7 +21,7 @@ GUIDANCE = {
     'codex': 'Use the rendered setup shell command in the environment setup field. A missing ~/.codex/AGENTS.md can link to the shared context. Ensure the runtime shell sees ~/.local/bin and reads project AGENTS.md.',
     'antigravity': 'Use /env-setup, the project setup script, or render antigravity into the project-owned .agents/environment.json. A missing ~/.gemini/GEMINI.md can import home AGENTS.md; restart the agent and verify its project context.',
 }
-TOOLS = ('git', 'curl', 'bash', 'zsh', 'shasum', 'tar', 'clang', 'cc', 'python3', 'node', 'npm', 'blood', 'thorn', 'casket', 'opencode')
+TOOLS = ('git', 'curl', 'bash', 'zsh', 'shasum', 'tar', 'clang', 'cc', 'python3', 'sqlite3', 'blood', 'thorn', 'casket', 'opencode')
 
 
 def inspect(which=shutil.which, system=None, machine=None, glibc=None, uid=None, sudo_ok=None):
@@ -33,7 +33,7 @@ def inspect(which=shutil.which, system=None, machine=None, glibc=None, uid=None,
     candidates = [p for p, cmds in COMMANDS.items() if any(which(cmd) for cmd in cmds)]
     # Deliberately do not treat secrets, arbitrary env values, or an installed
     # client as proof of which harness is orchestrating the session.
-    missing = [t for t in ('git','curl','bash','zsh','shasum','tar','clang','cc','python3') if not available[t]]
+    missing = [t for t in ('git','curl','bash','zsh','shasum','tar','clang','cc','python3','sqlite3') if not available[t]]
     if sudo_ok is None:
         sudo_ok = False
         if uid != 0 and which('sudo') and missing:

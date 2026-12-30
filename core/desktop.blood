@@ -1,0 +1,258 @@
+namespace workstation
+
+fn available(name: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let env = std.sys.Env.var("PATH") ?? ""
+    for dir in env.split(":") {
+        if !dir.starts_with("/") { continue }
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name"))) is .Ok(s) &&
+            s.kind is .File && (s.mode & 73) != 0 { return true }
+    }
+    false
+}
+
+fn platform() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .MacOs { return "darwin" }
+    if exists("/usr/share/omarchy") || available("omarchy") { "omarchy" } else { "linux" }
+}
+
+@derive(std.Json)
+struct Config { title: str, detail: str, proof: str, badge: str }
+
+fn configs(root: str, os: str) -> Vec<Config> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Config> = []
+    for line in links(os).lines() {
+        let parts = line.split("|")
+        if parts.len() != 3 { continue }
+        let names = parts[0].split("/")
+        let key = std.text.lower(std.text.trim_matches(names[names.len()-1],".").split(".")[0])
+        let title = match key {
+            "gitconfig" => "git", "config" => "atuin", "conf" => "broot", "verbs" => "broot-verbs", _ => key.clone()
+        }
+        let dest = "${home_dir()}/${parts[1]}"
+        let target = (try std.sys.Fs.read_link(dest)).ok() ?? ""
+        let badge = if !exists(dest) { "Unlinked" } else if target == "$root/${parts[0]}" { "Linked" } else { "Local" }
+        out.push(Config { title:title.clone(),detail:parts[2].clone(),proof:parts[0].clone(),badge:badge.clone() })
+    }
+    out.push(Config {title:"opencode",detail:"OpenCode terminal settings",proof:"config/desktop/opencode.json",badge:"Optional"})
+    out.push(Config {title:"hex",detail:"Hex vocabulary",proof:"config/desktop/hex.txt",badge:"Optional"})
+    if os != "darwin" { out.push(Config {title:"niri",detail:"Niri shortcuts",proof:"config/desktop/niri.kdl",badge:"Optional"}) }
+    move out
+}
+
+fn version_token(text: str) -> str {
+    for part in std.text.replace(text,"\n"," ").split(" ") {
+        let s = if part.starts_with("v") { part[1..part.len()].clone() } else { part.clone() }
+        let end: u64 = 0
+        while end < s.len() && ((s.byte(end) >= 48 && s.byte(end) <= 57) || s.byte(end) == 46) { end += 1 }
+        if end < 3 || !s[0..end].contains(".") || s.len()>64 { continue }
+        // Keep qualifiers such as "-dev" so they cannot compare equal
+        // to a stable release. Discard arbitrary trailing command output.
+        let valid = true
+        for c in s.chars() {
+            if c == 46 || c == 45 || c == 43 || (c>=48 && c<=57) ||
+                (c>=65 && c<=90) || (c>=97 && c<=122) { continue }
+            valid = false
+        }
+        if valid { return s.clone() }
+    }
+    ""
+}
+
+fn inventory(root: str,db: Monitor) -> Vec<Map<str, std.json.Value>> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let rows: Vec<Map<str, std.json.Value>> = []
+    let tap = db.sources.get_cloned("homebrew-tap") ?? Map.new()
+    let formulas = nested(tap,"releases")
+    let common = "$root/profiles/common"
+    let passed = (try process("/bin/bash",["$common/blood.sh","--report",common.clone()])).ok() ?? ""
+    for name in tools().split(" ") {
+        let t = Map.new<str,std.json.Value>()
+        let found = available(name)
+        let launcher = name == "graft" || name == "darkline-desktop" || name == "dotfiles-route"
+        let ver = ""
+        if found && !launcher {
+            let cmd = command(name,["--version"])
+            cmd.timeout_ns = 3000000000
+            if (try std.sys.Process.run_status(cmd)) is .Ok(result) && result.status is .Code { code } && code == 0 {
+                ver = version_token(if result.stdout.is_empty() { result.stderr.clone() } else { result.stdout.clone() })
+            }
+        }
+        let pin = if name == "blood" { "0.0.26" } else if name == "thorn" { "0.3.12" } else { "" }
+        let old = match name {
+            "bgrep" => "rg", "bfd" => "fd", "bdu" => "du", "bjq" => "jq",
+            "bawk" => "awk", "bdiff" => "diff", "bsort" => "sort", _ => ""
+        }
+        let src = db.sources.get_cloned(name) ?? Map.new()
+        let ok = passed.split("\n").contains("$old $name")
+        let status = if !found { "Missing" } else if launcher { "Available" } else if ver.is_empty() { "Unverified" }
+            else if !pin.is_empty() && ver != pin { "Pin mismatch" }
+            else if !old.is_empty() && !ok { "Keep original" }
+            else if name == "bjq" || name == "bawk" { "Preview" }
+            else if !old.is_empty() { "Ready" } else if !pin.is_empty() { "Pinned" } else { "Installed" }
+        put(mut t,"name",name)
+        put(mut t,"status",status)
+        put(mut t,"version",ver)
+        put(mut t,"pinned",pin)
+        put(mut t,"replacement",old)
+        put(mut t,"release",val(src,"release"))
+        put(mut t,"formula",val(formulas,name))
+        t.insert("available",json_of(found))
+        t.insert("compatible",json_of(ok))
+        t.insert("stale",json_of(flag(src,"releaseError") || !val(tap,"error").is_empty() || !val(src,"error").is_empty()))
+        rows.push(move t)
+    }
+    move rows
+}
+
+fn cell(s: str) -> str {
+    let clean = ""
+    let start: u64 = 0
+    let clipped = prefix(s,480)
+    for i in 0..clipped.len() {
+        if clipped.byte(i) < 32 || clipped.byte(i) == 127 {
+            clean.push(clipped[start..i])
+            clean.push(" ")
+            start = i+1
+        }
+    }
+    clean.push(clipped[start..clipped.len()])
+    for control in ["\u{202a}","\u{202b}","\u{202c}","\u{202d}","\u{202e}","\u{2066}","\u{2067}","\u{2068}","\u{2069}"] {
+        clean = std.text.replace(clean,control,"")
+    }
+    clean
+}
+
+fn row(mut out: str,id: str,title: str,sub: str,badge: str,detail: str,action: str) {
+    // Never clip an action token into a different valid path.
+    if id.len() > 1024 || id.contains("\t") || id.contains("\n") || id.contains("\r") { return }
+    out.push("\n$id\t${cell(title)}\t${cell(sub)}\t${cell(badge)}\t${cell(detail)}\t$action")
+}
+
+fn integrations(os: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let list = ""
+    // These workflows require separate license or source-build decisions.
+    // Show the preview command without exposing an install action.
+    row(mut list,"transfuse","Transfuse","workspace apps --only transfuse","License opt-in","Preview local synthetic HTTP fixtures in the terminal.","")
+    row(mut list,"bleed","Bleed","workspace apps --only bleed","Source build","Preview local design tools in the terminal.","")
+    let linux = os != "darwin"
+    let home = home_dir()
+    let scheduled = exists("$home/Library/LaunchAgents/org.jonkpub.dev-stack.plist") ||
+        exists("$home/.config/autostart/org.jonkpub.dev-stack.desktop") || exists("$home/.config/systemd/user/org.jonkpub.dev-stack.timer")
+    for spec in [
+        "opencode|OpenCode|Repo defaults,Dark,Light|Terminal appearance",
+        "hex|Hex|Keep settings,Hold,Toggle|Local dictation shortcut",
+        "darkline|Darkline|Reader + CLI,CLI only|Read PDFs",
+        "blood|Blood tools|Build|Build the pinned CLI utilities",
+        "graft|Graft|Install|Git desktop client",
+        "netwatch|Netwatch|Install|Local route checks",
+        "niri|Niri shortcuts|Include|Add the optional Niri shortcut file",
+        "daily|Daily sync|Enable,Disable|Daily upstream and system map refresh"
+    ] {
+        let f = spec.split("|")
+        let app = f[0].clone()
+        if !linux && (app == "darkline" || app == "niri") { continue }
+        let found = if app == "daily" { scheduled } else if app == "netwatch" { available("dotfiles-route") }
+            else if app == "blood" { available("bgrep") } else { available(app) }
+        let modes = f[2].split(",")
+        for i in 0..modes.len() {
+            if app == "daily" && i == 1 && !scheduled { continue }
+            row(mut list,"$app-$i",f[1],modes[i],if found { "Available" } else { "Install" },f[3],"install")
+        }
+    }
+    list
+}
+
+fn view_page(root: str,op: str,db: Monitor,r: Report) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let os = platform()
+    let current: u64 = 0
+    for s in r.sources { if source_status(s) == "Up to date" { current += 1 } }
+    let attention = r.sources.len()-current
+    let health = if r.stale || attention > 0 { "Check sync" } else { "Current" }
+    let count = "${r.findings.len()} open"
+    let system = if os == "darwin" { "macOS" } else if os == "omarchy" { "Omarchy" } else { "Linux" }
+    let out = "$count\t$system · $health"
+    let size = out.len()
+    if op == "summary" { return out }
+    if op == "status" {
+        let pending: u64 = 0
+        let last = ""
+        for src in r.sources {
+            if flag(src,"pending") { pending += 1 }
+            if val(src,"synced") > last { last = val(src,"synced") }
+        }
+        let activity = (try read_file("${home_dir()}/.local/share/workstation/activity")).ok() ?? "Ready"
+        // Keep the dashboard cheap. Version probes only run inside Toolbelt.
+        let installed: u64 = 0
+        let names = tools().split(" ")
+        for name in names { if available(name) { installed += 1 } }
+        let managed: u64 = 0
+        let linked: u64 = 0
+        for item in configs(root,os) {
+            if item.badge != "Optional" { managed += 1 }
+            if item.badge == "Linked" { linked += 1 }
+        }
+        let paused: u64 = 0
+        for feature in ["power","files","search"] { if feature_off(feature) { paused += 1 } }
+        let features = if paused == 0 { "3/3 enabled" } else { "$paused paused" }
+        row(mut out,"health","System Health","Power, Files, Search, resource use, dependencies and rollback",features,"","go")
+        row(mut out,"toolchain","Toolbelt","Installed tools, toolchain versions and pins","$installed of ${names.len()}","","go")
+        row(mut out,"attention","Out of sync","Stale sources and pending reviews",source_count(attention),"","go")
+        row(mut out,"sync","Sync upstreams",if last.is_empty() { "Never synced" } else { prefix(last,19) },activity.trim(),"Refresh enrolled projects and skill metadata.","sync")
+        row(mut out,"config","Configuration","Inspect links and open files","$linked/$managed linked","","go")
+        row(mut out,"current","Up to date","Recently synced upstreams",source_count(current),"","go")
+        row(mut out,"upstreams","Upstreams","Revisions and skill reviews","$pending pending","","go")
+        row(mut out,"projects","Projects","Enrolled repositories","${r.projects.len()} enrolled","","go")
+        row(mut out,"review","Review","To-dos and findings",count,"","go")
+        row(mut out,"todos","To-dos","Local checklist","Local list","","go")
+        row(mut out,"apps","Apps","Launch system applications",if feature_off("search") { "Paused" } else { "Find an app" },"","go")
+        row(mut out,"files","Files","Browse, search and manage folders",file_card().split("\t")[0],"","go")
+        row(mut out,"screenshots","Screenshots","Search approved folders","Image search","","go")
+        row(mut out,"workspaces","Workspaces","Switch desktop and focus windows","Window focus","","go")
+        row(mut out,"dictation","Dictation","Hex voice controls","Voice input","","go")
+        row(mut out,"power","Power","Keep awake sessions and triggers",power_card(root).split("\t")[0],"","go")
+        row(mut out,"processes","Processes","CPU and memory","CPU & memory","","go")
+        row(mut out,"startup","Startup","Services and startup items","Login items","","go")
+        row(mut out,"integrations","Integrations","Apps, desktop settings and scheduling","Desktop apps","","go")
+        row(mut out,"maintenance","Maintenance","Cache usage and scheduled sync","Cache & sync","","go")
+    } else if op == "config" {
+        for c in configs(root,os) { row(mut out,c.title,c.title,c.detail,c.badge,c.proof,"edit") }
+    } else if op == "integrations" { out.push(integrations(os)) }
+    else if op == "toolchain" {
+        for t in inventory(root,db)? { tool_row(mut out,t,r) }
+    } else if op == "projects" {
+        for p in r.projects {
+            let n: u64 = 0
+            for f in r.findings { if val(f,"project") == val(p,"id") { n += 1 } }
+            row(mut out,val(p,"id"),val(p,"name"),val(p,"error"),"${amount(p,"references")} references","$n open findings","")
+        }
+    } else if op == "upstreams" || op == "current" || op == "attention" {
+        for s in r.sources {
+            let name = val(s,"name")
+            let badge = source_status(s)
+            if op == "current" && badge != "Up to date" || op == "attention" && badge == "Up to date" { continue }
+            let when = if val(s,"synced").is_empty() { "No snapshot" } else { prefix(val(s,"synced"),10) }
+            let proof = source_detail(s,badge)
+            row(mut out,name,"anomalyco/$name",when,badge,proof,"")
+        }
+        if size == out.len() && op == "attention" { row(mut out,"current","All sources up to date","See recently synced sources","","","go") }
+        if size == out.len() && op == "current" { row(mut out,"attention","No verified sources yet","Check sync and reviews","","","go") }
+    } else if op == "review" || op.starts_with("review-") {
+        let page = if op == "review" { 0u64 } else { as_num(op[7..op.len()]) }
+        if page > 1000000 { fail problem("Invalid page") }
+        if page > 0 { row(mut out,"review-${page-1}","Previous page","","","","go") }
+        let index: u64 = 0
+        for automatic in [false,true] {
+            for f in r.findings {
+                if flag(f,"automatic") != automatic { continue }
+                index += 1
+                if index <= 10*page || index > 10*page+10 { continue }
+                let c = nested(f,"change")
+                let detail = "${val(c,"kind")} · ${val(f,"review")} · ${val(c,"path")} · ${val(c,"old")} → ${val(c,"next")} · ${val(f,"evidence")}"
+                let title = if val(f,"symbol").is_empty() { val(f,"keyword") } else { val(f,"symbol") }
+                row(mut out,val(f,"id"),title,"${val(f,"name")} · ${val(f,"implementation")}",val(f,"source"),detail,"review")
+            }
+        }
+        if index > 10*page+10 { row(mut out,"review-${page+1}","Next page","","","","go") }
+    } else { fail problem("Unknown view") }
+    if size == out.len() { row(mut out,"empty","Nothing to show","","","","") }
+    out
+}

@@ -19,5 +19,7 @@ trap 'rm -rf -- "$work"' EXIT
 curl --proto '=https' --proto-redir '=https' -fsSL \
   "https://github.com/anomalyco/blood/releases/download/v0.0.26/$archive" -o "$work/$archive"
 grep -F "  $archive" "$root/core/SHA256SUMS" > "$work/sum"
-(cd "$work" && shasum -a 256 -c sum && tar -xzf "$archive")
+verify=(shasum -a 256)
+if (( $+commands[sha256sum] )); then verify=(sha256sum); fi
+(cd "$work" && "${verify[@]}" -c sum && tar -xzf "$archive")
 PATH="$work:$PATH" "$@"

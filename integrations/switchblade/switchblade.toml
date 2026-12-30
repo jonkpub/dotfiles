@@ -1,0 +1,199 @@
+schema = 2
+abi = 1
+slug = "dotfiles"
+title = "Dotfiles"
+version = "0.9.0"
+icon = "square.grid.2x2.fill"
+tint = "teal"
+wasm = "plugin.wasm"
+
+[capabilities]
+sensitive = true
+store = true
+http = ["http://127.0.0.1:47651"]
+notify = true
+
+[[commands]]
+name = "status"
+title = "Dotfiles System"
+mode = "view"
+icon = "square.grid.2x2.fill"
+tint = "teal"
+keywords = ["workspace", "status", "dashboard", "health", "sync", "toolbelt", "updates", "toolchain", "configs", "integrations"]
+
+[[widgets]]
+name = "apps"
+title = "Apps"
+refresh_s = 120
+
+[[widgets]]
+name = "review"
+title = "Review"
+refresh_s = 60
+
+[[widgets]]
+name = "summary"
+title = "System"
+refresh_s = 60
+
+[[widgets]]
+name = "todos"
+title = "To-dos"
+refresh_s = 60
+
+[[widgets]]
+name = "catalog"
+title = "File index"
+refresh_s = 120
+
+[[widgets]]
+name = "sessions"
+title = "Power"
+refresh_s = 60
+
+[[commands]]
+name = "todos"
+title = "Dotfiles To-dos"
+mode = "view"
+icon = "checkmark.circle"
+tint = "purple"
+keywords = ["todo", "tasks", "checklist", "to do"]
+
+[[commands]]
+name = "apps"
+title = "Dotfiles Apps"
+mode = "view"
+icon = "square.grid.2x2.fill"
+tint = "blue"
+keywords = ["applications", "launcher", "system apps"]
+
+[[commands]]
+name = "filenames"
+title = "Dotfiles Filename Previews"
+mode = "inline"
+icon = "doc.text.magnifyingglass"
+tint = "teal"
+
+[[commands]]
+name = "review"
+title = "Dotfiles Review"
+mode = "view"
+icon = "tray.full"
+tint = "amber"
+keywords = ["tasks", "attention", "inbox", "findings", "todo"]
+
+[[commands]]
+name = "projects"
+title = "Dotfiles Projects"
+mode = "view"
+icon = "square.stack.3d.up.fill"
+tint = "blue"
+
+[[commands]]
+name = "upstreams"
+title = "Dotfiles Upstreams"
+mode = "view"
+icon = "arrow.triangle.branch"
+tint = "purple"
+
+[[commands]]
+name = "config"
+title = "Dotfiles Config"
+mode = "view"
+icon = "slider.horizontal.3"
+tint = "teal"
+
+[[commands]]
+name = "integrations"
+title = "Dotfiles Integrations"
+mode = "view"
+icon = "puzzlepiece.extension.fill"
+tint = "purple"
+
+[[commands]]
+name = "toolchain"
+title = "Dotfiles Toolbelt"
+mode = "view"
+icon = "wrench.and.screwdriver"
+tint = "blue"
+keywords = ["toolchain", "software", "versions", "installed", "updates"]
+
+[[commands]]
+name = "files"
+title = "Dotfiles Files"
+mode = "view"
+icon = "folder.fill"
+tint = "blue"
+keywords = ["browse", "search", "screenshots", "rename", "folders", "preview", "applications", "tabs"]
+
+[[commands]]
+name = "reveal"
+title = "Dotfiles Reveal"
+mode = "view"
+icon = "magnifyingglass"
+tint = "blue"
+keywords = ["selection", "folder", "file manager"]
+
+[[commands]]
+name = "processes"
+title = "Dotfiles Processes"
+mode = "view"
+icon = "cpu.fill"
+tint = "purple"
+keywords = ["cpu and memory"]
+
+[[commands]]
+name = "workspaces"
+title = "Dotfiles Workspaces"
+mode = "view"
+icon = "macwindow.on.rectangle"
+tint = "teal"
+keywords = ["switch desktop and focus windows"]
+
+[[commands]]
+name = "power"
+title = "Dotfiles Power"
+mode = "view"
+icon = "bolt.fill"
+tint = "amber"
+keywords = ["awake", "display", "sleep", "timer", "power"]
+
+[[commands]]
+name = "health"
+title = "Dotfiles Health"
+mode = "view"
+icon = "heart"
+tint = "green"
+keywords = ["system health", "rollback", "CPU", "memory", "dependencies"]
+
+[[commands]]
+name = "maintenance"
+title = "Dotfiles Maintenance"
+mode = "view"
+icon = "internaldrive.fill"
+tint = "teal"
+keywords = ["cache usage and scheduled sync"]
+
+[[commands]]
+name = "startup"
+title = "Dotfiles Startup"
+mode = "view"
+icon = "power"
+tint = "blue"
+keywords = ["services and startup items"]
+
+[[commands]]
+name = "dictation"
+title = "Dotfiles Dictation"
+mode = "view"
+icon = "waveform"
+tint = "amber"
+keywords = ["hex voice controls"]
+
+[[commands]]
+name = "screenshots"
+title = "Dotfiles Screenshots"
+mode = "view"
+icon = "camera.viewfinder"
+tint = "purple"
+keywords = ["capture", "screenshot", "indexed images"]

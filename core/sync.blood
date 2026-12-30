@@ -1,0 +1,195 @@
+namespace workstation
+
+fn link_path(path: str) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 47 || b == 46 || b == 95 || b == 45 {
+            out.push(path[i..i+1])
+        } else {
+            let encoded = std.enc.hex_str([b])
+            out.push("%$encoded")
+        }
+    }
+    out
+}
+
+fn findings(p: Map<str, std.json.Value>, name: str, before: str, rev: str, watches: Vec<Watch>, hits: Map<str,Evidence>) -> Vec<Map<str, std.json.Value>> {
+    let rows: Vec<Map<str, std.json.Value>> = []
+    for w in watches {
+        if w.upstream != name { continue }
+        for keyword in w.keywords {
+            let key = if w.automatic { keyword.clone() } else { std.text.lower(keyword) }
+            let hit = hits.get_cloned(hit_key(w.automatic,key)) ?? continue
+            let r = hit.row
+            let marker = if r.removed { "removed\0" } else { "" }
+            let pid = val(p,"id")
+            let hash = sha("$pid\0${w.id}\0${std.text.lower(key)}\0${hit.path}\0$marker${r.text}")
+            let kind = if r.removed { "Removed line" } else if std.text.lower(r.text).contains("deprecat") || std.text.lower(r.text).contains("obsolete") { "Deprecation mention" }
+                else if hit.path.ends_with(".md") || hit.path.ends_with("/guide_data.blood") { "Documentation" } else if hit.path.contains("test") { "Test change" }
+                else if r.other.is_empty() { "Added line" } else { "Edited line" }
+            let change = Map.new<str,std.json.Value>()
+            put(mut change,"kind",kind)
+            put(mut change,"path",hit.path)
+            if r.removed { put(mut change,"revision",before) } else { put(mut change,"revision",rev) }
+            number(mut change,"line",r.line)
+            put(mut change,"old",prefix(if r.removed { r.text.clone() } else { r.other.clone() },400))
+            put(mut change,"next",prefix(if r.removed { r.other.clone() } else { r.text.clone() },400))
+            let f = Map.new<str,std.json.Value>()
+            put(mut f,"id",prefix(hash,20))
+            put(mut f,"project",pid)
+            put(mut f,"name",val(p,"name"))
+            put(mut f,"watch",w.id)
+            put(mut f,"implementation",w.implementation)
+            put(mut f,"reason",w.reason)
+            put(mut f,"symbol",w.symbol)
+            if w.automatic { put(mut f,"review","Compare the upstream change with the local use before updating.") }
+            else { put(mut f,"review",w.review_when) }
+            if w.line > 0 { number(mut f,"localLine",w.line) }
+            f.insert("automatic",json_of(w.automatic))
+            let link = link_path(hit.path)
+            if r.removed { put(mut f,"evidence","https://github.com/anomalyco/$name/blob/$before/$link#L${r.line}") }
+            else { put(mut f,"evidence","https://github.com/anomalyco/$name/blob/$rev/$link#L${r.line}") }
+            f.insert("change",json_of(change))
+            put(mut f,"source",name)
+            put(mut f,"keyword",key)
+            put(mut f,"before",before)
+            put(mut f,"sha",rev)
+            put(mut f,"confidence","low")
+            put(mut f,"state","open")
+            rows.push(move f)
+        }
+    }
+    move rows
+}
+
+fn add_rows(mut db: Monitor, rows: Vec<Map<str, std.json.Value>>) {
+    let seen = Set.new<str>()
+    for f in db.findings { seen.insert(val(f,"id")) }
+    for f in rows { if seen.insert(val(f,"id")) { db.findings.push(f.clone()) } }
+}
+
+fn sync_one(mut db: Monitor,name: str,indexes: Map<str,Vec<Watch>>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let src = fetch_source(name,db.sources.get_cloned(name) ?? Map.new())?
+    let rev = val(src,"sha")
+    let staged: Vec<Map<str, std.json.Value>> = []
+    // Group by cursor so projects at the same revision share one Git diff.
+    let cursors = Set.new<str>()
+    for project in db.projects {
+        let before = val(nested(project,"cursors"),name)
+        if !indexes.contains(val(project,"id")) || !cursors.insert(before.clone()) { continue }
+        let combined: Vec<Watch> = []
+        for p in db.projects {
+            if val(nested(p,"cursors"),name) != before { continue }
+            let watches = indexes.get_cloned(val(p,"id")) ?? continue
+            for w in watches { if w.upstream == name { combined.push(w.clone()) } }
+        }
+        let hits = find_changes(name,before,rev,combined)?
+        for p in db.projects {
+            if val(nested(p,"cursors"),name) != before { continue }
+            let watches = indexes.get_cloned(val(p,"id")) ?? continue
+            for f in findings(p,name,before,rev,watches,hits) { staged.push(f.clone()) }
+        }
+    }
+    // Publish all hits for the revision before advancing any cursor.
+    add_rows(mut db,staged)
+    for i in 0..db.projects.len() {
+        if !indexes.contains(val(db.projects[i],"id")) { continue }
+        let cursors = nested(db.projects[i],"cursors")
+        put(mut cursors,name,rev)
+        db.projects[i].insert("cursors",json_of(cursors))
+    }
+    db.sources.insert(name.clone(),move src)
+}
+
+fn synchronize(mut db: Monitor,selected: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let indexes = Map.new<str,Vec<Watch>>()
+    let found = selected.is_empty()
+    for i in 0..db.projects.len() {
+        let pid = val(db.projects[i],"id")
+        if !selected.is_empty() && selected != pid { continue }
+        found = true
+        let indexed = try watch_index(db.projects[i]); match indexed {
+            .Err(_) => put(mut db.projects[i],"error","Index failed. Check root, watch targets and btoml."),
+            .Ok(ws) => {
+                let lines = Map.new<str,u64>()
+                for w in ws { lines.insert(w.id.clone(),w.line) }
+                for j in 0..db.findings.len() {
+                    if val(db.findings[j],"project") != pid { continue }
+                    let watch = val(db.findings[j],"watch")
+                    if flag(db.findings[j],"automatic") || (!db.findings[j].contains("automatic") && watch.starts_with("ref-") && val(db.findings[j],"reason") == "Qualified reference found in project source") {
+                        db.findings[j].insert("absent",json_of(!lines.contains(watch)))
+                    }
+                    if lines.get_cloned(watch) is .Some(n) { number(mut db.findings[j],"localLine",n) }
+                }
+                number(mut db.projects[i],"count",ws.len())
+                let _ = db.projects[i].remove("error")
+                let _ = db.projects[i].remove("index")
+                indexes.insert(pid.clone(),move ws)
+            }
+        }
+    }
+    if !found { fail problem("Unknown project") }
+    for name in upstreams() {
+        if (try sync_one(mut db,name,indexes)) is .Err(_) {
+            let s = db.sources.get_cloned(name) ?? Map.new()
+            put(mut s,"error","Fetch, snapshot or scan failed. Previous cursor retained.")
+            db.sources.insert(name.clone(),move s)
+        }
+    }
+}
+
+fn enroll(mut db: Monitor, root: str, include: Vec<str>, ensure: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let id = prefix(sha(root),12)
+    for item in db.projects {
+        if val(item,"id") == id {
+            if ensure { return id.clone() }
+            fail problem("Already enrolled")
+        }
+    }
+    for file in include {
+        if !eligible(file) || language(file).is_empty() || !plain_file(root,file) ||
+            git(root,["ls-files","--others","--exclude-standard","-z","--",file.clone()])? != "$file\0" {
+            fail problem("Expected a non-ignored, untracked source file")
+        }
+    }
+    let p = Map.new<str,std.json.Value>()
+    put(mut p,"root",root)
+    put(mut p,"id",id)
+    let parts = root.split("/")
+    put(mut p,"name",parts[parts.len()-1])
+    p.insert("include",json_of(include))
+    let watches = watch_index(p)?
+    number(mut p,"count",watches.len())
+    let cursors = Map.new<str,str>()
+    for name in upstreams() {
+        if db.sources.get_cloned(name) is .Some(s) { cursors.insert(name.clone(),val(s,"sha")) }
+    }
+    let answer = "{\"id\":\"$id\",\"name\":${std.json.encode(val(p,"name"))},\"references\":${watches.len()}}"
+    p.insert("cursors",json_of(cursors))
+    db.projects.push(move p)
+    answer
+}
+
+fn history(mut db: Monitor,id: str,name: str,count: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if count < 1 || count > 100 || !allowed_name(name) { fail problem("Expected 1 to 100 commits") }
+    let repo = "${dbdir()}/$name.git"
+    for p in db.projects {
+        if val(p,"id") != id { continue }
+        let rev = val(nested(p,"cursors"),name)
+        if rev.len() != 40 || !std.enc.is_lower_hex(rev) { fail problem("Sync project first") }
+        let args: Vec<str> = ["rev-list","--first-parent","--max-count=${count+1}",rev.clone()]
+        let commits = git(repo,args)?.trim().split("\n")
+        if commits.len() <= count && git(repo,["rev-parse","--is-shallow-repository"])?.trim() == "true" {
+            let _ = git(repo,["fetch","--no-tags","--deepen=$count","https://github.com/anomalyco/$name.git","refs/heads/${branch(name)}"])?
+            commits = git(repo,args)?.trim().split("\n")
+        }
+        if commits.len() <= count { fail problem("Insufficient history") }
+        let watches = watch_index(p)?
+        let rows = findings(p,name,commits[count],rev,watches,find_changes(name,commits[count],rev,watches)?)
+        let n = db.findings.len()
+        add_rows(mut db,rows)
+        return "{\"source\":\"$name\",\"before\":\"${commits[count]}\",\"sha\":\"$rev\",\"commits\":$count,\"added\":${db.findings.len()-n}}"
+    }
+    fail problem("Unknown project")
+}

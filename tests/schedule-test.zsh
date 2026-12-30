@@ -3,6 +3,7 @@ emulate -LR zsh
 setopt errexit nounset pipefail
 cd "${0:A:h:h}"
 sandbox="$(mktemp -d "${TMPDIR:-/tmp}/schedule.XXXXXXXX")"
+sandbox="${sandbox:A}"
 trap 'rm -rf -- "$sandbox"' EXIT
 export HOME="$sandbox/home"
 mkdir -p "$HOME" "$sandbox/bin"
@@ -35,7 +36,7 @@ for TEST_OS in Linux Darwin; do
 done
 export TEST_OS=Linux
 file="$HOME/.config/autostart/org.jonkpub.dev-stack.desktop"
-for name in node setsid flock timeout; do
+for name in setsid flock timeout; do
   print -r -- '#!/bin/sh
 echo "$@" >> "$HOME/portable"
 exit 0' > "$sandbox/bin/$name"

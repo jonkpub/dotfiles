@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Hosted Apple Silicon compatibility gate, not a workstation installer.
 set -euo pipefail
-[[ $(uname -sm) == 'Darwin arm64' ]]
-(( $(sw_vers -productVersion | cut -d. -f1) >= 26 ))
+[[ $(uname -sm) == 'Darwin arm64' ]] || exit 1
+(( $(sw_vers -productVersion | cut -d. -f1) >= 26 )) || exit 1
 expected=${1:?expected Blood version required}
-[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 work=$(mktemp -d)
@@ -29,20 +29,20 @@ fetch https://github.com/anomalyco/casket/releases/download/v0.1.0/casket-0.1.0-
 tar -xzf "$work/casket.tar.gz" -C "$work"
 chmod 755 "$work/thorn" "$work/casket"
 export PATH="$work:$PATH"
-[[ $(thorn --version) == 'thorn 0.3.12' ]]
-[[ $(casket --version) == 'casket 0.1.0' ]]
+[[ $(thorn --version) == 'thorn 0.3.12' ]] || exit 1
+[[ $(casket --version) == 'casket 0.1.0' ]] || exit 1
 xcode-select -p
-node --version
+sqlite3 --version
 # Check the release pin with the verified compiler, then run actual Thorn
 # recipes using the same candidate checkout, not a different host toolchain.
 bin/with-blood --fetch bash -euo pipefail -c '
-  [[ $(blood --version) == "blood $1 "* ]]
+  [[ $(blood --version) == "blood $1 "* ]] || exit 1
   bin/build-stack core
   bin/build-blood-tools --stack
   export PATH="$PWD/.build/blood-bin:$PATH"
-  [[ $(cat .build/blood-bin/.blood-version) == "$1" ]]
+  [[ $(cat .build/blood-bin/.blood-version) == "$1" ]] || exit 1
   for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm; do "$tool" --version; done
-  [[ $(printf "x\ny\n" | bgrep -n "^y$") == "2:y" ]]
-  [[ $(printf "{\"v\":[2,3]}\n" | bjq -r ".v | add") == 5 ]]
-  if [[ -f environments/verify-blood-cli.sh ]]; then bash environments/verify-blood-cli.sh; fi
+  [[ $(printf "x\ny\n" | bgrep -n "^y$") == "2:y" ]] || exit 1
+  [[ $(printf "{\"v\":[2,3]}\n" | bjq -r ".v | add") == 5 ]] || exit 1
+  bash environments/verify-blood-cli.sh
 ' _ "$expected"

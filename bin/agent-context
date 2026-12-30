@@ -70,7 +70,7 @@ runtime_state() {
   local id="$1"
   command_available "$id" || { print -r -- absent; return; }
   case "$id" in
-    codex|claude|gemini|opencode)
+    codex|gemini|opencode)
       # Perl's alarm survives exec, so a broken CLI cannot stall Console refresh
       # or bootstrap checks indefinitely. It is available on supported macOS and
       # standard Linux installations.

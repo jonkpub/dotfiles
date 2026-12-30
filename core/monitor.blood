@@ -8,7 +8,7 @@ struct Batch {
     changes: Vec<str>
 }
 
-@derive(std.Json)
+@derive(std.Json,Copy)
 struct Hit {
     phrase: u64
     line: u64
@@ -47,13 +47,18 @@ fn token_byte(b: u8) -> bool {
         (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 58
 }
 
+fn symbol_end(row: str, start: u64, end: u64) -> u64 {
+    let last = end
+    while last > start && (row.byte(last-1) == 46 || row.byte(last-1) == 58) { last -= 1 }
+    last
+}
+
 // Qualified references are case sensitive. Do not match ui.run in ui.runner.
 fn exact_symbol(row: str, needle: str) -> bool {
     let start: u64 = 0
     for end in 0..=row.len() {
         if end < row.len() && token_byte(row.byte(end)) { continue }
-        let last = end
-        while last > start && (row.byte(last-1) == 46 || row.byte(last-1) == 58) { last -= 1 }
+        let last = symbol_end(row, start, end)
         if last > start && row[start..last] == needle { return true }
         start = end + 1
     }

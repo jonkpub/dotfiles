@@ -1,0 +1,128 @@
+namespace workstation
+
+// Fixed commands only. Never request process arguments.
+fn health_run(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = command(program,args)
+    cmd.timeout_ns = 4000000000
+    if (try std.sys.Process.run_status(cmd)) is .Ok(result) {
+        if result.status is .Code { code } && (code == 0 || program == "du" || program == "bdu") { return result.stdout.clone() }
+    }
+    ""
+}
+
+fn health_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for item in std.text.replace(line.trim(),"\t"," ").split(" ") { if !item.is_empty() { words.push(item.clone()) } }
+    move words
+}
+
+fn health_links(mut out: str, op: str) {
+    if op != "health" { row(mut out,"health","System Health","Dependencies and rollback","","","go") }
+    if op != "processes" { row(mut out,"processes","Processes","CPU, memory and duplicate names","","","go") }
+    if op != "maintenance" { row(mut out,"maintenance","Maintenance","Caches and daily job","","","go") }
+    if op != "startup" { row(mut out,"startup","Startup","User jobs and services","","","go") }
+    row(mut out,"status","Status","Return to overview","","","go")
+}
+
+fn health_processes(mut out: str, os: str) needs { std.sys.Process } {
+    let sortcpu = if os == "darwin" { "-r" } else { "--sort=-pcpu" }
+    let sortmem = if os == "darwin" { "-m" } else { "--sort=-rss" }
+    for kind in ["CPU","Memory"] {
+        let sort = if kind == "CPU" { sortcpu.clone() } else { sortmem.clone() }
+        let result = health_run("ps",["-A",sort,"-o","pid=", "-o", "pcpu=", "-o", "rss=", "-o", "comm="])
+        if result.is_empty() { row(mut out,"ps-$kind","$kind processes","Unavailable","","ps did not return data",""); continue }
+        let n: u64 = 0
+        let counts = Map.new<str,u64>()
+        for line in result.lines() {
+            let p = health_words(line)
+            if p.len() < 4 { continue }
+            let name = ""
+            for i in 3..p.len() { if i > 3 { name.push(" ") }; name.push(p[i]) }
+            let parts = name.split("/")
+            name = parts[parts.len()-1].clone()
+            if kind == "CPU" { counts.insert(name.clone(),(counts.get_cloned(name) ?? 0)+1) }
+            if n < 12 {
+                row(mut out,"$kind-${p[0]}",name,"PID ${p[0]} · ${p[1]}% CPU","${p[2]} KiB RSS","Executable name only","")
+                n += 1
+            }
+        }
+        if kind == "CPU" {
+            let shown: u64 = 0
+            for name in counts.keys() {
+                let count = counts.get_cloned(name) ?? 0
+                if count > 1 && shown < 20 {
+                    row(mut out,"duplicate-$shown",name,"Repeated executable name","$count processes","May be normal for browser helpers and workers","")
+                    shown += 1
+                }
+            }
+        }
+    }
+}
+
+fn health_page(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let os = platform()
+    let out = "$op\t$os · Local"
+    health_links(mut out,op)
+    if op == "processes" {
+        health_processes(mut out,os)
+    } else if op == "maintenance" {
+        row(mut out,"refreshmap","Refresh system map","Regenerate the local workstation map","","Explicit action","control")
+        let home = home_dir()
+        let path = if os == "darwin" { "$home/Library/Caches" } else { "$home/.cache" }
+        if exists(path) {
+            let p = health_words(health_run(if available("bdu") { "bdu" } else { "du" },["-sk",path.clone()]))
+            if p.len() > 0 && local_map_digits(p[0]) { row(mut out,"cache","User caches","Estimated disk use","${p[0]} KiB","du -sk; may omit inaccessible files","") }
+            else { row(mut out,"cache","User caches","Unavailable or timed out","","","") }
+        } else { row(mut out,"cache","User caches","Not present","","","") }
+        for sub in [".build/blood-bin",".build/runtime"] {
+            let usage = health_words(health_run(if available("bdu") { "bdu" } else { "du" },["-sk","$root/$sub"]))
+            if usage.len() > 0 && local_map_digits(usage[0]) { row(mut out,sub,sub,"Installed tools","${as_num(usage[0])/1024} MiB","Inventory only","") }
+        }
+        let label = "org.jonkpub.dev-stack"
+        if os == "darwin" {
+            let uid = health_run("id",["-u"]).trim()
+            let job = health_run("launchctl",["print","gui/$uid/$label"])
+            let result = "Not loaded or result unavailable"
+            for line in job.lines() { if line.trim().starts_with("last exit code =") { result = line.trim().clone() } }
+            row(mut out,"daily-result","Daily sync",result,"launchd","Last exit status, when available","")
+        } else {
+            let job = health_run("systemctl",["--user","show","$label.service","--property=Result","--property=ExecMainStatus","--property=ActiveState","--property=InactiveExitTimestamp"])
+            let summary = ""
+            for line in job.lines() { if !line.is_empty() { if !summary.is_empty() { summary.push(" · ") }; summary.push(line) } }
+            if summary.is_empty() { summary = "Unavailable; portable autostart does not record a result" }
+            row(mut out,"daily-result","Daily sync",summary,"systemd","Last service result, when available","")
+        }
+        row(mut out,"root","Workstation","Local dotfiles","",if root.is_empty() { "Root unavailable" } else { "Configured" },"")
+    } else if op == "startup" {
+        let scheduled = exists("${home_dir()}/Library/LaunchAgents/org.jonkpub.dev-stack.plist") || exists("${home_dir()}/.config/systemd/user/org.jonkpub.dev-stack.timer") || exists("${home_dir()}/.config/autostart/org.jonkpub.dev-stack.desktop")
+        row(mut out,if scheduled { "daily-1" } else { "daily-0" },"Daily sync",if scheduled { "Disable" } else { "Enable" },"Dotfiles","Preserves review decisions and Git caches.","install")
+        let result = if os == "darwin" { health_run("launchctl",["list"]) }
+            else { health_run("systemctl",["--user","list-unit-files","--type=service,timer","--state=enabled","--no-legend","--no-pager"]) }
+        let n: u64 = 0
+        let counts = Map.new<str,u64>()
+        for line in result.lines() {
+            let p = health_words(line)
+            let name = if os == "darwin" && p.len() >= 3 { p[2].clone() } else if os != "darwin" && p.len() >= 1 { p[0].clone() } else { "" }
+            if name.is_empty() || name == "Label" || name.starts_with("com.apple.") || name.starts_with("application.") { continue }
+            counts.insert(name.clone(),(counts.get_cloned(name) ?? 0)+1)
+            if n < 80 { row(mut out,"job-$n",name,if os == "darwin" { "Loaded user job" } else { "Enabled user unit" },if os == "darwin" { "launchd" } else { "systemd" },"Inventory only","") }
+            n += 1
+        }
+        let duplicates: u64 = 0
+        for name in counts.keys() {
+            let count = counts.get_cloned(name) ?? 0
+            if count > 1 { row(mut out,"duplicate-job-$duplicates",name,"Repeated job label","$count jobs","Review entries before changing anything",""); duplicates += 1 }
+        }
+        if n == 0 { row(mut out,"jobs-empty","User startup jobs","Unavailable or none found","","","") }
+        else if n > 80 { row(mut out,"jobs-more","Additional jobs","Inventory truncated","$n total","","") }
+        let home = home_dir()
+        if os != "darwin" && exists("$home/.config/autostart") {
+            let entries = health_run("ls",["-1","$home/.config/autostart"])
+            let i: u64 = 0
+            for entry in entries.lines() {
+                if entry.ends_with(".desktop") && i < 40 { row(mut out,"autostart-$i",entry,"Desktop autostart file","","File presence; enablement not checked",""); i += 1 }
+            }
+        }
+    } else { fail problem("Unknown health view") }
+    out
+}

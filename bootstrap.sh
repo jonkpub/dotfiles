@@ -9,16 +9,29 @@ system_packages() {
   local p
   local missing=()
   if [[ $os == Darwin ]]; then
+    local receipt=/Library/Apple/System/Library/Receipts/com.apple.pkg.CLTools_Executables.bom
     if ! xcode-select -p >/dev/null 2>&1; then
       echo 'Choose Install in the Apple Command Line Tools dialog. Waiting for the compiler…'
       xcode-select --install
       until xcode-select -p >/dev/null 2>&1; do sleep 5; done
+    elif [[ ! -e "$receipt" && ! -e /var/db/receipts/com.apple.pkg.CLTools_Executables.bom ]]; then
+      echo 'Apple Command Line Tools are present without an installer receipt; setup will use the host Blood build instead of Thorn.'
+      echo 'To restore Thorn builds, allow Apple Software Update hosts and reinstall with xcode-select --install or Software Update.'
+    fi
+    if ! have wasm-ld && ! compgen -G "$root/.build/runtime/rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld" >/dev/null; then
+      have brew || die 'Install LLVM LLD (wasm-ld) before setup.'
+      brew install lld
     fi
     return
   fi
+  if [[ $blood_platform == linux-arm64 ]]; then
+    have pacman || die 'Linux ARM64 bootstrap currently requires pacman. See docs/omarchy-mac.md.'
+    sudo pacman -S --needed git sqlite fd xdg-utils wl-clipboard curl ca-certificates zsh perl tar gzip base-devel clang lld pkgconf glib2
+    return
+  fi
   if have apt-get; then
-    for p in git curl ca-certificates zsh python3 perl tar gzip unzip build-essential libwayland-client0 libxkbcommon0 \
-      libxcb1 libxcb-randr0 libfontconfig1 libfreetype6 libharfbuzz0b libvulkan1; do
+    for p in git sqlite3 fd-find xdg-utils wl-clipboard xclip curl ca-certificates zsh python3 perl tar gzip unzip build-essential lld libwayland-client0 libxkbcommon0 \
+      libxcb1 libxcb-randr0 libfontconfig1 libfreetype6 libharfbuzz0b libvulkan1 pkg-config libglib2.0-dev libglib2.0-bin; do
       [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || :) == installed ]] || missing+=("$p")
     done
     if (( ${#missing[@]} )); then
@@ -26,11 +39,11 @@ system_packages() {
       sudo apt-get install -y --no-install-recommends "${missing[@]}"
     fi
   elif have pacman; then
-    sudo pacman -S --needed --noconfirm git curl ca-certificates zsh python perl tar gzip unzip \
-      base-devel wayland libxkbcommon libxcb fontconfig freetype2 harfbuzz vulkan-icd-loader
+    sudo pacman -S --needed --noconfirm git sqlite fd xdg-utils wl-clipboard xclip curl ca-certificates zsh python perl tar gzip unzip \
+      base-devel lld wayland libxkbcommon libxcb fontconfig freetype2 harfbuzz vulkan-icd-loader pkgconf glib2
   elif have dnf; then
-    sudo dnf install -y git curl ca-certificates zsh python3 perl-Digest-SHA tar gzip unzip gcc gcc-c++ make \
-      wayland-libs libxkbcommon libxcb fontconfig freetype harfbuzz vulkan-loader
+    sudo dnf install -y git sqlite fd-find xdg-utils wl-clipboard xclip perl-Unicode-Normalize perl-JSON-PP curl ca-certificates zsh python3 perl-Digest-SHA tar gzip unzip gcc gcc-c++ make lld \
+      wayland-libs libxkbcommon libxcb fontconfig freetype harfbuzz vulkan-loader pkgconf-pkg-config glib2-devel
   else
     die 'Supported Linux package managers are apt, pacman and dnf.'
   fi
@@ -40,7 +53,11 @@ system_packages() {
 fetch() {
   local url=$1 sha=$2
   curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$tmp/archive"
-  (cd "$tmp" && printf '%s  archive\n' "$sha" | shasum -a 256 -c -)
+  if have sha256sum; then
+    (cd "$tmp" && printf '%s  archive\n' "$sha" | sha256sum -c -)
+  else
+    (cd "$tmp" && printf '%s  archive\n' "$sha" | shasum -a 256 -c -)
+  fi
 }
 
 runtime() {
@@ -49,27 +66,48 @@ runtime() {
   mkdir -p "$store"
   tmp=$(mktemp -d "$store/.setup.XXXXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
-  [[ ! -L "$store/blood" ]] || die 'Refusing redirected Blood runtime.'
-  export PATH="$store/node/bin:$store/blood:$store/thorn:$PATH"
-  if ! have node || ! have npm || ! node -e 'process.exit(+process.versions.node.split(".")[0]<24?1:0)'; then
-    echo 'Installing a workspace-local Node and npm'
-    [[ ! -e "$store/node" ]] || die 'Check the existing local Node installation.'
-    fetch "https://nodejs.org/dist/v24.22.3/node-v24.22.3-$node_platform.tar.gz" "$node_sha"
-    mkdir "$tmp/node"
-    tar -xzf "$tmp/archive" --strip-components=1 -C "$tmp/node"
-    mv "$tmp/node" "$store/node"
-  fi
+  export PATH="$store/blood:$store/thorn:$PATH"
+  # Only replace the prior managed release if every existing file matches the
+  # verified official archive; unknown files and all links remain untouched.
   if [[ $(blood --version 2>/dev/null || :) != 'blood 0.0.26 '* ]]; then
     echo 'Installing workspace-local Blood 0.0.26'
-    [[ ! -L "$store/blood" && ( ! -e "$store/blood" || -d "$store/blood" ) ]] || die 'Check the existing local Blood installation.'
+    [[ ! -L "$store/blood" ]] || die 'Refusing redirected Blood installation.'
+    if [[ -e "$store/blood" ]]; then
+      [[ -d "$store/blood" && -x "$store/blood/blood" && ! -L "$store/blood/blood" ]] || die 'Check the existing local Blood installation.'
+      [[ $("$store/blood/blood" --version 2>/dev/null || :) == 'blood 0.0.20 '* ]] || die 'Unrecognized local Blood installation; preserving it.'
+      case "$blood_platform" in
+        linux-x86_64) old_sha=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 ;;
+        macos-arm64) old_sha=37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92 ;;
+        *) die 'No recognized previous Blood release for this platform.' ;;
+      esac
+      fetch "https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-$blood_platform.tar.gz" "$old_sha"
+      mkdir "$tmp/old-reference"
+      tar -xzf "$tmp/archive" -C "$tmp/old-reference"
+      [[ -z $(find "$store/blood" -type l -print -quit) ]] && diff -qr "$store/blood" "$tmp/old-reference" >/dev/null || die 'Local Blood differs from the verified previous release; preserving it.'
+    fi
     local archive="blood-0.0.26-$blood_platform.tar.gz"
     fetch "https://github.com/anomalyco/blood/releases/download/v0.0.26/$archive" \
       "$(awk -v name="$archive" '$2==name {print $1}' "$root/core/SHA256SUMS")"
     mkdir "$tmp/blood"
     tar -xzf "$tmp/archive" -C "$tmp/blood"
-    [[ $("$tmp/blood/blood" --version) == 'blood 0.0.26 '* ]] || die 'Blood archive version mismatch'
-    if [[ -d "$store/blood" ]]; then mv "$store/blood" "$(mktemp -d "$store/blood.previous.XXXXXXXX")/blood"; fi
-    mv "$tmp/blood" "$store/blood"
+    [[ $("$tmp/blood/blood" --version 2>/dev/null || :) == 'blood 0.0.26 '* ]] || die 'Verified archive has an unexpected Blood version.'
+    if [[ -d "$store/blood" ]]; then
+      # Repeat the comparison before moving the old directory into the staging area.
+      [[ ! -L "$store/blood" && -z $(find "$store/blood" -type l -print -quit) ]] && diff -qr "$store/blood" "$tmp/old-reference" >/dev/null || die 'Local Blood changed during upgrade.'
+      mv "$store/blood" "$tmp/previous-blood"
+      if ! mv "$tmp/blood" "$store/blood"; then
+        mv "$tmp/previous-blood" "$store/blood" || { trap - EXIT; die "Blood upgrade failed; previous files remain at $tmp/previous-blood"; }
+        die 'Blood upgrade failed; previous installation restored.'
+      fi
+    else
+      [[ ! -e "$store/blood" && ! -L "$store/blood" ]] || die 'Blood destination changed during setup.'
+      mv "$tmp/blood" "$store/blood"
+    fi
+  fi
+  if [[ $blood_platform == linux-arm64 ]]; then
+    hash -r
+    blood --version
+    return
   fi
   if [[ $(thorn --version 2>/dev/null || :) != 'thorn 0.3.12' ]]; then
     echo 'Installing workspace-local Thorn 0.3.12'
@@ -81,7 +119,6 @@ runtime() {
     mv "$tmp/thorn" "$store/thorn"
   fi
   hash -r
-  node --version
   blood --version
   thorn --version
 }
@@ -100,23 +137,26 @@ checkout() {
 }
 
 main() {
-  local os root node_platform thorn_platform blood_platform node_sha thorn_sha
+  local os root thorn_platform blood_platform thorn_sha
   os=$(uname -s)
   root=${DOTFILES_DIR:-"$HOME/dotfiles"}
   [[ "$root" == /* && "$root" != / ]] || die 'Use an absolute checkout path.'
   case "$os-$(uname -m)" in
+    Linux-aarch64|Linux-arm64) blood_platform=linux-arm64 ;;
     Linux-x86_64)
-      node_platform=linux-x64; thorn_platform=linux-x64; blood_platform=linux-x86_64
-      node_sha=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2
+      thorn_platform=linux-x64; blood_platform=linux-x86_64
       thorn_sha=1e649a819ae299f69cac0bd3bbdff0af6b02d38dd8f34481c8883407724870cd ;;
     Darwin-arm64)
-      node_platform=darwin-arm64; thorn_platform=macos-arm64; blood_platform=macos-arm64
-      node_sha=ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd
+      thorn_platform=macos-arm64; blood_platform=macos-arm64
       thorn_sha=03de4861c4f32b79ceeeac8524303d6755239d5f72dffec9ebf2c7c8c6d25d16 ;;
-    *) die 'This build supports x86-64 Linux and Apple Silicon macOS.' ;;
+    *) die 'This build supports x86-64 Linux, ARM64 Omarchy and Apple Silicon macOS.' ;;
   esac
   if [[ ${1:-} == --local ]]; then root=$(cd "$(dirname "$0")" && pwd -P); fi
-  echo "Install build prerequisites, set up $root and open Integrations."
+  if [[ $blood_platform == linux-arm64 ]]; then
+    echo "Install pacman prerequisites, build Blood in $root and enable the systemd user service. ARM64 Linux uses the terminal without Thorn or Switchblade."
+  else
+    echo "Install build prerequisites, set up $root and open Integrations. Install Switchblade and enable the local Blood service."
+  fi
   echo 'Existing regular files are preserved. Optional tools and scheduling start unselected.'
   if [[ ${1:-} == --preview ]]; then return; fi
   [[ $# == 0 || ( $# == 1 && "$1" == --local ) ]] || die 'Usage: bash bootstrap.sh [--preview|--local]'
@@ -128,7 +168,13 @@ main() {
   if [[ ${1:-} != --local ]]; then checkout; fi
   [[ -x "$root/bin/workspace" ]] || die 'This revision does not contain the workspace installer.'
   runtime
-  "$root/bin/workspace" setup --apply --first-run
-  "$root/bin/workspace" integrations
+  if [[ $blood_platform == linux-arm64 ]]; then
+    "$root/bin/workspace" setup --apply --first-run --host --no-switchblade
+    "$root/bin/workspace" service --apply
+    echo 'Ready. Run ~/.local/bin/workspace workspaces --text inside Hyprland.'
+  else
+    "$root/bin/workspace" setup --apply --first-run
+    "$root/bin/workspace" integrations
+  fi
 }
 main "$@"

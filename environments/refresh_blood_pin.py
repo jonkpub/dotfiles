@@ -2,7 +2,7 @@
 """Refresh release metadata in an isolated checkout; never install or publish.
 
 Fetch the stable release only, verify release digests and exact tag commit,
-then update the compiler consumers and resolve/migrate the dashboard in CI.
+then update the workstation compiler consumers. Switchblade owns its SDK compiler.
 """
 import json
 import re
@@ -12,7 +12,12 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'https://github.com/anomalyco/blood'
-FILES = ('README.md', 'bin/build-blood-tools', 'bin/build-core', 'bin/stage-dashboard', 'bin/with-blood', 'bootstrap.sh', 'build/blood.js', 'core/map.blood', 'docs/dev-stack.md', 'environments/README.md', 'environments/setup.sh', 'environments/verify.sh', 'lib/toolchain.mjs', 'tests/toolchain.test.mjs')
+FILES = (
+    'README.md', 'bin/build-blood-tools', 'bin/build-core', 'bin/dev-stack',
+    'bin/with-blood', 'bootstrap.sh', 'build/blood.js', 'core/desktop.blood',
+    'core/map.blood', 'docs/dev-stack.md', 'docs/omarchy-mac.md',
+    'environments/README.md', 'environments/setup.sh', 'environments/verify.sh',
+)
 PLATFORMS = ('linux-x86_64', 'linux-arm64', 'macos-arm64')
 
 def version(text):

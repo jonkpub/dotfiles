@@ -1,0 +1,340 @@
+namespace dotfiles
+
+pub struct State {
+    pub widget: bool = false
+    pub inline_search: bool = false
+    pub awaiting_filter_edit: bool = false
+    pub dashboard_query: str = ""
+    pub preview: Preview = Preview {}
+    pub app_offset: u64 = 0
+    pub tasks: TaskList = TaskList {}
+    pub task_edit: str = ""
+    pub task_draft: str = ""
+    pub task_error: str = ""
+    pub task_blocked: bool = false
+    pub page: str = "status"
+    pub data: str = ""
+    pub history: Vec<str> = []
+    pub return_home: bool = false
+    pub pending: Option<plugin.ReqId> = .None
+    pub saving: bool = false
+    pub error: str = ""
+}
+
+priv fn api_request(path: str,write: bool,timeout: u32) -> plugin.HttpRequest {
+    plugin.HttpRequest {
+        method: if write { "POST" } else { "GET" },
+        url: "http://127.0.0.1:47651/v1/$path",
+        headers: [plugin.Header { name: "X-Workspace-Key", value: local_key() }],
+        timeout_ms: timeout,
+    }
+}
+
+priv fn cancel_results(mut s: State,keep_rows: bool = false) needs { plugin.Http } {
+    clear_preview(mut s)
+    if s.pending is .Some(old) { plugin.Http.cancel(old) }
+    s.pending = .None
+    if keep_rows { return }
+    s.data = ""
+    s.app_offset = 0
+}
+
+priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http, plugin.Store } {
+    if s.saving { return }
+    cancel_results(mut s,write)
+    s.error = ""
+    if !write {
+        s.page = path.clone()
+        if path == "find-" || path == "apps-" {
+            s.error = "Search is too long. Try a shorter name."
+            return
+        }
+        if task_page(path) || path == "status" { load_tasks(mut s) }
+        if path == "todos" { return }
+        if path == "apps" && s.widget { return }
+    }
+    let route = if path == "card-review" { "summary" } else { path.clone() }
+    match try plugin.Http.send(api_request(route,write,15000)) {
+        .Ok(id) => { s.pending = .Some(id); s.saving = write }
+        .Err(_) => s.error = "Check Dotfiles extension permissions",
+    }
+}
+
+// Switchblade retains the search field across views in one command.
+// Show the destination in full, then hand filtering back to the host on
+// the next edit. Do not copy the previous query into items or keywords.
+priv fn panel_filter(s: State) -> plugin.FilterMode {
+    if s.awaiting_filter_edit { .Plugin } else { .Host }
+}
+
+priv fn navigate(mut s: State,page: str) needs { plugin.Http, plugin.Store } {
+    if s.saving { return }
+    s.awaiting_filter_edit = true
+    s.dashboard_query = ""
+    request(mut s,page,false)
+}
+
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, plugin.Store } {
+    match ev {
+        .Launch { trigger, .. } => {
+            s.history = []
+            s.awaiting_filter_edit = false
+            s.dashboard_query = ""
+            s.widget = trigger is .Widget { .. }
+            s.inline_search = trigger is .Inline { .. }
+            if s.inline_search { s.page = "filenames"; return }
+            let page = match trigger {
+                .Command { name, .. } => name.clone()
+                .Widget { name } => match name {
+                    "review" => "card-review"
+                    "todos" => "todos"
+                    "apps" => "apps"
+                    "summary" => "summary"
+                    "catalog" => "card-files"
+                    "sessions" => "card-power"
+                    _ => return
+                }
+                _ => return
+            }
+            request(mut s, page, false)
+        }
+        .Back => {
+            if s.saving { return }
+            if apps_page(s.page) && s.app_offset>0 { s.app_offset -= APP_PAGE; return }
+            if task_page(s.page) && !s.task_edit.is_empty() {
+                s.task_edit = ""
+                s.task_error = ""
+                s.task_draft = ""
+                return
+            }
+            let previous = (try s.history.pop()).ok() ?? if s.page.starts_with("browse-") || s.page.starts_with("find-") { "files" } else { "status" }
+            navigate(mut s,previous)
+        }
+        .Query { text, composing } => {
+            if composing || s.saving { return }
+            s.awaiting_filter_edit = false
+            let q = text.trim()
+            if s.page == "status" && !s.inline_search {
+                s.dashboard_query = std.text.lower(q)
+                return
+            }
+            if s.inline_search {
+                let term = filename_query(q)
+                if term.is_empty() {
+                    cancel_results(mut s)
+                    s.page = "filenames"
+                } else {
+                    let path = "names-${std.enc.hex_str(std.bytes.of_str(std.text.lower(term)))}"
+                    if s.page != path { request(mut s,path,false) }
+                }
+                return
+            }
+            let files = s.page == "files" || s.page.starts_with("find-")
+            if (apps_page(s.page) && q.len()>96) || (files && (q.len()>224 || (q.len()>120 && q.contains(":")))) {
+                request(mut s,if files { "find-" } else { "apps-" },false)
+                return
+            }
+            let token = std.enc.hex_str(std.bytes.of_str(q))
+            let valid = !q.is_empty() && q.len() <= 120
+            if apps_page(s.page) {
+                let path = if !q.is_empty() { "apps-$token" } else { "apps" }
+                if s.page != path { request(mut s,path,false) }
+            } else if naming(s.page) {
+                let parts = s.page.split("-")
+                if parts.len() < 3 { return }
+                let base = "browse-${parts[1]}-${parts[2]}"
+                let path = if valid { "$base-$token" } else { base.clone() }
+                if s.page != path { request(mut s,path,false) }
+            } else if power_page(s.page) {
+                let path = if valid { "power-$token" } else { "power" }
+                if s.page != path { request(mut s,path,false) }
+            } else if shots_page(s.page) {
+                let path = if valid && q.len() <= 114 { "shots-$token" } else { "screenshots" }
+                if s.page != path { request(mut s,path,false) }
+            } else if files {
+                let path = if q.len() >= 2 { "find-$token" } else { "files" }
+                if s.page != path { request(mut s,path,false) }
+            }
+        }
+        .Select { id } => {
+            if s.page.starts_with("find-") && s.pending is .None { show_preview(mut s,id,false) }
+        }
+        .FieldChange { id, value } => {
+            if task_page(s.page) && !s.task_edit.is_empty() && id == "title" && value is .Text(text) {
+                s.task_draft = text.clone()
+                s.task_error = ""
+            }
+        }
+        .Submit { fields } => {
+            if !task_page(s.page) || s.task_edit.is_empty() { return }
+            for field in fields {
+                if field.id == "title" && field.value is .Text(text) {
+                    let edit = s.task_edit.clone()
+                    task_save(mut s,"save",edit,text.trim())
+                    return
+                }
+            }
+        }
+        .Refresh { .. } => {
+            if !s.task_edit.is_empty() || s.inline_search { return }
+            let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }
+            request(mut s, page, false)
+        }
+        .Action { id, item_id } => {
+            if s.saving || !s.task_edit.is_empty() { return }
+            if id == "preview" { show_preview(mut s,item_id,true); return }
+            if s.inline_search { return }
+            if apps_page(s.page) && id == "next-apps" {
+                if s.app_offset + APP_PAGE + 1 < s.data.lines().len() { s.app_offset += APP_PAGE }
+                return
+            }
+            if apps_page(s.page) && id == "prev-apps" && s.app_offset>0 { s.app_offset -= APP_PAGE; return }
+            if task_page(s.page) && id.starts_with("task-") { task_action(mut s,id,item_id); return }
+            s.return_home = id == "control" && (item_id.starts_with("fileundo-") || item_id.starts_with("filemove-") || item_id.starts_with("filetransfer-") || item_id.starts_with("filetrash-") || item_id.starts_with("filedesktoptrash-") || item_id.starts_with("filebatch-") || item_id.starts_with("filerename-") || naming(s.page))
+            if id == "home" {
+                s.history = []
+                navigate(mut s,"status")
+            }
+            else if id == "go" || id == "jump-files" || id == "jump-shots" || id == "jump-health" || id == "jump-apps" || id == "jump-review" {
+                if s.history.len() >= 32 { s.history = [] }
+                s.history.push(s.page.clone())
+                let next = match id {
+                    "jump-files" => "files"
+                    "jump-shots" => "screenshots"
+                    "jump-health" => "health"
+                    "jump-apps" => "apps"
+                    "jump-review" => "review"
+                    _ => item_id.clone()
+                }
+                navigate(mut s,next)
+            }
+            else if id == "sync" { request(mut s, "sync", true) }
+            else if id == "refresh" { let page = if s.page == "toolchain" { "toolchain-refresh" } else { s.page.clone() }; request(mut s, page, false) }
+            else if id == "control" || id == "install" || id == "edit" || id == "resolve" || id == "defer" || id == "dismiss" {
+                request(mut s, "$id/$item_id", true)
+            }
+        }
+        .HttpDone { id, result } => {
+            if s.preview.pending == .Some(id) {
+                s.preview.pending = .None
+                s.preview.text = "Preview unavailable"
+                if result is .Ok(r) && r.status == 200 {
+                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
+                    if body.starts_with("Preview\t") && body.len() <= 488 { s.preview.text = body[8..body.len()].clone() }
+                }
+                return
+            }
+            if s.pending != .Some(id) { return }
+            s.pending = .None
+            let saved = s.saving
+            s.saving = false
+            match result {
+                .Ok(r) => {
+                    if r.status == 403 { s.error = "Pairing refused. Run workspace switchblade --apply."; return }
+                    if r.status != 200 { s.error = "Request failed (${r.status}). Refresh and check the current state before retrying."; return }
+                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
+                    if saved {
+                        plugin.Notify.toast(std.text.trim(body))
+                        if s.return_home { s.history = []; s.page = "files"; s.return_home = false }
+                        if s.page.starts_with("power-") { s.page = "power" }
+                        let page = s.page.clone()
+                        request(mut s, page, false)
+                    } else {
+                        s.data = body.clone()
+                        if s.page.starts_with("find-") || s.inline_search { show_preview(mut s,"",false) }
+                        // A reveal handoff is consumed once. Refresh and Back
+                        // return to Files without replaying another request.
+                        if s.page == "reveal" { s.page = "files" }
+                    }
+                }
+                .Err(_) => s.error = "Workspace offline. Run workspace service --apply.",
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn actions(kind: str, title: str, mode: str) -> Vec<plugin.Action> {
+    if kind == "control" { return [plugin.action("control",title,confirm: "$title? $mode")] }
+    if kind == "go" { return [plugin.action("go","Open",icon: "arrow.right")] }
+    if kind == "edit" { return [plugin.action("edit","Open in editor",icon: "pencil",confirm: "Open $title in your editor?")] }
+    if kind == "install" { return [plugin.action("install","Apply integration",icon: "puzzlepiece.extension.fill",confirm: "Apply $title $mode? This can install software or change settings.")] }
+    if kind == "sync" { return [plugin.action("sync","Sync now",icon: "arrow.triangle.2.circlepath",confirm: "Fetch upstream changes for enrolled projects?")] }
+    if kind == "review" {
+        return [
+            plugin.action("resolve","Resolve",icon: "checkmark.circle",confirm: "Mark this finding resolved?"),
+            plugin.action("defer","Defer seven days",icon: "clock",confirm: "Hide this finding for seven days?"),
+            plugin.action("dismiss","Dismiss",icon: "xmark.circle",confirm: "Dismiss this finding?",destructive: true),
+        ]
+    }
+    []
+}
+
+priv fn shots_page(page: str) -> bool { page == "screenshots" || page.starts_with("shots-") }
+priv fn naming(page: str) -> bool { page.starts_with("browse-n-") || page.starts_with("browse-m-") }
+priv fn power_page(page: str) -> bool { page == "power" || page.starts_with("power-") }
+
+pub fn draw(s: State) -> plugin.View {
+    if s.inline_search { return file_suggestions(s) }
+    if s.page == "todos" && s.widget { return task_card(s) }
+    if s.page == "todos" || !s.task_edit.is_empty() { return task_view(s,[],"","") }
+    if apps_page(s.page) { return apps_view(s) }
+    let loading = s.pending is .Some(_)
+    let lines = std.text.split(s.data, "\n")
+    let heading = if lines.is_empty() { "" } else { lines[0].clone() }
+    let header = std.text.split(heading, "\t")
+    let title = if header.len() == 2 { header[0].clone() } else { "" }
+    let detail = if header.len() == 2 { header[1].clone() } else { "" }
+    if s.widget && s.page == "card-review" { return review_card(s,title,detail,loading) }
+    if s.widget { return card(s,title,detail,loading) }
+    if s.page == "status" { return dashboard(s,lines,loading) }
+    let panel = panel_key(s.page)
+    let items: Vec<plugin.ListItem> = []
+    for line in lines {
+        let f = std.text.split(line,"\t")
+        if f.len() != 6 { continue }
+        if s.page.starts_with("find-") && preview_info(f) is .Some(meta) {
+            items.push(preview_item(s,f,meta))
+            continue
+        }
+        if f[0] == "empty" && f[5].is_empty() {
+            if panel == "review" { items.push(empty_review(detail)); continue }
+            if panel == "projects" { items.push(empty_projects()); continue }
+        }
+        let (icon,tint) = row_symbol(panel,f[0],f[3],f[5])
+        let location = s.page == "files" && f[3] == "Folder" && f[1] == f[2] && f[5] == "go"
+        let report = s.page == "power" && f[5] == "go"
+        let info = facts(panel,f[2],f[3],f[5])
+        if location {
+            info.push(plugin.meta_sep())
+            info.push(plugin.meta("Applications","app: name",icon: "app.badge"))
+            info.push(plugin.meta("Tags","tag: label",icon: "bookmark.fill"))
+            info.push(plugin.meta("Opt-in text","text: phrase",icon: "doc.text.magnifyingglass"))
+        }
+        if report {
+            info.push(plugin.meta("Report","Read only",icon: "eye"))
+            info.push(plugin.meta_sep())
+            info.push(plugin.meta("30 minutes","30",icon: "timer"))
+            info.push(plugin.meta("End at 18:15","until 18:15",icon: "clock"))
+        }
+        items.push(plugin.item(f[0],f[1],subtitle: if location { "~/${f[2]}" } else { f[2].clone() }, accessory: f[3].clone(),
+            icon: icon.clone(), tint: tint.clone(),
+            detail: if location { "Open this folder to browse. Typing here searches all approved locations." }
+                else if report && f[4].is_empty() { "Open the report to see which apps may be keeping the computer awake. To start a timed session, type one of the examples below and review the request." }
+                else { f[4].clone() },
+            metadata: info, actions: actions(f[5],f[1],f[2])))
+    }
+    if s.page == "review" { return task_view(s,items,title,detail) }
+    let files = s.page == "files" || s.page.starts_with("find-")
+    let prompt = if naming(s.page) { "Enter a new name…" }
+        else if power_page(s.page) { "Minutes, display 45, or until 18:15…" }
+        else if shots_page(s.page) { "Search screenshots in indexed folders…" }
+        else if files { "Find files · app:  tag:  text:  symbol:  fuzzy:…" }
+        else if panel == "review" { "Filter findings…" }
+        else if panel == "toolchain" { "Filter tools and versions…" }
+        else { "Filter this panel…" }
+    plugin.list(placeholder: prompt, filter: if files || shots_page(s.page) || naming(s.page) || power_page(s.page) { .Plugin } else { panel_filter(s) }, loading: loading, error: s.error.clone(),
+        sections: [plugin.section(caption(panel,title,detail),items)], detail: true, can_go_back: true,
+        empty: .Some(plugin.empty("No matches",message: "Change the filter or refresh the panel.",icon: "magnifyingglass")),
+        actions: panel_actions(panel))
+}

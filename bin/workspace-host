@@ -1,0 +1,744 @@
+#!/bin/zsh
+# OS bridges for detached desktop launches and scoped sleep inhibition.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+zmodload zsh/datetime
+state=$HOME/.local/share/workstation/service
+# Use the same validated internal pack as the panel. A peripheral's
+# percentage or an unrecognized source cannot decide a power trigger.
+if [[ $OSTYPE == darwin* && $1 == (ac|onbattery|battery) ]]; then
+  snapshot=$("$0" power-supply) || exit 2
+  read -r supply percent minutes <<< "$snapshot"
+  if [[ $1 == battery ]]; then
+    [[ $percent == <0-100> ]] || exit 2
+    print -r -- "$percent"
+    exit 0
+  fi
+  [[ $supply == (ac|battery) ]] || exit 2
+  [[ $1 == ac && $supply == ac || $1 == onbattery && $supply == battery ]] || exit 1
+  exit 0
+fi
+case $1 in
+  birth)
+    [[ $2 == <2-> && ${#2} -le 9 ]] || exit 1
+    LC_ALL=C /bin/ps -p "$2" -o uid=,lstart=,stat= | awk -v u="$UID" '
+      NF==7 && $1==u && $7 !~ /^Z/ {print $2,$3,$4,$5,$6}'
+    exit ;;
+  power-supply)
+    # One panel snapshot only: supply, percent, estimated minutes to empty.
+    # Drop all other fields (including identifiers) before crossing the bridge.
+    export LC_ALL=C
+    exec 2>/dev/null
+    if [[ $OSTYPE == darwin* ]]; then
+      /usr/bin/pmset -g batt | awk '
+        NR==1 && $0=="Now drawing from \047Battery Power\047" {s="battery"}
+        NR==1 && $0=="Now drawing from \047AC Power\047" {s="ac"}
+        $1 ~ /^-?InternalBattery-/ {
+          n++
+          for (i=2;i<=NF;i++) {
+            if ($i ~ /^[0-9]+%;$/ && $i+0<=100) p=$i+0
+            if ($i=="discharging;" && $(i+1) ~ /^[0-9]+:[0-5][0-9]$/ && $(i+2)=="remaining") {
+              split($(i+1),a,":"); t=a[1]*60+a[2]
+            }
+          }
+        }
+        END {print (s?s:"unknown"), (n==1 && length(p)?p:"-"), (n==1 && s=="battery" && t>0?t:"-")}'
+      exit
+    fi
+    [[ $OSTYPE == linux* ]] || exit 1
+    supply=unknown percent=- minutes=-
+    packs=()
+    for src in /sys/class/power_supply/*(N); do
+      [[ -r $src/type ]] || continue
+      [[ ! -r $src/scope || $(<$src/scope) != Device ]] || continue
+      case $(<$src/type) in
+        Battery)
+          [[ ! -r $src/present || $(<$src/present) == 1 ]] && packs+=("$src") ;;
+        Mains|USB*)
+          if [[ -r $src/online && $(<$src/online) == 1 ]]; then supply=ac; fi ;;
+      esac
+    done
+    if (( $#packs == 1 )); then
+      pack=$packs[1]
+      if [[ $supply == unknown && -r $pack/status ]]; then
+        case $(<$pack/status) in
+          Discharging) supply=battery ;;
+          Charging) supply=ac ;;
+        esac
+      fi
+      if [[ -r $pack/capacity ]]; then
+        value=$(<$pack/capacity)
+        if [[ $value == <0-100> && ${#value} -le 3 ]]; then percent=$value; fi
+      fi
+      if [[ $supply == battery && -r $pack/time_to_empty_now ]]; then
+        value=$(<$pack/time_to_empty_now)
+        if [[ $value == <60-604800> && ${#value} -le 6 ]]; then minutes=$((value/60)); fi
+      fi
+    fi
+    # Use the composite device for multiple packs or incomplete sysfs data.
+    if [[ $supply == unknown || $percent == - ]] && (( $+commands[upower] )); then
+      if summary=$(upower -i /org/freedesktop/UPower/devices/DisplayDevice |
+        awk -v s="$supply" -v p="$percent" -v t="$minutes" '
+          $1=="present:" && $2=="yes" {present=1}
+          $1=="state:" {state=$2}
+          $1=="percentage:" && $2 ~ /^[0-9]+([.][0-9]+)?%$/ && $2+0<=100 {charge=int($2)}
+          $1=="time" && $2=="to" && $3=="empty:" && $4 ~ /^[0-9]+([.][0-9]+)?$/ {
+            if ($5=="hours") left=int($4*60)
+            if ($5=="minutes") left=int($4)
+          }
+          END {
+            if (present) {
+              if (s=="unknown" && state=="discharging") s="battery"
+              if (s=="unknown" && state=="charging") s="ac"
+              if (p=="-" && length(charge)) p=charge
+              if (s=="battery" && state=="discharging" && left>0) t=left
+            }
+            print s,p,t
+          }'); then
+        print -r -- "$summary"
+        exit 0
+      fi
+    fi
+    print -r -- "$supply $percent $minutes"
+    exit ;;
+  power-owners)
+    # Omit assertion reasons, command arguments and user identifiers.
+    if [[ $OSTYPE == darwin* ]]; then
+      /usr/bin/pmset -g assertions | awk '
+        $1=="pid" && match($0,/pid [0-9]+\([^()]+\):/) {
+          name=substr($0,RSTART,RLENGTH); sub(/^pid [0-9]+\(/,"",name); sub(/\):$/,"",name)
+          line=substr($0,RSTART+RLENGTH)
+          if (!match(line,/[[:space:]](PreventUserIdleDisplaySleep|PreventUserIdleSystemSleep|PreventSystemSleep|NoIdleSleepAssertion|NoDisplaySleepAssertion|PreventDiskIdle)([[:space:]]|$)/)) next
+          type=substr(line,RSTART,RLENGTH); gsub(/[[:space:]]/,"",type)
+          gsub(/[[:cntrl:]]/,"",name)
+          if (!seen[name,type]++) print substr(name,1,100) "\t" type
+        }'
+    elif (( $+commands[systemd-inhibit] && $+commands[jq] )); then
+      systemd-inhibit --list --json=short | jq -r '
+        .[] | select(.mode=="block" and (.what|split(":")|any(.=="sleep" or .=="idle"))) |
+        [(.comm // "Unknown" | tostring | .[:100]), .what] | @tsv'
+    else exit 1; fi
+    exit ;;
+  copy)
+    if [[ $OSTYPE == darwin* ]]; then print -rn -- "$2" | /usr/bin/pbcopy
+    elif [[ -n ${WAYLAND_DISPLAY:-} ]] && (( $+commands[wl-copy] )); then print -rn -- "$2" | wl-copy
+    else print -rn -- "$2" | xclip -selection clipboard; fi
+    exit ;;
+  open)
+    [[ -f $2 && ${2:A} == $2 ]] || exit 1
+    if [[ $OSTYPE == darwin* ]]; then
+      exec /usr/bin/open -t "$2"
+    fi
+    command -v xdg-open >/dev/null
+    xdg-open "$2" </dev/null >/dev/null 2>&1 &!
+    exit ;;
+  until)
+    [[ $2 =~ '^[0-2][0-9][0-5][0-9]$' ]] || exit 2
+    clock="${2[1,2]}:${2[3,4]}:00"
+    if [[ $OSTYPE == darwin* ]]; then
+      stamp=$(date -j -f %T "$clock" +%s)
+      if (( stamp <= EPOCHSECONDS )); then stamp=$(date -j -v+1d -f %T "$clock" +%s); fi
+    else
+      stamp=$(date -d "$clock" +%s)
+      if (( stamp <= EPOCHSECONDS )); then stamp=$(date -d "tomorrow $clock" +%s); fi
+    fi
+    print "$stamp"; exit ;;
+  cpu)
+    # Linux guest time is already counted in user and nice.
+    read -r name usr nice kernel idle io irq soft steal rest < /proc/stat
+    busy=$((usr + nice + kernel + irq + soft + steal))
+    print "$((busy + idle + io)) $busy"; exit ;;
+  focus)
+    [[ -n $2 ]] || exit 2
+    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && (( $+commands[hyprctl] && $+commands[jq] )); then
+      hyprctl activewindow -j | jq -e --arg app "$2" '.class == $app' >/dev/null
+    elif [[ -n ${SWAYSOCK:-} ]] && (( $+commands[swaymsg] && $+commands[jq] )); then
+      swaymsg -t get_tree | jq -e --arg app "$2" 'any(.. | objects; .focused == true and (.app_id // .window_properties.class) == $app)' >/dev/null
+    elif [[ -n ${NIRI_SOCKET:-} ]] && (( $+commands[niri] && $+commands[jq] )); then
+      niri msg --json focused-window | jq -e --arg app "$2" '.app_id == $app' >/dev/null
+    elif [[ -z ${WAYLAND_DISPLAY:-} && -n ${DISPLAY:-} ]] && (( $+commands[xprop] )); then
+      active=$(xprop -root _NET_ACTIVE_WINDOW) || exit 1
+      window=${active##* }
+      [[ $window =~ '^0x[0-9a-fA-F]+$' && $window != 0x0 ]] || exit 1
+      class=$(xprop -id "$window" WM_CLASS) || exit 1
+      [[ $class == 'WM_CLASS(STRING) = '* && ${class##*, } == "\"$2\"" ]]
+    else exit 1; fi
+    exit ;;
+  vpn)
+    [[ -n $2 && $2 != -* && $2 != *$'\n'* ]] || exit 2
+    if [[ $OSTYPE == darwin* ]]; then
+      # SystemConfiguration-managed VPN connections only.
+      snapshot=$(/usr/sbin/scutil --nc status "$2") || exit 2
+      case ${snapshot%%$'\n'*} in
+        Connected) exit 0 ;;
+        Disconnected|Connecting|Disconnecting) exit 1 ;;
+        *) exit 2 ;;
+      esac
+    elif (( $+commands[nmcli] )); then
+      LC_ALL=C nmcli -w 2 -t -e no -f TYPE,NAME connection show --active |
+        awk -v wanted="$2" '$0=="vpn:"wanted || $0=="wireguard:"wanted {found=1} END{exit !found}'
+    else exit 1; fi
+    exit ;;
+  interface)
+    [[ $2 =~ '^[a-zA-Z0-9_.-]{1,15}$' && $2 != (.|..) ]] || exit 2
+    [[ -r /sys/class/net/$2/operstate ]] || exit 1
+    # Virtual tunnel devices often have "unknown" operstate but valid IPs.
+    [[ $(<"/sys/class/net/$2/operstate") == (up|unknown) ]] || exit 1
+    ip -o address show up dev "$2" | awk '$3 == "inet" || $3 == "inet6" {found=1} END {exit !found}'
+    exit ;;
+  idle)
+    if [[ -n ${WAYLAND_DISPLAY:-} ]] && (( $+commands[gdbus] )); then
+      value=$(gdbus call --session --timeout 2 --dest org.gnome.Mutter.IdleMonitor \
+        --object-path /org/gnome/Mutter/IdleMonitor/Core --method org.gnome.Mutter.IdleMonitor.GetIdletime) || exit 1
+      [[ $value =~ '^\(uint64 ([0-9]+),\)$' ]] || exit 1
+      ms=$match[1]
+    elif [[ -n ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]] && (( $+commands[xprintidle] )); then
+      ms=$(xprintidle) || exit 1
+    else exit 1; fi
+    [[ $ms == <-> ]] || exit 1
+    print "$((ms / 1000))"; exit ;;
+  external)
+    for display in /sys/class/drm/card*-*/status(N); do
+      [[ $display == *-eDP-* || $display == *-LVDS-* || $display == *-DSI-* ]] && continue
+      if [[ $(<"$display") == connected && -r ${display:h}/enabled && $(<"${display:h}/enabled") == enabled ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  usb)
+    for item in /sys/bus/usb/devices/*/product(N); do
+      if [[ -r $item && $(<"$item") == "$2" ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  volume)
+    [[ -n $2 && $2 != */* && $2 != (.|..) ]] || exit 2
+    for volume in "/run/media/$USER/$2" "/media/$USER/$2" "/media/$2" "/mnt/$2"; do
+      if mountpoint -q -- "$volume"; then exit 0; fi
+    done
+    exit 1 ;;
+  audio)
+    command -v pactl >/dev/null || exit 1
+    LC_ALL=C pactl list short sinks | awk '$NF == "RUNNING" { found = 1 } END { exit !found }'
+    exit ;;
+  battery)
+    for source in /sys/class/power_supply/BAT*(N); do
+      if [[ -r $source/capacity ]]; then cat "$source/capacity"; exit 0; fi
+    done
+    exit 1 ;;
+  onbattery)
+    for source in /sys/class/power_supply/BAT*(N); do
+      if [[ -r $source/status && $(<"$source/status") == Discharging ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  ac)
+    for source in /sys/class/power_supply/*(N); do
+      if [[ -r $source/online && $(<"$source/online") == 1 ]]; then exit 0; fi
+    done
+    exit 1 ;;
+  rpc-id|rpc|owner|stop|list|remaining|power-stats|power-history|power-trial|power-resume) ;;
+  *) exit 2 ;;
+esac
+zmodload zsh/system
+dir=$state/power
+[[ ${dir:A} == $dir && ! -L $dir ]] || exit 1
+if [[ ! -d $dir && $1 == (list|stop|remaining|power-stats|power-history|power-trial|power-resume) ]]; then
+  case $1 in list) print '[]';; remaining) print 0;; power-stats) print 'off 0 0 0 0 0';; esac
+  exit 0
+fi
+mkdir -p "$dir"
+[[ -O $dir && ${dir:A} == $dir ]] || exit 1
+for f in lock request owner ready reply sessions remaining signal power-stats power-history power-trial; do
+  [[ ! -L $dir/$f && ( ! -e $dir/$f || ( $f == signal && -p $dir/$f ) || ( $f != signal && -f $dir/$f && -O $dir/$f ) ) ]] || exit 1
+done
+if [[ $1 == power-history ]]; then
+  if [[ -f $dir/power-history ]]; then tail -64 "$dir/power-history"; fi
+  exit 0
+fi
+if [[ $1 != (power-stats|power-trial|list|remaining) ]]; then touch "$dir/lock" "$dir/owner"; fi
+owner_alive() {
+  local probe
+  [[ -f $dir/owner && -f $dir/ready ]] || return 1
+  if zsystem flock -t 0 -f probe "$dir/owner" 2>/dev/null; then
+    zsystem flock -u "$probe"
+    return 1
+  fi
+  [[ -f $dir/ready ]]
+}
+# Separate from the six-field summary so old readers and short comparisons
+# remain compatible. Only the most recent week is retained.
+# The old summary and the trial journal are single, bounded records.
+read_stats() {
+  local extra
+  {
+    read -r held n checks changes unknown started || return 1
+    if read -r extra || [[ -n $extra ]]; then return 1; fi
+  } < "$dir/power-stats"
+  [[ $held == (off|awake|display|awakedisk|displaydisk) && $n == <0-16> &&
+     $checks == <-> && $changes == <-> && $unknown == <-> && $started == <-> &&
+     ${#checks} -le 15 && ${#changes} -le 15 && ${#unknown} -le 15 && ${#started} -le 10 ]] &&
+    (( changes <= checks ))
+}
+read_week() {
+  local extra
+  [[ -f $dir/power-trial ]] || return 1
+  {
+    read -r phase wid expected begin expiry sampled gaps seconds good diff missed origin || return 1
+    if read -r extra || [[ -n $extra ]]; then return 1; fi
+  } < "$dir/power-trial"
+  [[ $phase == (running|expired|ended) && $wid == <1-> && ${#wid} -le 16 &&
+     $expected == (awake|display) && $begin == <1-> && ${#begin} -le 10 &&
+     $expiry == <1-> && ${#expiry} -le 10 && $sampled == <-> && ${#sampled} -le 10 &&
+     $gaps == <-> && $seconds == <-> && $good == <-> && $diff == <-> && $missed == <-> &&
+     ${#gaps} -le 15 && ${#seconds} -le 15 && ${#good} -le 15 && ${#diff} -le 15 &&
+     ${#missed} -le 15 && ( -z $origin || $origin == legacy ) ]] &&
+    (( expiry == begin + 604800 && (sampled == 0 || (sampled >= begin && sampled < expiry)) && diff <= good ))
+}
+write_week() {
+  local tmp
+  tmp=$(mktemp "$dir/trial.XXXXXXXX") || return 1
+  print -r -- "$phase $wid $expected $begin $expiry $last_sample $gaps $seconds $checks $changes $unknown${origin:+ $origin}" > "$tmp" &&
+    mv "$tmp" "$dir/power-trial"
+}
+# Count a break once. Duration is the full interval between affected
+# samples; for a legacy journal the last timestamp is explicitly unknown.
+account_gap() {
+  local at=$1 elapsed=0
+  if (( last_sample > 0 )); then elapsed=$(( at - last_sample )); fi
+  if (( restart || elapsed < 0 || elapsed >= 90 )); then
+    (( ++gaps ))
+    if (( elapsed > 0 )); then seconds=$((seconds+elapsed)); fi
+    # Count minute boundaries strictly before this observation or deadline.
+    if (( elapsed >= 120 )); then (( unknown += (elapsed-1)/60 ))
+    else (( ++unknown )); fi
+  fi
+  restart=0
+}
+finish_offline() {
+  local at=$EPOCHSECONDS restart=1 tmp
+  phase=ended last_sample=$sampled checks=$good changes=$diff unknown=$missed
+  if (( at >= expiry )); then phase=expired at=$expiry; fi
+  account_gap "$at"
+  write_week || return 1
+  tmp=$(mktemp "$dir/summary.XXXXXXXX") || return 1
+  print -r -- "off 0 $checks $changes $unknown $begin" > "$tmp" && mv "$tmp" "$dir/power-stats"
+}
+if [[ $1 == power-trial ]]; then
+  [[ -e $dir/power-trial ]] || exit 0
+  read_week || exit 1
+  if [[ $phase == running ]]; then
+    if (( EPOCHSECONDS >= expiry )); then phase=overdue
+    elif ! owner_alive; then phase=interrupted
+    elif (( EPOCHSECONDS < sampled || EPOCHSECONDS - sampled >= 90 )); then phase=stale; fi
+  fi
+  print -r -- "$phase $wid $expected $begin $expiry $sampled $gaps $seconds $good $diff $missed${origin:+ $origin}"
+  exit 0
+fi
+if [[ $1 == power-stats ]]; then
+  # No rule arguments, volume, application or device names in this summary.
+  if [[ -f $dir/power-stats ]]; then
+    read_stats || exit 1
+    if ! owner_alive; then held=off; n=0; fi
+    print -r -- "$held $n $checks $changes $unknown $started"
+  else print 'off 0 0 0 0 0'; fi
+  exit 0
+fi
+if [[ $1 == (list|remaining) ]]; then
+  if owner_alive && [[ -f $dir/sessions ]]; then
+    if [[ $1 == list ]]; then cat "$dir/sessions"
+    else cat "$dir/remaining"; fi
+  elif [[ $1 == list ]]; then print '[]'
+  else print 0; fi
+  exit 0
+fi
+if [[ $1 != owner ]]; then
+  zsystem flock -t 4 -f lock "$dir/lock"
+  if [[ $1 == power-resume ]]; then
+    if owner_alive || [[ ( ! -s $dir/sessions && ! -e $dir/power-trial ) || -e $state:h/features/power.off ]]; then exit 0; fi
+    if [[ ! -s $dir/sessions ]]; then
+      zsystem flock -t 2 -f guard "$dir/owner"
+      read_week || exit 1
+      if [[ $phase == running ]]; then finish_offline; fi
+      exit 0
+    fi
+    action=resume
+  elif [[ $1 == stop ]]; then action=stop
+  else
+    action=$3
+    [[ $action == (stop|awake-*|display-*|extend-<1->|pause-<1->|end-<1->) ]] || exit 1
+  fi
+  # Pausing the feature rejects new grants. It must not cancel another
+  # command's lease, stop a comparison or prevent explicit release.
+  if [[ -e $state:h/features/power.off && $action != (stop|end-<1->) ]]; then exit 1; fi
+  if [[ $1 == rpc-id ]]; then
+    [[ $action == (awake|display)-ownerz<2-> ]] || exit 1
+  elif [[ $action == *-ownerz* ]]; then exit 1; fi
+  [[ $action =~ '^[a-z0-9-]+$' && ${#action} -le 256 ]] || exit 1
+  if ! owner_alive; then
+    if [[ $action == stop ]]; then
+      zsystem flock -t 2 -f guard "$dir/owner"
+      rm -f "$dir/sessions"
+      # Only an explicit stop can retire damaged diagnostics. Preserve their
+      # bytes for review, never infer a new comparison from a partial record.
+      if [[ -f $dir/power-stats ]] && ! read_stats; then
+        invalid=$(mktemp "$dir/invalid-stats.XXXXXXXX")
+        mv "$dir/power-stats" "$invalid"
+      fi
+      if [[ -f $dir/power-trial ]]; then
+        if ! read_week; then
+          invalid=$(mktemp "$dir/invalid-trial.XXXXXXXX")
+          mv "$dir/power-trial" "$invalid"
+        elif [[ $phase == running ]]; then
+          finish_offline
+        fi
+      fi
+      exit 0
+    fi
+    [[ $action == (awake-*|display-*|resume|end-<1->) && -x $2 ]] || exit 1
+    rm -f "$dir/ready" "$dir/request" "$dir/reply"
+    "$0" owner "$2" </dev/null >/dev/null 2>&1 &!
+    for _ in {1..40}; do
+      if owner_alive; then break; fi
+      sleep 0.05
+    done
+    owner_alive || exit 1
+  fi
+  rm -f "$dir/reply"
+  print -r -- "$action" > "$dir/request.tmp.$$"
+  mv "$dir/request.tmp.$$" "$dir/request"
+  # Read/write open also succeeds if an owner exits during a deadline race.
+  [[ -p $dir/signal ]] || exit 1
+  exec 8<>"$dir/signal"
+  print -u8 'x'
+  for _ in {1..100}; do
+    if [[ -s $dir/reply ]]; then
+      response=$(<"$dir/reply")
+      if [[ $1 == rpc-id ]]; then
+        [[ $response == ok-<1-> ]] || exit 1
+        print -r -- "${response#ok-}"
+      else [[ $response == ok ]] || exit 1; fi
+      exit 0
+    fi
+    sleep 0.05
+  done
+  exit 1
+fi
+
+# One short-lived owner per active collection. Filter the journal before
+# accepting any request; only an unexpired compare-only week can survive.
+zsystem flock -t 0 -f guard "$dir/owner"
+ws=$2
+export WORKSPACE_TRIAL_PAUSE=1 WORKSPACE_POWER_PROTOCOL=2 WORKSPACE_LEASE_PROTOCOL=1
+root=${0:A:h:h}
+rm -f "$dir/signal" "$dir/remaining"
+mkfifo "$dir/signal"
+exec 8<>"$dir/signal"
+child=''
+scope=off
+checks=0 changes=0 unknown=0 started=0 last_sample=0 last_seen=unknown
+prior_trial=none
+last_observation=''
+last_stats=''
+origin=''
+if [[ -f $dir/power-stats ]]; then read_stats || exit 1; fi
+week=''
+restart=0
+gaps=0 seconds=0
+saved=none
+if [[ -s $dir/sessions ]]; then saved=$("$ws" power-state "$root" week); fi
+if [[ -e $dir/power-trial ]]; then
+  read_week || exit 1
+  if [[ $phase == running ]]; then
+    if [[ $saved == none ]]; then
+      # A crash between committing stop/expiry and publishing diagnostics.
+      finish_offline
+      if [[ -f $dir/power-stats ]]; then read_stats || exit 1; fi
+    else
+      [[ "$wid $expected $begin $expiry" == "$saved" ]] || exit 1
+      checks=$good changes=$diff unknown=$missed last_sample=$sampled
+      week=$wid
+    fi
+  elif [[ "$wid $expected $begin $expiry" == "$saved" ]]; then
+    # A late observation finalized before the following expiry tick.
+    [[ $phase == expired ]] && (( EPOCHSECONDS >= expiry )) || exit 1
+    saved=none
+  fi
+fi
+if [[ $saved != none ]]; then
+  if [[ -z $week ]]; then
+    read -r wid expected begin expiry <<< "$saved"
+    gaps=0 seconds=0 last_sample=0 origin=legacy
+    if (( started < begin || started >= expiry )); then checks=0 changes=0 unknown=0; fi
+  fi
+  started=$begin week=$wid prior_trial=$expected restart=1
+fi
+if [[ -s $dir/sessions ]]; then "$ws" power-state "$root" recover >/dev/null; fi
+
+# Never count a missing process or a failed system query as agreement.
+observe_amphetamine() {
+  [[ $OSTYPE == darwin* ]] || return 1
+  if [[ -n $child ]]; then exec {lease_fd}>&-; fi
+  local pid
+  pid=$(/usr/bin/pgrep -x -u "$UID" Amphetamine) || return 1
+  [[ $pid == <2-> ]] || return 1
+  local seen
+  seen=$(/usr/bin/pmset -g assertions | awk -v pid="$pid" '
+    /^Listed by owning process:[[:space:]]*$/ {if (listed++) bad=1; next}
+    /^(No kernel assertions\.|Kernel Assertions:)/ && listed {done=1; next}
+    !listed || done {next}
+    $1=="pid" && ($2 ~ ("^" pid "\\(") || $2 ~ /\(Amphetamine\):/) {
+      if ($2 != pid"(Amphetamine):" || $3 !~ /^\[(0x)?[0-9a-fA-F]+\]$/) {bad=1; next}
+      i=4
+      if ($i ~ /^[0-9]+:[0-9]+:[0-9]+$/) i++
+      if ($i == "PreventUserIdleDisplaySleep" || $i == "NoDisplaySleepAssertion") display=1
+      else if ($i == "PreventUserIdleSystemSleep" || $i == "PreventSystemSleep" || $i == "NoIdleSleepAssertion") system_on=1
+      else bad=1
+      next
+    }
+    $1=="pid" && $2 ~ /^[0-9]+\(/ && $0 ~ /\):[[:space:]]+\[(0x)?[0-9a-fA-F]+\]/ {
+      if ($2 ~ /Amphetamine/) bad=1
+      other=1
+      next
+    }
+    $1=="pid" || /Amphetamine/ {bad=1}
+    END {
+      if (!listed || !done || bad || !(other || display || system_on)) exit 1
+      print display ? "display" : system_on ? "awake" : "off"
+    }') || return 1
+  local after
+  after=$(/usr/bin/pgrep -x -u "$UID" Amphetamine) || return 1
+  [[ $after == "$pid" ]] || return 1
+  print -r -- "$seen"
+}
+# Opt in at owner launch. Fixed text only, no rule names or app arguments.
+# The notification process must never inherit a live assertion's write end.
+power_notice() {
+  [[ ${WORKSPACE_POWER_NOTIFY:-} == 1 && $OSTYPE == darwin* ]] || return 0
+  local message
+  case $1 in
+    expired) message='Seven-day comparison expired. Review the Power report.' ;;
+    gap) message='Comparison interrupted. Review sampling gaps in Power.' ;;
+    mismatch) message='Sleep assertions differ. Review the Power comparison.' ;;
+    unknown) message='Sleep assertion observation unavailable.' ;;
+    *) return 0 ;;
+  esac
+  /usr/bin/osascript -e "display notification \"$message\" with title \"Workspace Power\"" \
+    8>&- </dev/null >/dev/null 2>&1 &!
+}
+previous_verdict=none
+record_power() {
+  local observed=none verdict=none current tmp
+  local at=$EPOCHSECONDS gap_before=$gaps
+  if [[ -n $week ]] && { [[ $trial == none || $action == (awake|display)-comparez* ]] || (( at >= expiry )); }; then
+    if (( at >= expiry )); then
+      phase=expired at=$expiry
+      if [[ $action != (awake|display)-comparez* ]]; then trial=none; delay=1; fi
+    else phase=ended; fi
+    account_gap "$at"
+    write_week || return 1
+    if [[ $phase == expired ]]; then power_notice expired; fi
+    week='' prior_trial=none
+  fi
+  if [[ $trial == paused ]]; then
+    observed=none verdict=paused last_sample=0
+  elif [[ $trial != none ]]; then
+    if [[ $prior_trial == none || $action == (awake|display)-comparezweek ]]; then
+      checks=0 changes=0 unknown=0 started=$EPOCHSECONDS last_sample=0
+      gaps=0 seconds=0 gap_before=0 origin=""
+      if [[ $action == (awake|display)-comparezweek ]]; then
+        local saved
+        saved=$("$ws" power-state "$root" week) || return 1
+        [[ $saved != none ]] || return 1
+        read -r wid expected begin expiry <<< "$saved"
+        week=$wid started=$begin
+      fi
+    fi
+    if (( restart || EPOCHSECONDS < last_sample || EPOCHSECONDS - last_sample >= 60 )) || [[ $prior_trial != $trial ]]; then
+      local seen dispatched=$EPOCHSECONDS
+      seen=$(observe_amphetamine) || seen=unknown
+      at=$EPOCHSECONDS
+      # A provider can return after sleep or a wall-clock change. Never
+      # timestamp its result at dispatch or credit it outside the week.
+      if [[ -n $week ]] && (( at >= expiry )); then
+        phase=expired trial=none delay=1
+        account_gap "$expiry"
+        write_week || return 1
+        power_notice expired
+        week=''
+      elif [[ -n $week ]] && (( at < begin )); then
+        exit 1
+      else
+        if (( at < dispatched || at-dispatched >= 60 )); then seen=unknown; fi
+        account_gap "$at"
+        last_sample=$at last_seen=$seen
+        if [[ $trial == unknown || $last_seen == unknown ]]; then
+          (( ++unknown ))
+        else
+          (( ++checks ))
+          if [[ $trial != $last_seen ]]; then (( ++changes )); fi
+        fi
+      fi
+    fi
+    if [[ -n $week ]]; then
+      if (( expiry - EPOCHSECONDS < delay )); then
+        delay=$((expiry - EPOCHSECONDS))
+        if (( delay < 1 )); then delay=1; fi
+      fi
+      phase=running
+      write_week || return 1
+    fi
+  fi
+  if [[ $trial != (none|paused) ]]; then
+    # Other requests must not postpone the next sample.
+    local due=$((last_sample + 60 - EPOCHSECONDS))
+    if (( due < 1 )); then due=1; fi
+    if (( due < delay )); then delay=$due; fi
+    observed=$last_seen
+    if [[ $trial == unknown || $observed == unknown ]]; then verdict=unknown
+    elif [[ $observed == $trial ]]; then verdict=match
+    else verdict=mismatch; fi
+  fi
+  if [[ $trial != none ]] && (( gaps > gap_before )); then power_notice gap
+  elif [[ $previous_verdict != $verdict ]]; then power_notice "$verdict"; fi
+  previous_verdict=$verdict
+  if (( gaps > gap_before )); then verdict="gap-$verdict"; fi
+  prior_trial=$trial
+  current="$scope $count $checks $changes $unknown $started"
+  if [[ $current != $last_stats ]]; then
+    tmp=$(mktemp "$dir/summary.XXXXXXXX") || return 1
+    print -r -- "$current" > "$tmp" && mv "$tmp" "$dir/power-stats" || return 1
+    last_stats=$current
+  fi
+  # Record only changes. Cap the local timeline at 64 entries.
+  current="$scope $count $trial $observed $verdict"
+  if [[ $current != $last_observation ]]; then
+    tmp=$(mktemp "$dir/history.XXXXXXXX") || return 1
+    if [[ -f $dir/power-history ]]; then tail -63 "$dir/power-history" > "$tmp" || return 1; fi
+    print -r -- "$EPOCHSECONDS $current" >> "$tmp" && mv "$tmp" "$dir/power-history" || return 1
+    last_observation=$current
+  fi
+}
+release_power() {
+  if [[ -n $child ]]; then
+    exec {lease_fd}>&-
+    wait "$child" 2>/dev/null || true
+    child=''
+  fi
+}
+shutdown_power() {
+  rm -f "$dir/ready"
+  release_power
+  rm -f "$dir/signal" "$dir/remaining"
+  if [[ -f $dir/sessions && $(<"$dir/sessions") == "[]" ]]; then rm -f "$dir/sessions"; fi
+}
+trap shutdown_power EXIT
+trap 'exit 1' HUP TERM INT
+touch "$dir/ready"
+delay=6
+count=0
+while true; do
+  # A killed assertion helper cannot hold a session. Check the child without
+  # spawning a command or rerunning sensors while a long session is active.
+  while true; do
+    timeout=$delay
+    if [[ -n $child ]] && (( timeout > 5 )); then timeout=5; fi
+    if sysread -i 8 -t "$timeout" signal; then break; fi
+    if [[ -n $child ]] && ! kill -0 "$child" 2>/dev/null; then exit 1; fi
+    (( delay > timeout )) || break
+    (( delay -= timeout ))
+  done
+  if [[ -n $child ]] && ! kill -0 "$child" 2>/dev/null; then
+    if [[ -f $dir/request ]]; then print failed > "$dir/reply"; fi
+    exit 1
+  fi
+  action=tick
+  if [[ -f $dir/request ]]; then
+    action=$(<"$dir/request")
+    unlink "$dir/request"
+  fi
+  # Preserve the active collection if a new inhibitor is refused.
+  previous=""
+  if [[ $action == (display|awake)-* && -f $dir/sessions ]]; then
+    previous=$(<"$dir/sessions")
+  fi
+  if ! result=$("$ws" power-state "$root" "$action"); then
+    if [[ $action == tick ]]; then exit 1; fi
+    print failed > "$dir/reply"
+    if (( ! count )) && [[ -z $week ]]; then exit 1; fi
+    action=tick
+    result=$("$ws" power-state "$root" tick)
+  fi
+  read -r desired delay count trial lease_id <<<"$result"
+  trial=${trial:-none}
+  [[ $trial == (none|paused|off|awake|display|unknown) ]] || exit 1
+  [[ $desired == (off|awake|display|awakedisk|displaydisk) && $delay == <-> && $count == <-> ]] || exit 1
+  if [[ $desired != $scope ]]; then
+    if [[ $desired == off ]]; then release_power
+    else
+      # Feed one write end to this owner only. EOF revokes the inhibitor
+      # even after SIGKILL. Acquire the next mode before releasing the old one.
+      rm -f "$dir/lease"
+      mkfifo "$dir/lease"
+      # Open both ends before spawning. Neither a blocked FIFO open nor a
+      # sensor subprocess may keep a dead owner's assertion alive.
+      sysopen -rw -o cloexec -u next_fd "$dir/lease"
+      sysopen -r -o cloexec -u reader "$dir/lease"
+      unlink "$dir/lease"
+      # A provider may still be starting or waiting for permission. Never
+      # release an existing lease or start a command on process liveness alone.
+      ack=$(mktemp "$dir/grant.XXXXXXXX")
+      keeper=(/bin/sh -c 'echo held && exec /bin/cat >/dev/null')
+      if [[ $OSTYPE == darwin* ]]; then
+        if [[ -x ${ws:h}/workspace-assertion ]]; then
+          "${ws:h}/workspace-assertion" "$desired" --ack <&$reader > "$ack" &
+        else
+          [[ $desired != *disk ]] || { unlink "$ack"; exit 1; }
+          flags=-i
+          if [[ $desired == display ]]; then flags=-di; fi
+          /usr/bin/caffeinate "$flags" "${keeper[@]}" <&$reader > "$ack" &
+        fi
+      elif [[ $desired == display ]]; then
+        # Wait for both logind and the session bus.
+        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Display session' \
+          "${ws:h}/workspace-display" --hold <&$reader > "$ack" &
+      else
+        systemd-inhibit --what=idle:sleep --mode=block --who=Dotfiles --why='Workstation sessions' \
+          "${keeper[@]}" <&$reader > "$ack" &
+      fi
+      next=$!
+      exec {reader}<&-
+      confirmed=no
+      for _ in {1..40}; do
+        if [[ $(<"$ack") == held ]]; then confirmed=yes; break; fi
+        kill -0 "$next" 2>/dev/null || break
+        sleep 0.05
+      done
+      unlink "$ack"
+      if [[ $confirmed != yes ]] || ! kill -0 "$next" 2>/dev/null; then
+        exec {next_fd}>&-
+        if [[ -n $previous && $previous != '[]' ]]; then
+          restore=$(mktemp "$dir/restore.XXXXXXXX")
+          print -rn -- "$previous" > "$restore"
+          mv "$restore" "$dir/sessions"
+          print failed > "$dir/reply"
+          delay=1
+          continue
+        fi
+        print failed > "$dir/reply"
+        exit 1
+      fi
+      release_power
+      lease_fd=$next_fd
+      child=$next
+    fi
+    scope=$desired
+  fi
+  # Diagnostics must never kill a session if the history cannot be written.
+  record_power || true
+  if [[ $scope == off ]]; then print 0 > "$dir/remaining"
+  else print "$delay" > "$dir/remaining"; fi
+  if (( ! count )); then rm -f "$dir/ready"; fi
+  if [[ $action != tick ]]; then
+    if [[ -n $lease_id ]]; then print -r -- "ok-$lease_id" > "$dir/reply"
+    else print ok > "$dir/reply"; fi
+  fi
+  if (( ! count )); then exit 0; fi
+done

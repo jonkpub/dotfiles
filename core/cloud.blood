@@ -1,0 +1,26 @@
+namespace workstation
+
+fn cloud_service(name: str) -> bool {
+    name == "bird" || name == "cloudd" || name == "fileproviderd"
+}
+
+// Keep the existing combined sample series. System Health can also show
+// which service accounts for the total, using only that same ps snapshot.
+fn cloud_breakdown(groups: Map<str,ResourceGroup>) -> str {
+    let parts: Vec<str> = []
+    for key in ["bird","cloudd","fileproviderd"] {
+        if groups.get_cloned(key) is .Some(r) {
+            parts.push("$key ${r.cpu/10}.${r.cpu%10}%")
+        }
+    }
+    std.text.join(parts," · ")
+}
+
+test "cloud breakdown sums duplicates and only displays fixed service names" {
+    let groups = resource_groups("0.0 5 /private/path/fileproviderd\n3,7 10 cloudd\n1.9 20 /system/cloudd\n101.2 30 bird\n10 20 bird-helper\nbad 10 bird")
+    assert cloud_breakdown(groups) == "bird 101.2% · cloudd 5.6% · fileproviderd 0.0%"
+    let total = groups.get_cloned("Cloud providers") ?? ResourceGroup {}
+    assert total.count == 4 && total.rss == 65 && total.cpu == 1068
+    assert cloud_breakdown(resource_groups("1.0 50 /private/other")).is_empty()
+    assert cloud_breakdown(resource_groups("2.0 50 /private/bird")) == "bird 2.0%"
+}

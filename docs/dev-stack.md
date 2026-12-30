@@ -1,11 +1,19 @@
 # Workstation development stack
 
-Blood implements the planner, reference index, literal matcher and native UI.
-Node 24 hosts Git, SQLite, TOML and process calls. PsychoScript runs the
-profile audit. The monitor has no model dependency and sends no project
-source to upstream.
+Blood implements the headless API, planner, reference index, patch parser, literal matcher and Switchblade plugin.
+Blood calls Git and sqlite3 directly and audits profile links. Manual TOML
+watches use `btoml` from the Blood tools and Perl's Unicode tables for
+non-ASCII phrases. The monitor sends no project source to upstream.
+
+Run `zsh tests/native-test.zsh` after building the core to exercise local Git
+mirrors, scheduled sync, history, review decisions and skill rollback. The
+test uses a temporary home and allows only local Git transport. Run
+`zsh tests/desktop-test.zsh` to check the CLI and private pairing.
 
 ## First run
+
+For [Omarchy on a Mac](omarchy-mac.md), use the separate ARM64 or Intel instructions.
+The Switchblade and Thorn steps below apply to supported launcher targets.
 
 Read [bootstrap.sh](../bootstrap.sh) before running it. From a checkout,
 `bash bootstrap.sh --preview` shows the plan and `bash bootstrap.sh --local`
@@ -13,15 +21,23 @@ applies it. The remote command in the README clones the main branch into
 `~/dotfiles`. Set `DOTFILES_DIR` to choose a different absolute path.
 Repeat runs reuse the expected origin without pulling over changes.
 
-- Linux uses sudo for packages through apt, pacman or dnf. These include
-  Git, Zsh, build tools, certificates and desktop runtime libraries. Casket
+- The x86-64 Linux installer uses sudo for packages through apt, pacman or dnf.
+  These include Python 3 for Switchblade, Git, sqlite3, Perl, Zsh, build tools,
+  certificates and desktop runtime libraries. Casket
   supplies the pinned compiler and development headers. The Linux build
   targets glibc 2.38+ and needs a Vulkan driver for the window.
-- On macOS, accept Apple's Command Line Tools dialog if prompted.
-- Compatible Node 24+ with npm, Blood 0.0.26 and Thorn 0.3.12 are reused.
+- On macOS, accept Apple's Command Line Tools dialog if prompted. Keep
+  `~/.local` writable by your user; folders created earlier with `sudo` are
+  reported before building with a `chown` remedy. If an OS update leaves the
+  tools installed without a package receipt, Thorn cannot identify them, so
+  setup uses the host Blood build and prints how to reinstall the tools. To
+  reinstall them, first make sure local hosts or privacy filters do not block
+  Apple's Software Update hosts, then use Software Update or
+  `xcode-select --install`.
+- Compatible Blood 0.0.26 and Thorn 0.3.12 are reused.
   Missing versions are downloaded into the checkout's ignored
   `.build/runtime` and verified against pinned SHA-256 hashes. The workspace
-  launcher adds them to its own PATH. No system Node or developer toolchain
+  launcher adds them to its own PATH. No system toolchain
   is replaced.
 - The first sync enrolls only this checkout. If upstreams are unavailable,
   retry with `workspace sync`. Daily runs are optional. On a Linux host
@@ -30,73 +46,443 @@ Repeat runs reuse the expected origin without pulling over changes.
 
 ### Choose integrations
 
-Select any combination and press **Apply selected**. The window closes
-while the terminal runs setup, then returns with a result for each tool.
-Only selected entries run. Deselecting an entry cancels that request and
-leaves its installation alone. If a step fails, retry it independently.
+Open **Dotfiles Integrations** and select a tool and mode. Confirm the
+action to run it in the background. Refresh **Dotfiles System** for the
+result. Only one integration or manual sync runs at a time. Interactive
+installers can also run from the terminal with `workspace apps`.
 
 | Selection | Settings and effects |
 | --- | --- |
 | OpenCode | Repo defaults, dark or light. Overrides live in the private system-map directory and apply only to `workspace code`. |
 | Hex | Keep the current shortcut mode, hold to talk, or toggle. The CLI applies only the selected setting. Select a speech model and grant microphone access in Hex. |
 | Darkline | Linux reader plus CLI, or just the CLI. Existing binaries are kept. |
-| Blood tools | Build the seventeen utilities with Thorn. Open a new shell for aliases. |
+| Blood tools | Build the twenty-one utilities with Thorn. Open a new shell for aliases. |
 | Graft and Netwatch | Separate source builds. If Cargo is absent, use a verified rustup installer with private directories under `.build/runtime`. No shell profiles are changed. |
 | Niri shortcuts | Available with an existing regular Niri config and Niri 25.11+. Validates a candidate include before replacing the config. A backup ending in `.before-workspace` is kept alongside it. Graft and Hex are separate selections. |
 | Daily sync | Enable the user job or disable an existing managed job. Linux uses systemd or desktop autostart. macOS uses launchd. |
 
 ## Build
 
-Install [Thorn 0.3.12](https://github.com/anomalyco/thorn/releases/tag/v0.3.12)
-and use a host that supports Casket. Linux amd64 requires unprivileged user
-namespaces and nested mounts. For dashboard package resolution also install
-[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
-and Clang 19+. Apple Silicon needs Apple's developer tools. Thorn currently
-requires macOS 26+ there. The tested build platform is Linux amd64.
+The optional search catalog needs a `sqlite3` CLI with FTS5. To check the
+CLI on your path without opening a database on disk, run:
 
 ```sh
-npm ci --ignore-scripts
-thorn plan
-thorn plan dashboard.js
-bin/build-stack core
-bin/build-stack dashboard
-bin/dev-stack doctor
+sqlite3 -batch -bail -init /dev/null :memory: 'CREATE VIRTUAL TABLE probe USING fts5(body);'
 ```
 
-Use the wrappers for actual builds. They stage only the selected sources under
-`.build/inputs`. Thorn resolves and caches the pinned artifacts. Its local
-recipes contain the URLs and SHA256 values, so the lockfile has no remote
-recipe imports. The Debian seed uses trixie packages and bookworm Linux headers.
-The UI uses the checked-in Blood package lock. The staging helper validates
-the external packages and places the pinned UI sources in a temporary Blood
-workspace for native platform linking. Thorn executes checks, tests and
-compilation through Casket. The build never switches your Thorn user profile.
+Install [Thorn 0.3.12](https://github.com/anomalyco/thorn/releases/tag/v0.3.12)
+and use a host that supports Casket. Linux amd64 requires unprivileged user
+namespaces and nested mounts. Use `bin/build-core --fetch`
+for the host build without Thorn. The core uses Blood 0.0.26 and Clang.
+The plugin uses the [latest stable Switchblade SDK](https://github.com/anomalyco/switchblade/releases/latest)
+at a checked revision with its matching Blood toolchain and LLVM
+`wasm-ld`. The build helper also detects the linker shipped with the local
+Rust toolchain. Switchblade needs a graphical session on Wayland or X11
+on Linux. Linux desktop activation uses systemd user units.
 
-Linux GUI execution needs Vulkan, Wayland or X11, XKB, Fontconfig, FreeType and
-HarfBuzz. The Casket build puts wgpu-native beside the binary. If namespaces
-are unavailable, use `bin/build-core` and `bin/build-dashboard` for host builds
-with the [Blood UI dependencies](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/ui)
-installed locally. A Linux build without the native development headers can
-only display terminal output. Use a fresh build if changing build methods.
+```sh
+bin/build-stack core
+bin/build-switchblade
+bin/workspace switchblade --apply
+bin/workspace service --status
+```
+
+The launcher installer reuses an existing Switchblade executable or downloads
+the latest stable release and checks the asset digest from GitHub. For Linux
+ARM64, [build the launcher locally](omarchy-mac.md#build-switchblade-on-arm64-linux). On macOS it also verifies
+the signature before placing the app in `~/Applications`. Linux uses
+`~/.local/bin/switchblade`. Review any modified plugin or user unit before
+removing or reapplying it. The service uses a
+per-user key in a mode 0600 file and a privately paired WASM copy. Never
+commit or transmit either. The plugin can send local HTTP requests and show
+toasts. It cannot choose executable paths or issue arbitrary shell commands.
+
+The existing monitor database, cursor and review formats are unchanged.
+The Blood service reads the existing SQLite row and serializes writers with a file lock. It queues installation jobs through `bin/workspace-action`. A sync uses the same workstation
+binary in scheduled mode. The daily timer stays independent of the launcher.
+`workspace service --check` previews the unit, `--apply` starts or restarts
+it and `--remove` unregisters the matching unit. Run `workspace updates` to
+read the local database even with Switchblade and the service stopped.
+
+## Managed launcher
+
+`bin/build-switchblade` resolves the latest stable upstream release on every
+build. The [last tested pair](desktop-parity.md#integration-evidence) is a
+record of verification. The build writes an unpaired WASM template and a
+`.build/switchblade-sdk` receipt with the tag, commit and template digest.
+Use `bin/build-core` first. Keep the compiler, Zsh, Python 3, Perl with
+Digest::SHA and JSON::PP, Git and `wasm-ld` on PATH. For Linux ARM64 use
+the [native build or matching archive](omarchy-mac.md#build-switchblade-on-arm64-linux).
+
+```sh
+bin/build-switchblade
+bin/workspace switchblade --preview
+# Quit any current Switchblade instance after saving work.
+bin/workspace switchblade --apply
+bin/workspace service --status
+bin/workspace switchblade --start
+bin/workspace switchblade --show
+```
+
+`--apply` can install a missing host on supported platforms. For a version
+mismatch, retain the old host and install the matching stable host before
+retrying. Keep the previous checkout, `.build` outputs and matching user
+unit available privately until verified. The installer stages a private
+plugin and keeps the prior plugin and receipt until authenticated activation
+succeeds. A failed activation attempts to restore that pair. Inspect any
+reported `.plugin-*` directory in the launcher configuration and `plugin-*`
+journal under `~/.local/share/workstation/service/` before retrying. After a
+successful install the installer removes its verified temporary backups.
+Never upload a paired module, service key, settings or backup.
+
+Use `--start` at login and `--show` for a shortcut. Do not enable the
+app's own login item: a direct launch can scan Home. The wrapper supplies
+a private, empty, read-only `--root`, verifies the socket peer, process,
+version, plugin and **zero** native file entries, and refuses to reuse an
+unverified launcher. Quit it and retry `--start`. Blood owns the opt-in
+catalog. The wrapper passes upstream `--dev` to prevent an automatic update
+from restarting without the root constraint. This changes the developer
+pinning shortcut (Command/Control-Shift-P); rebuild explicitly to update.
+The normal store is supported. An optional `SWITCHBLADE_HOME` must be a
+separate canonical directory under Home. A custom development session may
+restore UI state; the wrapper refuses it. Custom socket overrides are unsupported.
+
+### Optional shortcuts and rollback
+
+`workspace routing --pin apps review status` previews root pins. You can
+also pin `todos`, `health`, `toolchain`, `screenshots`, `files` and `power`.
+For the last three, add `--hide-builtins` to hide duplicate root results.
+Only Search Files has a corresponding Linux built-in. To preview aliases,
+use `workspace routing files=find reveal=show`. Aliases affect
+ranking. Pins select the exact extension command. Neither changes global
+hotkeys or disables system services. With the launcher **quit**, repeat the
+same command and order with `--apply DIGEST --quit-confirmed`, using the
+digest from the preview. For rollback use `--rollback DIGEST --quit-confirmed`
+instead. Save your existing settings privately first. The helper requires
+an existing v2 settings file and refuses a stale snapshot. If the launcher
+re-saved settings, undo the reviewed entries in its UI. Recheck any existing
+shortcuts and application callers after changes.
+
+### Dashboard and widgets
+
+New pairings with no saved widget layout start with **Apps · Review · System**.
+An upgrade preserves your existing order and disabled cards. With an empty
+search and the first result selected, press Up, then Left or Right and Return.
+In a Dotfiles panel use Command on macOS or Control on Linux plus **1** for
+Apps, **2** for Review or **3** for System. **Actions** lists the shortcuts
+available in the current view. Finish or cancel a form before switching.
+Switchblade can leave your previous filter in the search box. The new
+panel opens in full. Select the old text and replace it to filter that panel.
+In System, an exact tile title takes priority over matches in descriptions.
+Files and Screenshots link to each other. Power, Startup, Processes and
+Maintenance link to System Health.
+
+| Home card | What it shows | What Return opens |
+| --- | --- | --- |
+| Apps | Browse | Searchable system applications |
+| Review | Open tasks and workstation findings | New to-do, priorities, findings and completed tasks |
+| System | Platform and sync state | Health, Toolbelt, configuration, sync and desktop tools |
+| To-dos | Local task counts | All tasks, including completed ones |
+| File index | Catalog and location counts | Files |
+| Power | Blood hold and session count | Power |
+
+The last three cards are optional. Open **Widgets** to toggle a card with
+Return or move it with Option/Alt + Up or Down. Root shows up to three.
+To adopt the new row in a saved layout, preview `workspace routing --home`.
+This explicitly enables Apps, Review and System, including any of the three
+you disabled. Other slots keep their order and enabled states. If no layout
+exists yet, save one in Widgets first. Quit Switchblade and keep the full
+preview digest, including its suffix.
+
+```sh
+workspace routing --home --apply DIGEST --quit-confirmed
+# To undo, quit again and use the same digest.
+workspace routing --home --rollback DIGEST --quit-confirmed
+```
+
+Rollback checks the exact layout, location and permissions. If you changed
+the layout afterward, use Widgets to restore just the cards you want.
+
+**Ask AI:** press Tab on an empty Root search to open chat. With text in
+the search box, Tab can accept a completion or submit the text. Open chat
+first if you want to review a prompt before sending. The extension sends
+no tasks or previews to an AI service.
+
+**Apps** shows up to 48 eligible system applications, 14 per page. Use
+**More apps** or type part of a name to search directly (up to 12 matches).
+The adapter checks `/System/Applications` and its Utilities folder on
+macOS, or `/usr/share/applications` with simple `/usr/bin` launchers on
+Linux. It excludes untrusted entries. Review the path before confirming.
+The adapter checks the selection again before launch.
+
+**Review** combines open to-dos and findings from enrolled projects. Use
+**New to-do** or Command/Control + N. Enter a single line of up to 180 UTF-8
+bytes. On a task, Return marks it done; use **Actions** to pin, edit or
+delete it. Deletion requires confirmation. Use **All to-dos** to reopen
+a completed task. The local list holds 48 tasks including completed ones.
+Use `workspace dashboard --tab todos` to open it directly. Tasks remain
+available if the workstation service is offline. They use Switchblade's
+per-plugin storage on this device. Keep that storage private; avoid entering
+secrets. Task titles stay out of home cards and workstation requests.
+
+**System** opens with `workspace dashboard` or **Dotfiles System**. Filter
+the grid and press Return. **System Health** shows the enabled or paused
+state of Files, Search and Power. Open it for resource use, dependencies
+and rollback. **Toolbelt** counts tools on the service's PATH; open it
+for versions, repository pins and release comparisons. The service can
+reuse tool results for 30 seconds. **Refresh** probes again. A newer release
+does not change a repository pin. **Up to date** and **Out of sync** group
+upstream snapshots by sync health and pending reviews. A missing, failed,
+future-dated or more than 48-hour-old sync needs attention. **Sync upstreams**
+requires confirmation. The separate **Dotfiles Reveal** command consumes a
+temporary file-manager selection.
+
+Home cards show snapshots. Review, System, To-dos and Power request a
+refresh every minute while visible; Apps and File index use two minutes.
+**Check service** or **Offline** means the workstation could not answer.
+Run `workspace service --status`. **No hold** can coexist with a comparison
+session or another app's sleep assertion. The cards do not scan folders or
+show paths, queries or task names. For authenticated terminal checks use
+`bin/workspace-query summary`, `bin/workspace-query card-files` and
+`bin/workspace-query card-power`.
+
+### Filename previews
+
+Type part of a name in Root for up to five one-line results. Use at least
+two characters. Names with spaces need an extension (try `weekly plan.md`).
+Switchblade can leave its own search command highlighted. Use the arrow
+keys to select the filename before pressing Return for **Preview text**.
+For a larger preview, open **Dotfiles Files** and move between results
+to update the detail pane.
+
+- A filename-only grant shows location, modification date and size. Choose
+  **Preview text** (Command/Control + Y in Files) for a one-time read of
+  a supported text file up to 64 KiB. This does not index its contents.
+- With an approved content index, typing an exact filename in Root or
+  selecting a result in Files can show up to 420 bytes of indexed text.
+  The service rechecks the grant, access and file identity. Search again
+  if the file changed. It filters suspected secrets, but this check can
+  miss sensitive data.
+- Switchblade sends Root queries to the inline provider. The extension
+  sends plausible names only to the paired loopback service. Neither a
+  path nor a command prefix triggers a wider walk. Use the Files panel
+  for the search modes below.
+
+## Desktop panels
+
+Search for **Dotfiles** in Switchblade or use the commands in the README.
+Append `--text` for a read-only terminal view, for example
+`workspace processes --text`. Each view reads current state when opened or
+refreshed. The service does no continuous process sampling.
+
+- **Files** browses Projects, Documents, Downloads, Pictures, Desktop and the
+  read-only dotfiles checkout. Browse 60 entries per page, sort by name,
+  size or date, select Reveal in folder, or open a file to inspect metadata.
+  Edit actions include favorites, new folder, rename, duplicate, clipboard
+  copy/move, gzip and recoverable moves. Switchblade asks before writing.
+  Undo a move, rename or workspace Trash from Locations. Workspace Trash is
+  private to the service, only for Projects and Downloads. Linux also offers a separate
+  desktop Trash action for eligible same-device files. Restore those through
+  the desktop file manager. On macOS, eligible local files offer viewer actions.
+  macOS system Trash requires a local regular file and access to the user's
+  Trash. Locations can restore an unchanged item to its original name if the
+  destination is still free. If access is unavailable, choose workspace Trash
+  explicitly. There is no fallback deletion.
+  Select up to 16 files in Projects or Downloads, open the selection in
+  Locations and enter a prefix. Check all destination names before confirming.
+  Each renamed file gets an undo entry. A failure triggers an attempt to
+  roll back completed renames. Check Locations if a conflicting edit blocks undo.
+  Review populated local folders before moving, renaming or using private
+  Trash. The review checks up to 4,096 entries and 32 levels. Hidden files,
+  symlinks, packages and changed descendants can block the operation.
+  Duplicate or paste reviewed local folders on the same volume up to 256
+  entries and 16 MiB. Failed staged copies can require manual inspection.
+  Folder moves require a shared volume. For eligible local regular files in
+  Projects or Downloads, review a cross-volume move up to 1 GiB. The source
+  stays on its original volume in `.workspace-transfer-ID/original`. Undo
+  restores it and retains `.workspace-transfer-ID/copy` at the destination.
+  Budget space for both. Preserve those directories and the journal during
+  recovery. Verify the original and the destination before disposing of any
+  retained data. Changes, collisions or unsupported metadata can stop recovery.
+  Cross-volume moves over 16 MiB and plain copies over 32 MiB run in the background.
+  Refresh Files for progress, cancellation or interrupted-copy cleanup.
+  Gzip inputs remain limited to 16 MiB. Existing destinations are preserved.
+- **Reveal** accepts up to 16 reviewed locations. Use `workspace reveal --text
+  --items PATH` to inspect or `workspace reveal --folders PATH` to send a
+  folder. An authenticated, single-use handoff expires after ten seconds.
+  Paths stay out of launcher queries. Linux `workspace reveal --listen`
+  offers FileManager1 in the foreground when the bus name is free. Stop
+  with Control-C. Existing file managers keep their name.
+- **Files window (macOS)**: `workspace window` or `workspace window file:///absolute/path`
+  opens the on-demand AppKit companion. Each tab has its own history and
+  selection. Review Quick Look, sharing, incoming drops and copy-only
+  outbound drags. This does not register a default file manager.
+- **Notes and ZIP** operate on eligible local files under Projects or Downloads.
+  `workspace note set PATH` reads 1–1,024 UTF-8 bytes from stdin. Use
+  `show`, `clear` or `undo` for the current file version. Notes stay private
+  to the workstation and have one undo level. `workspace archive create ABSOLUTE_PATH`
+  previews a single uncompressed UTF-8 `.txt` or `.md` file up to 256 KiB.
+  Repeat with the printed `--apply --expect DIGEST` to create a private
+  sibling. `workspace archive extract ABSOLUTE_ZIP` accepts only the same
+  canonical format and proposes a new `-extracted` sibling. Neither action
+  overwrites an existing path. General ZIP downloads are unsupported.
+- **Search** uses only enrolled locations for ordinary filename queries,
+  including after catalog removal. Explicit `walk:TERM` searches Projects
+  and dotfiles on demand with bfd or fd, without enrolling either tree.
+  `app:NAME` lists applications using the platform adapter. Selection is
+  checked again before launch. To add a location, browse a trusted folder and choose
+  **Search settings for this folder**. Choose the narrowest suitable mode.
+  Start with filenames. Each content mode needs a separate decision for that
+  location. To change modes, remove the location and add it again.
+  Basic text includes supported small source files and notes. Document mode
+  also extracts up to six PDF text pages and uses local
+  English OCR on PNG and JPEG files up to 4 MiB. On Linux, install Poppler
+  utilities and Tesseract with English data for those optional features.
+  Source mode (`workspace search add-code Projects/demo`) adds C/C++, Go,
+  Java, JS/JSX, Python, Swift and TS/TSX. Scan mode (`add-scans`) adds
+  first-page OCR to document mode for image-only PDFs up to 4 MiB. Linux
+  needs pdftotext, pdftoppm and Tesseract. Existing approvals stay unchanged.
+  Add a local catalog label with `workspace search tag Projects/demo/file.md work`
+  and query `tag:work` in Files. Use `untag` to remove it. These labels expire
+  when the indexed file changes and are separate from filesystem tags.
+  `workspace search tags-on LOCATION` grants live tag lookup for that
+  enrolled directory. Check with `tags-status` and revoke with `tags-off`.
+  Native tags stay out of the database. Removing or replacing a location
+  invalidates access. Repair rechecks grants before retaining text.
+  Search in Files with `index:notes`, `text:release notes`, `kind:pdf` or
+  `shots:example`. **Dotfiles Screenshots** searches indexed folders by
+  filename or screenshot metadata. Try `fuzzy:rpt`, `path:demo/src` or
+  `symbol:stream_items` in Files. Symbol lookup requires approved text.
+  Save a local query with `workspace search save reports fuzzy:rpt`.
+  List with `workspace search saved`, run with `workspace files saved:reports --text`
+  and remove with `workspace search forget reports`. Saved queries persist locally.
+  The watcher retries after resource deferral. Use manual refresh if needed.
+  Switchblade's built-in screenshot
+  command still uses Spotlight on macOS.
+- Index contents live under `~/.local/share/dev-stack/search.db`. The database
+  contains local text in readable form. Filtering common secret names is
+  best effort. Only add trusted, nonsensitive folders. Use the folder panel
+  to refresh or remove a location. `workspace search watch Projects/demo`
+  watches an enrolled location in the foreground until stopped. No automatic
+  home scan or permanent watcher is installed. CLI equivalents are
+  `workspace search add`, `add-text`, `add-docs`, `remove` and `refresh` with
+  a path relative to Home. Use `workspace search repair` to rebuild the text index.
+  Filter modification times with `after:YYYY-MM-DD` (inclusive) or
+  `before:YYYY-MM-DD` (exclusive) in UTC. Reapprove folders after replacing
+  them. Use `workspace search clear` to discard the catalog.
+- **Processes** displays the top CPU and RSS entries from ps, without command
+  arguments. CPU is a platform-specific ps estimate. Shared pages count toward
+  multiple processes. Duplicate names are informational.
+- **Startup** shows non-Apple user jobs from launchd or enabled user services,
+  timers and desktop autostart entries on Linux. Only the managed daily job
+  can be enabled or disabled here. **Maintenance** reports estimated cache and
+  tool sizes and the last scheduler result. Refresh Map regenerates the
+  private map after ownership checks. It never clears caches.
+- **Workspaces** uses the running Blood Spaceman dev agent when available,
+  with classic Spaceman as fallback. Linux supports Hyprland (including Omarchy),
+  niri, Sway and numbered desktops via wmctrl on X11. The service must inherit
+  the graphical session's compositor environment. A compositor may create a
+  desktop on first switch. Do not run two tiling managers concurrently.
+- **Power** combines up to 16 requests. Enter minutes (1–720), `forever`,
+  `until 18:00` or a trigger. Examples include `daily 09:00-17:00`,
+  `app Code`, `downloads`, `cpu 70`, `battery 55`, `volume SSD`,
+  `usb Keyboard`, `audio`, `external`, `mirror` (macOS) and `ac`.
+  `focus Code` matches the foreground application by name or bundle ID on
+  macOS. Linux uses the compositor's class or app ID on Hyprland, Sway and
+  niri with jq, or the window class on X11. `idle 5` matches at least five
+  minutes of inactivity on macOS, GNOME Wayland with gdbus, or X11 with
+  xprintidle. `interface en0` matches an active interface with an IP address
+  (Linux needs iproute2). A tunnel interface alone cannot verify VPN routing.
+  Unsupported or unavailable sensors leave their triggers waiting. Join up to
+  four conditions with ` + `. Additional conditions include `below 20` and
+  `vpn Work` where supported. Prefix with `display ` for display and system.
+  Linux needs systemd-inhibit for idle and sleep. Display mode also requires
+  gio-unix-2.0 at build time and a running ScreenSaver D-Bus provider.
+  Run `workspace awake -- make test` or `workspace awake --display -- make test`
+  to hold a request while a local command runs. The command is passed as
+  arguments without shell evaluation. Exit status 125 indicates a refused
+  grant before launch or a command that itself returned 125. The owner checks
+  the wrapper PID and start time every ten seconds for orphan cleanup.
+  Use `workspace power owners --text` to inspect visible OS inhibitors.
+  Enter `once app Code`, `once downloads` or `once downloads + ac` for
+  an already active condition.
+  These sessions end on the first check without a match and do not rearm.
+  The 15-second sampling interval can miss a rapid app restart or a short gap.
+  On macOS, `workspace power --start 'compare display 15'` compares a trial
+  decision with Amphetamine without adding an assertion. Match existing
+  rules first. For an indefinite manual display session use
+  `workspace power --start 'compare display week'`. Use `compare week` for
+  system-only. A week runs for seven elapsed days and cannot be extended or
+  combined with another comparison. The owner samples the observed assertion
+  about once a minute. A match covers only system and display sleep. Check
+  lock, screen saver and lid separately. After owner loss the service may
+  resume only a valid comparison up to its original deadline. It never
+  restores a manual assertion. Gaps and missing historical timestamps
+  prevent certification. Run a new full trial if coverage is incomplete.
+  `workspace power --transitions` reads a bounded macOS power log and
+  reports aggregate counts. An empty result cannot establish physical behavior.
+  Inspect `workspace power history --text` for the last 64
+  aggregate transitions. The optional `drive 15` requests disk idle prevention
+  across all drives and can increase power use.
+  The separate `workspace power --drive-alive MINUTES` runs in the foreground
+  on macOS for 1–60 minutes. Select and confirm a public, 4,096-byte,
+  mode-0444 `DriveAlive.public` file without extended attributes at the
+  root of a local USB HFS+ volume mounted read-only with `nodev`. It
+  requests an uncached read each minute. Actual disk activity depends on
+  hardware. Control-C or pausing power stops the loop; no assertion is held.
+  `workspace power --start 'ac + app Code'` arms an example trigger.
+  Inspect with `workspace power --text` and use `--end ID`, `--pause ID`
+  (toggles a trigger) or `--extend ID` (15 minutes). `workspace power --stop`
+  releases all workstation requests. Other apps keep their own assertions.
+  Requests outlive the launcher. Reboot or loss of the assertion owner
+  discards them. An unexpected inhibitor exit clears the active session
+  collection on the next check, normally within five seconds.
+- **Health** shows the latest check, current dependencies and aggregate CPU
+  and RSS by process group. `workspace health --sample 10` prints ten samples
+  at one-second intervals without installing a collector. CPU intervals vary
+  by OS and RSS can count shared pages twice. `workspace health --interval 30`
+  compares CPU time for matched processes over 30 seconds; 100% means one
+  logical CPU. The two window visibility readings describe the endpoints only.
+  `workspace health --dependencies` checks platform capabilities without
+  changing ownership. On macOS, `workspace health --cloud-index` requests
+  aggregate File Provider counts. Pending indexing does not measure pending
+  uploads. Diagnostics can create log traffic; sample sparingly and collect
+  passive evidence separately. `workspace cloud-plan ABSOLUTE_PROJECT AREA`
+  is a metadata-only migration preview. It never moves a project, downloads
+  placeholders or resets a provider. Use `workspace health --rollback`
+  to preview the available switches. The plugin asks before pausing a feature.
+  On macOS, Health can hide an inactive OpenCode Dev window after confirmation.
+  The action rechecks the app identity, PID and foreground state. Use Command-Tab
+  to return. It leaves the app and sessions running.
+  Toolchain results are cached in memory for up to 30 seconds. Refresh forces
+  a new inventory. Install and sync invalidate the cache.
+- **Dictation** delegates microphone access and transcription to Hex.
+  Start, finish and discard apply to the active Hex recording.
+
+Use `workspace feature files off`, `workspace feature search off` or
+`workspace feature power off` to pause new operations independently. Replace
+`off` with `on` to resume. Stop existing sessions and foreground watchers
+separately. Pausing preserves user files and the index. See the
+[desktop parity checklist](desktop-parity.md) before replacing OS services.
+
+Run `zsh tests/panels-test.zsh` for isolated path checks, invalid control
+rejection and simulated Linux window dispatch. After rebuilding, use the
+[managed launcher procedure](#managed-launcher). A running launcher must
+be restarted if its plugin generation changed.
 
 ## Desktop tools
 
 `bin/workspace setup` previews the workspace. Add `--apply` to build and
 install. The script uses Thorn when available. With `--host` or without
-Thorn it uses the host compiler and UI libraries. If needed it fetches a
-temporary Blood 0.0.26 release verified against `core/SHA256SUMS`. It runs
-`npm ci --ignore-scripts`, so the checkout's node_modules will be rebuilt.
+Thorn it uses the host compiler. If needed it fetches a
+temporary Blood 0.0.26 release verified against `core/SHA256SUMS`.
 Even with `--no-sync`, a build may fetch dependencies. The underlying
 `install-core` command stays strict unless given `--keep-local`.
 
-The dashboard's **Config** tab and `workspace configs` use the active
-Blood profile. Edit closes the dashboard and launches `VISUAL` or `EDITOR`
-on a known repo file. With neither set, a terminal uses vi and a desktop
-launch uses open or xdg-open. Save or undo staged decisions first.
-Review changes with `git diff` and keep secrets in local overrides.
-OpenMono Regular is loaded directly from the checkout, with its
-[OFL license](../dashboard/fonts/OFL.txt) from
-[Anomaly OpenMono](https://github.com/anomalyco/openmono/tree/6a91729ee0fcdd22894bac658db77145cf128401).
+**Dotfiles Config** and `workspace configs` use the active Blood profile.
+Opening a file validates the selected name against the planner first. Use
+`workspace edit NAME` for a terminal editor. Review changes with `git diff`
+and keep secrets in local overrides.
 
 Preview the optional tools with `workspace apps`. Use `workspace apps --apply`
 to install missing commands. On Linux x64 and ARM64, the script checks
@@ -113,6 +499,22 @@ Accounts, microphone access and speech models remain first-run choices.
 | `workspace pdf FILE` | Open a local document in Darkline's Linux desktop reader |
 | `workspace graft` | Open the dotfiles checkout in Graft |
 | `workspace route` | Check for a local default route with netwatch. Reports present or unknown, without reporting addresses or testing internet access |
+
+On macOS, these optional GUI companions stay local rather than in the shared
+profile Brewfile:
+
+- [Ghostty](https://ghostty.org/): install the Homebrew cask and symlink
+  `Ghostty.app/Contents/MacOS/ghostty` into `~/.local/bin/ghostty` so
+  `ghostty +validate-config` works from a shell.
+- [terminal-browser](https://github.com/zenbu-labs/terminal-browser): install
+  the Homebrew cask, run `terminal-browser setup`, and launch it inside
+  Ghostty rather than an embedded terminal. Telemetry defaults can be turned
+  off with `terminal-browser config set telemetry.usage off` and
+  `terminal-browser config set telemetry.crashReports off`.
+- [Rex](https://www.superlogical.com/rex): install the latest DMG into
+  `/Applications`, link the bundled helper
+  `Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex` into
+  `~/.local/bin/rex`, and run `rex skill setup`.
 
 For Niri 25.11+, `workspace apps` prints an optional top-level include for
 [the shortcut file](../config/desktop/niri.kdl). Review key conflicts and
@@ -233,7 +635,7 @@ cargo install --locked --path integrations/netwatch
 
 ## Blood utilities and Homebrew
 
-Run `bin/build-blood-tools` with Blood 0.0.26 to compile the seventeen official
+Run `bin/build-blood-tools` with Blood 0.0.26 to compile the twenty-one official
 [Blood utilities](https://github.com/anomalyco/blood/tree/v0.0.26/apps)
 into `.build/blood-bin`. The host build checks the exact release commit and
 archives its package sources. Set `BLOOD_SOURCE` to reuse a matching Git checkout.
@@ -242,8 +644,13 @@ The additional explicit commands are `bhash`, `bwc`, `bsed`, `blood-sd`,
 `bhash` is pre-alpha and unaudited; release verification continues to use the
 system SHA-256 implementation, not `bhash`.
 
-The optional [Anomaly tap](https://github.com/anomalyco/homebrew-tap) also
-supplies these tools. Preview with `bin/dev-stack provision`. On Apple Silicon
+The source build includes `bbat` for highlighted previews, `bmd` for Markdown,
+`bfzf` for noninteractive fuzzy filtering, `bwc` for counts, `bsed` for stream
+edits, `bbench` for benchmarks, `bhash` for checksums and `bsqlite` for SQL
+experiments. Run `bsqlite :memory: 'SELECT 42;'` to try it. Keep release
+verification on shasum and the live monitor on the system sqlite3 engine.
+The optional [Anomaly tap](https://github.com/anomalyco/homebrew-tap)
+offers a smaller set of tools. Preview with `bin/dev-stack provision`. On Apple Silicon
 or Linux x64/arm64 with Homebrew, `bin/dev-stack provision --apply` installs
 the supplemental bundle with `--no-upgrade`. It includes standalone Casket on
 Apple Silicon and Linux x64. The Blood and Thorn pins stay separate.
@@ -261,8 +668,7 @@ Use `command diff` to bypass an alias once or start a shell with
 `BLOOD_SHIM_OFF=1 zsh` or `BLOOD_SHIM_OFF=1 bash`. Scripts retain their
 normal command names. Use `bin/dev-stack toolchain --json` for the offline
 inventory and `bin/dev-stack dashboard --tab toolchain` for the native view.
-**Review** collects version differences, stale metadata and compatibility
-warnings. The table opens directly. **Compact** changes row density. Reopen after sync or installation.
+Select a tool in Switchblade to inspect its version, release and pin. Reopen after sync or installation.
 
 ## Monitor projects
 
@@ -292,8 +698,8 @@ upstream history without waiting for the next change, compare a project's
 current cursor with an ancestor up to 100 first-parent steps back.
 
 ```sh
-bin/dev-stack enroll "$PWD" --include dashboard/main.blood
-bin/dev-stack enroll "$PWD" --include dashboard/main.blood --apply
+bin/dev-stack enroll "$PWD" --include core/main.blood
+bin/dev-stack enroll "$PWD" --include core/main.blood --apply
 bin/dev-stack sync
 bin/dev-stack history PROJECT_ID blood 50
 bin/dev-stack history PROJECT_ID psychoscript 50
@@ -308,36 +714,13 @@ queue when their symbol disappears and return if it reappears.
 
 ### Review the feed
 
-The feed opens on **Priority** and stays on one finding until you choose
-another. It shows the project, local file and symbol alongside the upstream
-excerpt, the reason for the match and a suggested check.
-
-- **Priority** includes explicit watches first, then automatic matches on
-  removed or edited implementation lines and deprecation mentions. Recognized
-  test, docs, example and website paths stay in All unless explicitly watched.
-  These are leads to verify.
-- **All** also includes routine uses, tests and documentation. When Priority
-  is empty, All remains available. No findings are dismissed by filtering.
-- **Index** (`/` or Ctrl/Command K) lists individual findings and filters by
-  category. Choose a row to return to the feed. Escape closes the index.
-- Use the arrows to move between findings. **Show evidence** or Enter
-  reveals the original excerpt, revision range, link and explain command.
-- **Defer 7 days**, **Dismiss** and **Resolve** stage decisions. Use **Staged**
-  to review them and **Undo** to reverse a choice. **Save & close** applies
-  the batch in one SQLite transaction. If any item has already been closed or
-  deferred, reopen to get current state. Closing without saving discards the batch.
-
-Launch other views with `--tab projects`, `--tab upstreams`, `--tab config` or `--tab toolchain`.
-Use `bin/dev-stack dashboard --focus FINDING_ID` to open a specific finding,
-including a lower-priority reference. `--detail` expands the first finding.
-The terminal feed (`--text`) lists priority findings. Use `--text --detail`
-for all findings and their evidence, or `--text --focus FINDING_ID` for one.
-Text and render modes never save decisions. Local line numbers refresh with
-the index. The upstream link stays pinned. Reopen after sync.
-
-On Linux with Vulkan,
-`bin/dev-stack dashboard --render /path/to/new.png` renders without a window.
-Treat screenshots as private when projects are enrolled.
+Search **Dotfiles Review** in Switchblade. Findings are paged ten at a
+time with explicit watches first. Select a finding to inspect its evidence.
+Each confirmed **Resolve**, **Dismiss** or **Defer seven days** decision
+checks that the finding is still open and commits immediately. Restore a
+decision with `bin/dev-stack reopen FINDING_ID`. Use `workspace updates --detail`
+for the full queue, or `bin/dev-stack explain FINDING_ID` for the complete
+record. The monitor never applies upstream fixes automatically.
 
 Blood recognizes qualified references including `std.os.args`, `ui.Theme.dark`,
 `rune::text` and `Host.fn` in tracked source files. It skips line comments and basic single-line quoted examples, and the host excludes ignored files, symlinks and common generated
@@ -347,6 +730,13 @@ matching. Each scan prefers an added line over a removed one for the same
 phrase. A deletion links to the old revision. For a one-line replacement the
 inspector shows both sides. Excerpts are limited to 400 characters of upstream
 text. The index stores local symbols and line numbers without local code lines.
+
+Both daily and manual scans use the [Blood batch worker](../core/scan.blood).
+Rebuild the core after updating the checkout. The host passes up to 128 files
+per batch and shares each patch across projects at the same upstream revision.
+A revision range can contain up to 8,192 eligible files and 256 MiB of patches.
+Each batch is limited to 12 MB of patch text and 200,000 nonempty changed lines.
+If a batch fails, the affected source keeps its previous cursors for retry.
 
 Matches are lexical leads. An upstream caller or test can mention a symbol
 even when the API is unchanged. Aliases, re-exports and semantic equivalents
@@ -409,7 +799,7 @@ bin/schedule-stack --remove
 Run once to sync and refresh the managed System Map. Check previews a daily
 systemd user timer on Linux or a launchd agent on macOS. Apply enables it.
 Remove disables it and preserves cached evidence. Remove before moving the
-checkout or changing the Node installation path. The scheduler refuses to
+checkout. The scheduler refuses to
 overwrite modified job files. For ephemeral hosts use the one-shot command
 at task startup. Shell startup never contacts the network.
 
@@ -418,7 +808,7 @@ On Linux without a user systemd session, use `bin/schedule-stack --check --porta
 then `bin/schedule-stack --apply --portable`. This starts a user process immediately
 and installs an XDG desktop autostart entry. A file lock prevents duplicate
 workers. A successful run schedules another in 24 hours. Failures retry after
-one hour. The dashboard shows the saved due time in UTC. Suspended machines
+one hour. Suspended machines
 cannot run jobs. After a restart without desktop login, reapply the portable
 job to resume. `bin/schedule-stack --remove` removes autostart and the worker
 exits within a minute of finishing any current run.

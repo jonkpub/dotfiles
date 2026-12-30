@@ -20,28 +20,34 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/jonkpub/dotfiles/main/bo
 ```
 
 The [installer](bootstrap.sh) clones into `~/dotfiles`, installs prerequisites,
-builds the Blood dashboard and opens **Integrations**. It preserves existing
-regular files and leaves all optional tools unselected. Select a tool to
-see its settings, then choose **Apply selected**. Reopen the picker with
+builds the Blood service and opens **Dotfiles Integrations** in Switchblade. It preserves existing
+regular files and leaves all optional tools unselected. Select a tool and
+confirm the specific setting to apply. Reopen the picker with
 `~/.local/bin/workspace integrations`. No provider account is required.
 
-Supported targets are x86-64 desktop Linux with apt, pacman or dnf and
+For [Omarchy on a Mac](docs/omarchy-mac.md), run setup from inside Linux.
+ARM64 Omarchy starts with the Blood CLI and systemd service.
+[Build the latest Switchblade launcher and plugin](docs/omarchy-mac.md#build-switchblade-on-arm64-linux)
+inside Linux, or reuse the verified ARM64 build.
+
+Prebuilt upstream launcher targets are x86-64 desktop Linux with apt, pacman or dnf and
 Apple Silicon macOS 26+. Linux needs a recent glibc, user namespaces and
 nested mounts for Casket. See [setup details](docs/dev-stack.md#first-run)
 for package manager permissions and the terminal fallback.
 
 ## Set up a workspace manually
 
-Start in the checkout with Zsh, Git, Node 24+, npm and the
-[build prerequisites](docs/dev-stack.md#build). No AI provider or account
-is required. Preview first, then apply the same setup.
+Start in the checkout with Zsh, Git, sqlite3, Perl, curl and the
+[build prerequisites](docs/dev-stack.md#build). Switchblade setup and
+launch require Python 3. No AI provider or account is required.
+Preview first, then apply the same setup.
 
 ```sh
 bin/workspace setup
 bin/workspace setup --apply
 ```
 
-This builds the Blood planner and dashboard, installs locked Node dependencies,
+This builds the Blood service and Switchblade plugin,
 links missing profile files, adds `~/.local/bin/workspace`, enrolls this checkout,
 syncs public upstreams and refreshes the private system map. Existing regular
 files stay in place. Conflicting symlinks stop setup. Add `--daily` to both
@@ -49,12 +55,23 @@ commands for scheduled sync. Use `--no-sync` to skip enrollment and upstream syn
 
 | Command | What it does |
 | --- | --- |
-| `workspace dashboard` | Read one update at a time or open Config |
-| `workspace updates` | Read priority findings in the terminal |
+| `workspace dashboard` | Open [System](docs/dev-stack.md#dashboard-and-widgets) for health, Toolbelt and sync |
+| `workspace updates` | Read open findings in the terminal |
 | `workspace sync` | Refresh the upstreams and local map |
 | `workspace configs` | List file names and link status |
 | `workspace edit git` | Edit the repo's portable Git settings |
 | `workspace integrations` | Choose tools and settings |
+| `workspace files` | Browse, sort, preview and manage files, favorites and recoverable moves |
+| `workspace screenshots` | Search screenshots in folders you have indexed |
+| `workspace search status` | Check opt-in filename, text, PDF and image indexing |
+| `workspace processes` | Inspect CPU, resident memory and repeated process names |
+| `workspace startup` | Review user jobs and manage the daily sync |
+| `workspace maintenance` | Check cache sizes, refresh the map and inspect sync health |
+| `workspace workspaces` | View the active desktop, switch workspaces or focus a window |
+| `workspace awake -- COMMAND` | Prevent sleep for one local command |
+| `workspace power` | Set timers, schedule sleep prevention and manage triggers |
+| `workspace health` | Inspect resource use, dependencies and feature rollback |
+| `workspace dictation` | Start, finish or cancel a Hex dictation |
 | `workspace branches OWNER/REPO` | Preview a missing GitHub `dev` branch without changing existing branches |
 | `workspace storage plan` | Read-only [thin checkout and cache layout](docs/storage-layout.md) preview |
 | `workspace cache gc --plan` | Report managed cache usage; no deletion in stage one |
@@ -97,6 +114,8 @@ commit has been authorized and published. Setup and provider installation do
 not run this command. Use the full SHA printed in the preview to pin creation;
 `--expect` is optional only for `main` or `master`.
 
+See [desktop panels](docs/dev-stack.md#desktop-panels) for platform support and read-only terminal views.
+
 Use `bin/workspace` directly until `~/.local/bin` is on PATH. Config opens the
 repository source in your editor. **Linked** files use it immediately.
 **Local** means a separate file still controls that setting on this machine.
@@ -115,8 +134,7 @@ GitHub: jonkpub/dotfiles
 ```
 
 `~/dotfiles` will be a direct checkout of that repository. There is no rsync
-mirror, profile-repository subtree, router installation, credential store, or
-background service in this core.
+mirror, profile-repository subtree, router installation or shared credential store. The local Blood service powers Switchblade.
 
 ## What this manages
 
@@ -192,13 +210,11 @@ defaults to writing the private map.
 
 ### Development tools
 
-With Node 24 or newer, run `npm ci --ignore-scripts` and then
-`bin/dev-stack doctor --json`. The PsychoScript interpreter receives only
-profile links and command availability flags. It checks duplicate and unsafe
+Run `bin/dev-stack doctor --json`. The Blood planner checks duplicate and unsafe
 targets and desktop ownership. Missing optional tools are informational.
-Use `npm test` for the audit fixtures.
+Run `zsh tests/native-test.zsh` for offline Git and SQLite checks.
 
-On Linux amd64, `bin/pack-core` uses Node 24, Blood 0.0.26, Clang, static libc and
+On Linux amd64, `bin/pack-core` uses Blood 0.0.26, Clang, static libc and
 [bpack](https://github.com/anomalyco/bpack/tree/1b916d47e8befbac98a46b037a7fa7971597f119)
 on PATH. Build that bpack revision separately with Blood 0.0.19 and its
 upstream build.sh. The command compares all three static and native link
@@ -245,7 +261,7 @@ Console; a person does not need to memorize it:
 ```
 
 `--apply` creates only missing managed adapters. It never overwrites an
-existing unmarked Claude or Gemini context file. If a deliberate merge is
+existing unmarked Gemini context file. If a deliberate merge is
 approved, `--apply --merge-existing` first writes a private timestamped backup
 under `~/.local/state/workstation/agent-adapters/backups/`, then appends a
 two-line import of `~/AGENTS.md`. The adapters contain no policy copy, secrets,
@@ -271,34 +287,54 @@ Scratch work is placed under `~/Projects/_scratch/YYYY-MM-topic`. Durable
 projects are placed under `~/Projects/<area>/<project>` and initialized as new
 Git repositories. Existing targets are always refused.
 
-## Native dashboard and upstream monitoring
+## Switchblade and the headless monitor
 
-See the [development stack guide](docs/dev-stack.md) for prerequisites,
-project watchpoints, staged skill updates and rollback. With Thorn 0.3.12,
-Blood 0.0.26, Node 24 and the native development tools installed, run:
+On Apple Silicon macOS and x64 Linux, including Omarchy, setup installs
+[Switchblade](https://anoma.ly/switchblade/) if missing, pairs the local
+plugin and starts a Blood user service. Use `--no-switchblade` for a
+terminal-only setup. Neither setup mode changes desktop shortcuts.
+For a checkout with the core and dependencies already built, use
 
 ```sh
-npm ci --ignore-scripts
-bin/build-stack core
-bin/build-stack dashboard
-bin/dev-stack sync
-bin/dev-stack dashboard
+workspace switchblade             # build and validate a temporary preview
+workspace switchblade --apply     # pair and start the service
+workspace switchblade --start     # start hidden, with an empty native file index
+workspace switchblade --show      # show the verified launcher
+workspace service --status        # local health and finding count
+workspace dashboard               # open System
+workspace dashboard --tab review  # manage to-dos and findings
+workspace updates --detail        # terminal fallback
 ```
 
-Thorn resolves the pinned inputs and uses Casket to compile and test the
-Blood binaries. The feed opens on one priority finding with the local file,
-upstream change and suggested check. Choose **All** for routine references.
-Use the arrow keys to navigate and Enter to see evidence. Stage decisions and
-choose **Save & close** to apply them together. The terminal view is
-`bin/dev-stack dashboard --text`.
-Only explicitly enrolled projects are scanned. To preview a daily user job,
-run `bin/schedule-stack --check`. Enabling it requires `--apply`.
+Build the [latest stable launcher and matching extension](docs/dev-stack.md#managed-launcher)
+together. Quit an existing launcher after saving your work. Starting the
+app directly can index your home directory. Use the commands above for
+launch and login shortcuts. The Files panel searches only the locations
+you enroll in Blood unless you explicitly request a wider walk.
 
-Build the official Blood utilities with `bin/build-blood-tools` or preview
-the Homebrew tap with `bin/dev-stack provision`. Open
-`bin/dev-stack dashboard --tab toolchain` to check installed versions,
-release tags, tap formulas and shell compatibility. Interactive Bash and Zsh
-prefer passing Blood tools. Start with `BLOOD_SHIM_OFF=1` to skip the aliases.
+New pairings start with **Apps · Review · System** if there is no saved
+widget layout. Open Apps to find a system application. Use Review to
+add a local to-do or resolve, defer or dismiss a finding. In System,
+check health, Toolbelt versions, configuration links and upstream sync.
+Use [Widgets or a reversible preview](docs/dev-stack.md#dashboard-and-widgets)
+to change a saved layout. Press Tab from an empty search to open chat.
+
+Type a filename to see [approved matches and previews](docs/dev-stack.md#filename-previews).
+Open **Dotfiles Files** for a split view. A filename-only grant shows
+metadata; **Preview text** reads an eligible file once. Content indexing
+requires separate approval. Daily upstream fetches remain optional through
+`bin/schedule-stack --apply`.
+
+The [Blood service](core/service.blood) runs under launchd or systemd
+as your user. It binds to `127.0.0.1:47651`. Each installation pairs a
+private module with a local key under `~/.local/share/workstation/service`.
+Keep the installed module and key private. Only the unpaired template is
+portable. Stop and unregister the service with `workspace service --remove`.
+Remove the plugin separately in Switchblade with `switchblade ext remove dotfiles`.
+These operations preserve the monitor database and daily schedule.
+
+See [the development guide](docs/dev-stack.md) for build prerequisites,
+Linux desktop setup, the review workflow and rollback.
 
 ## Development roadmap
 

@@ -18,5 +18,5 @@ for platform in linux darwin omarchy; do
 done
 bpack -t workstation:local --arch amd64 --entrypoint /workstation \
   --copy "$work/workstation:/workstation" > "$work/image.tar"
-node core/verify-image.mjs "$work/image.tar" "$work/workstation"
+perl core/verify-image.pl "$work/image.tar" "$work/workstation"
 mv "$work/image.tar" .build/workstation.tar

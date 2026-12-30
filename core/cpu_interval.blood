@@ -1,0 +1,128 @@
+namespace workstation
+
+// Two on-demand snapshots. No arguments, window titles, file names or
+// individual process identifiers are included in the report.
+priv struct CpuSample { group: str, ms: u64 }
+
+fn cpu_visibility(root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return "unavailable" }
+    let state = health_run(power_sensor(root),["opencode-state"]).trim()
+    if state=="active" || state=="inactive-visible" || state=="offscreen" || state=="hidden" { return state }
+    "unavailable"
+}
+
+priv fn cpu_darwin(raw: str) -> Option<u64> {
+    // Darwin ps time: cumulative user + kernel, in minutes:ss.cc.
+    let t = raw.replace(",",".").split(":")
+    if t.len()!=2 || t[0].len()>9 || !power_digits(t[0]) { return .None }
+    let v = t[1].split(".")
+    if v.len()!=2 || v[0].len()!=2 || v[1].len()!=2 || !power_digits(v[0]) || !power_digits(v[1]) || as_num(v[0])>=60 { return .None }
+    .Some(as_num(t[0])*60000+as_num(v[0])*1000+as_num(v[1])*10)
+}
+
+priv fn cpu_linux(raw: str, hz: u64) -> Option<(u64,u64)> {
+    // /proc/<pid>/stat: skip the parenthesized comm, which may contain ')'.
+    let parts = raw.split(") ")
+    if parts.len()<2 || hz==0 || hz>1000000 { return .None }
+    let f = health_words(parts[parts.len()-1])
+    if f.len()<20 { return .None }
+    let required: Vec<u64> = [11,12,19]
+    for i in required {
+        if f[i].len()>15 || !power_digits(f[i]) { return .None }
+    }
+    // Fields 14/15 exclude child CPU time. Field 22 identifies this lifetime.
+    .Some((as_num(f[19]), (as_num(f[11])+as_num(f[12]))*1000/hz))
+}
+
+priv fn cpu_snapshot() -> Map<str,CpuSample> needs { std.sys.Fs, std.sys.Process } {
+    let samples = Map.new<str,CpuSample>()
+    let mac = std.os.target() is .MacOs
+    let hz = if mac { 0 } else { as_num(health_run("getconf",["CLK_TCK"]).trim()) }
+    let input = health_run("ps",["-A","-o","pid=","-o","lstart=","-o","time=","-o","comm="])
+    for line in input.lines() {
+        let words = health_words(line)
+        if words.len()<8 || words[0].len()>9 || !power_digits(words[0]) { continue }
+        let command_name = std.text.join(words.slice(7,words.len())," ")
+        let group = resource_group(command_name)
+        if group.is_empty() { continue }
+        let pid = words[0]
+        if mac {
+            let .Some(ms) = cpu_darwin(words[6]) else { continue }
+            let birth = std.text.join(words.slice(1,6)," ")
+            samples.insert("$pid:$birth:$command_name",CpuSample { group:move group, ms })
+        } else {
+            let stat = (try std.sys.Fs.read_text("/proc/$pid/stat")).ok() ?? continue
+            let .Some((birth,ms)) = cpu_linux(stat,hz) else { continue }
+            samples.insert("$pid:$birth:$command_name",CpuSample { group:move group, ms })
+        }
+    }
+    move samples
+}
+
+priv fn cpu_report(first: Map<str,CpuSample>,last: Map<str,CpuSample>,elapsed: u64) -> str {
+    let groups = Map.new<str,ResourceGroup>()
+    let measured: u64 = 0
+    if elapsed<1 || elapsed>310000 { return "" }
+    for (id,current) in last.entries() {
+        let .Some(start) = first.get_view(id) else { continue }
+        if start.group!=current.group || start.ms>current.ms || current.ms-start.ms>elapsed*4096 { continue }
+        let delta = current.ms-start.ms
+        add_resource(mut groups,current.group,delta,0)
+        if cloud_service(current.group) { add_resource(mut groups,"Cloud providers",delta,0) }
+        measured += 1
+    }
+    if measured==0 { return "" }
+    let out = "elapsed_ms\tgroup\tprocesses\tcpu_ms\tcpu_percent\n"
+    let categories = resource_names()
+    for service in ["bird","cloudd","fileproviderd"] { categories.push(service.clone()) }
+    for name in categories {
+        let .Some(r) = groups.get_cloned(name) else { continue }
+        let value = (10000*r.cpu+elapsed/2)/elapsed
+        out.push("$elapsed\t$name\t${r.count}\t${r.cpu}\t${value/100}.${value/10%10}${value%10}\n")
+    }
+    out.push("Matched $measured processes. Excluded ${first.len()-measured} prior and ${last.len()-measured} new readings.\n")
+    out
+}
+
+fn cpu_interval(root: str, seconds: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    if seconds<1 || seconds>300 { fail problem("Interval must be 1 to 300 seconds") }
+    let before = cpu_visibility(root)
+    let first = cpu_snapshot()
+    if first.is_empty() { fail problem("CPU counters unavailable") }
+    let start = std.sys.Clock.now()
+    std.sys.Clock.sleep(std.time.millis(seconds.to_i64()*1000))
+    let last = cpu_snapshot()
+    let end = std.sys.Clock.now()
+    if end<=start { fail problem("Monotonic time unavailable") }
+    let out = cpu_report(first,last,(end-start)/1000000)
+    if out.is_empty() { fail problem("No comparable CPU readings") }
+    let after = cpu_visibility(root)
+    out.push("OpenCode Dev at start: $before; at end: $after. Visibility between readings is unknown.\n")
+    out.push("100% = one logical CPU. Cloud provider processes are also listed individually.\n")
+    out
+}
+
+test "interval readings reject malformed times, ignore child ticks and include long-lived processes" {
+    assert cpu_darwin("215:04.03")==.Some(12904030)
+    assert cpu_darwin("0:01,99")==.Some(1990)
+    assert cpu_darwin("0:62.10").is_none()
+    assert cpu_darwin("9999999999999:59.99").is_none()
+    assert cpu_linux("11 (name ) embedded) S 4 5 6 7 8 9 10 11 12 13 70 52 100 200 18 19 20 21 4567",100)==.Some((4567,1220))
+    assert cpu_linux("11 (bad) S",100).is_none()
+}
+
+test "interval aggregates compare only stable identities and omit private details" {
+    let a = Map.new<str,CpuSample>()
+    let b = Map.new<str,CpuSample>()
+    a.insert("private",CpuSample {group:"bird",ms:20})
+    b.insert("private",CpuSample {group:"bird",ms:3520})
+    a.insert("restarted",CpuSample {group:"cloudd",ms:20})
+    b.insert("changed",CpuSample {group:"cloudd",ms:500})
+    a.insert("reset",CpuSample {group:"OpenCode browser",ms:600})
+    b.insert("reset",CpuSample {group:"OpenCode browser",ms:50})
+    let text = cpu_report(a,b,2000)
+    assert text.contains("Cloud providers\t1\t3500\t175.00\n")
+    assert text.contains("bird\t1\t3500\t175.00\n")
+    assert text.contains("Excluded 2 prior and 2 new")
+    assert !text.contains("cloudd") && !text.contains("private") && !text.contains("OpenCode")
+}

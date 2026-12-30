@@ -24,7 +24,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider.select(self.report(['codex']), 'antigravity'), ('antigravity','explicit'))
 
     def test_package_modes_and_platform(self):
-        all_tools = ['git','curl','bash','zsh','shasum','tar','clang','cc','python3']
+        all_tools = ['git','curl','bash','zsh','shasum','tar','clang','cc','python3','sqlite3']
         self.assertEqual(self.report(all_tools)['package_mode'], 'skip')
         self.assertEqual(self.report(['apt-get'], uid=0)['package_mode'], 'apt-get')
         self.assertEqual(self.report(['dnf'],sudo_ok=True)['package_mode'], 'dnf')
@@ -78,7 +78,7 @@ class ProviderTests(unittest.TestCase):
             (home/'AGENTS.md').write_text('shared')
             output = subprocess.check_output([sys.executable, str(Path(__file__).with_name('provider.py')),
                                                'bridge','--json'],
-                                              env={**os.environ,'HOME':tmp}, text=True)
+                                              env={**os.environ,'HOME':os.path.realpath(tmp)}, text=True)
             self.assertIn('does not authorize',json.loads(output)['context_result'])
             self.assertEqual([p.name for p in home.iterdir()],['AGENTS.md'])
 

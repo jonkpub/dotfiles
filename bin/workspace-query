@@ -1,0 +1,17 @@
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+key=$HOME/.local/share/workstation/service/key
+[[ ${1:-} == (summary|card-files|card-power|status|config|health|health-rollback|health-dependencies|toolchain|toolchain-refresh) ]] || exit 1
+source "${0:A:h:h}/lib/workspace-key.zsh"
+workspace_key "$key" || exit 1
+for attempt in {1..30}; do
+  if printf 'X-Workspace-Key: %s\n' "$secret" |
+    curl -q --noproxy '*' --max-time 10 -fs --header @- "http://127.0.0.1:47651/v1/$1"; then
+    print
+    exit 0
+  fi
+  [[ ${2:-} == --wait ]] || exit 1
+  sleep 0.2
+done
+exit 1

@@ -5,8 +5,12 @@ set -euo pipefail
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 expected=${1:?expected Blood version required}
 patch=${2:-}
-[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-if [[ -n $patch ]]; then [[ $patch == /* && -f $patch ]]; fi
+[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+# An absent patch must fail before setup even on the macOS system Bash.
+if [[ -n $patch && ( $patch != /* || ! -f $patch ) ]]; then
+  echo 'Expected an absolute path to a candidate patch.' >&2
+  exit 1
+fi
 export HOME="$(mktemp -d)"
 trap 'rm -rf -- "$HOME"' EXIT
 export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
@@ -20,14 +24,14 @@ fi
 grep -Eq "^[0-9a-f]{64}  blood-${expected//./[.]}-linux-x86_64[.]tar[.]gz$" core/SHA256SUMS
 bash environments/setup.sh headless --apply --skip-packages
 export PATH="$HOME/.local/bin:$PATH"
-[[ $(blood --version) == "blood $expected "* ]]
+[[ $(blood --version) == "blood $expected "* ]] || exit 1
 test ! -e "$HOME/AGENTS.md"
 test ! -e "$HOME/.zshrc"
 test ! -e "$HOME/.gitconfig"
 bash environments/verify.sh headless
 bash environments/setup.sh agent --apply --skip-packages --provider codex
 bash environments/verify.sh agent
-[[ $(blood --version) == "blood $expected "* ]]
+[[ $(blood --version) == "blood $expected "* ]] || exit 1
 test -L "$HOME/.codex/AGENTS.md"
 test -L "$HOME/AGENTS.md"
 test -L "$HOME/.agents/skills/anomaly-stack"

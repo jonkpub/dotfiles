@@ -1,0 +1,128 @@
+namespace dotfiles
+
+pub struct Preview {
+    pub item: str = ""
+    pub pending: Option<plugin.ReqId> = .None
+    pub text: str = ""
+}
+
+// Inline providers see launcher queries. Only send plausible filenames to
+// the paired loopback service. Paths, commands and prose belong elsewhere.
+priv fn filename_query(q: str) -> str {
+    if q.len() < 2 || q.len() > 224 || q.starts_with(".") || q.starts_with("-") { return "" }
+    if q.contains(" ") && !q.contains(".") { return "" }
+    for c in q.chars() {
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+            c == 32 || c == 35 || c == 39 || c == 40 || c == 41 || c == 43 ||
+            c == 45 || c == 46 || c == 95 || c >= 160 { continue }
+        return ""
+    }
+    q.clone()
+}
+
+priv fn clear_preview(mut s: State) needs { plugin.Http } {
+    if s.preview.pending is .Some(old) { plugin.Http.cancel(old) }
+    s.preview = Preview {}
+}
+
+priv struct PreviewInfo {
+    key: str
+    size: str
+    modified: str
+    kind: str
+}
+
+priv fn file_size(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 1048576 { return "${n/1024} KiB" }
+    "${n/1048576} MiB"
+}
+
+priv fn preview_info(f: Vec<str>) -> Option<PreviewInfo> {
+    if f.len() != 6 || f[5] != "go" || !f[0].starts_with("browse-0-") || f[3] != "File" { return .None }
+    let fields = f[4].split("|")
+    if fields.len() != 5 || fields[0] != "preview" || fields[1].len() != 64 || !std.enc.is_lower_hex(fields[1]) { return .None }
+    let size = (try std.num.parse_u64(fields[2])).ok() ?? return .None
+    let rel = f[0][9..f[0].len()]
+    if rel.is_empty() || rel.len()>448 || rel.len()%2 != 0 || !std.enc.is_lower_hex(rel) { return .None }
+    let kind = fields[4].clone()
+    if kind != "metadata" && kind != "indexed" && kind != "ask" { return .None }
+    .Some(PreviewInfo { key: "${fields[1]}-$rel",size: file_size(size),modified: fields[3].clone(),kind: kind })
+}
+
+priv fn show_preview(mut s: State,item: str,explicit: bool) needs { plugin.Http } {
+    if s.pending.is_some() || (!s.page.starts_with("find-") && !s.inline_search) { return }
+    if !explicit && !item.is_empty() && item == s.preview.item { return }
+    clear_preview(mut s)
+    for line in s.data.lines() {
+        let f = line.split("\t")
+        if f.len()!=6 || (!item.is_empty() && f[0] != item) { continue }
+        let .Some(meta) = preview_info(f) else { return }
+        // At Root, only an exact filename asks for an automatic excerpt.
+        // A partial word may be the start of a command or a chat prompt.
+        if s.inline_search && !explicit {
+            let token = std.enc.hex_str(std.bytes.of_str(std.text.lower(f[1])))
+            if s.page != "names-$token" { return }
+        }
+        if explicit && s.inline_search && meta.kind == "metadata" {
+            s.preview.item = f[0].clone()
+            s.preview.text = "Modified ${meta.modified} · ${f[2]}"
+            return
+        }
+        if meta.kind != "indexed" && (!explicit || meta.kind != "ask") { return }
+        s.preview.item = f[0].clone()
+        let inspect = meta.kind == "ask"
+        let path = if inspect { "preview/${meta.key}" } else { "peek-${meta.key}" }
+        match try plugin.Http.send(api_request(path,inspect,3500)) {
+            .Ok(id) => s.preview.pending = .Some(id),
+            .Err(_) => s.preview.text = "Preview unavailable",
+        }
+        return
+    }
+}
+
+priv fn preview_text(s: State,id: str) -> str {
+    if s.preview.item != id { return "" }
+    if s.preview.pending.is_some() { return "Loading preview…" }
+    s.preview.text.clone()
+}
+
+priv fn preview_item(s: State,f: Vec<str>,meta: PreviewInfo) -> plugin.ListItem {
+    let excerpt = preview_text(s,f[0])
+    let detail = if !excerpt.is_empty() {
+        // Never interpret file contents as host Markdown or clickable URLs.
+        "```\n${excerpt.replace("```","` ` `")}\n```"
+    } else if meta.kind == "ask" {
+        "Filename-only result. Use Preview text to read this file once without indexing its contents."
+    } else if meta.kind == "indexed" { "Select to preview indexed text." }
+    else { "File details only. Open to inspect this item." }
+    let menu: Vec<plugin.Action> = [plugin.action("go","Inspect file",icon: "arrow.right")]
+    if meta.kind == "ask" || meta.kind == "indexed" {
+        menu.push(plugin.action("preview","Preview text",icon: "eye",shortcut: "primary+y"))
+    }
+    let date = meta.modified.replace("T"," ").replace("Z"," UTC")
+    plugin.item(f[0],f[1],subtitle: f[2].clone(),accessory: meta.size.clone(),icon: "doc.text",tint: "blue",
+        detail: detail,metadata: [plugin.meta("Size",meta.size,icon: "internaldrive.fill"),
+            plugin.meta("Modified",date,icon: "clock"),plugin.meta_sep(),
+            plugin.meta("Path",f[2],icon: "folder.fill")],actions: move menu)
+}
+
+// Root has no split pane. An excerpt replaces the location on one row.
+priv fn file_suggestions(s: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = []
+    if !s.error.is_empty() { return plugin.inline([]) }
+    for line in s.data.lines() {
+        if items.len() == 5 { break }
+        let f = line.split("\t")
+        let .Some(meta) = preview_info(f) else { continue }
+        let excerpt = preview_text(s,f[0])
+        // Compact Root rows can hide the accessory. Put the size and date
+        // before the path so a long folder name cannot push them offscreen.
+        let text = if excerpt.is_empty() { "${meta.size} · ${meta.modified.split("T")[0]} · ${f[2]}" } else { excerpt.clone() }
+        let details = meta.kind != "indexed" && meta.kind != "ask"
+        let menu: Vec<plugin.Action> = [plugin.action("preview",if details { "File details" } else { "Preview text" },icon: "eye")]
+        items.push(plugin.item(f[0],f[1],subtitle: text,accessory: meta.size.clone(),
+            icon: "doc.text",tint: "blue",completion: f[1].clone(),actions: move menu))
+    }
+    plugin.inline(items,loading: s.pending.is_some())
+}

@@ -1,0 +1,94 @@
+namespace workstation
+
+// Read the fixed week directly: even the host's status path can create
+// directories. Older owners have only the validated sessions journal.
+fn transition_window(dir: str, now: u64) -> Vec<u64> needs { std.sys.Fs } {
+    let trial = "$dir/power-trial"
+    if !exists(trial) {
+        let file = "$dir/sessions"
+        let stat = (try std.sys.Fs.lstat(file)).ok() ?? return []
+        if !(stat.kind is .File) || stat.len > 65536 { return [] }
+        let text = (try read_file(file)).ok() ?? return []
+        let items = (try std.json.decode<Vec<PowerSession>>(text)).ok() ?? return []
+        let week = (try power_week(items)).ok() ?? return []
+        let .Some(item) = week else { return [] }
+        if item.started > now { return [] }
+        return [item.started,std.num.min(now+1,item.deadline)]
+    }
+    let stat = (try std.sys.Fs.lstat(trial)).ok() ?? return []
+    if !(stat.kind is .File) || stat.len > 256 { return [] }
+    let text = (try read_file(trial)).ok() ?? return []
+    if !text.ends_with("\n") || text.lines().len() != 1 { return [] }
+    let f = text[0..text.len()-1].clone().split(" ")
+    if f.len() != 11 && !(f.len() == 12 && f[11] == "legacy") { return [] }
+    if (f[0] != "running" && f[0] != "expired" && f[0] != "ended") ||
+        (f[2] != "awake" && f[2] != "display") { return [] }
+    for i in 1..11 {
+        if i == 2 { continue }
+        let limit: u64 = if i == 1 { 16 } else if i <= 5 { 10 } else { 15 }
+        if !power_digits(f[i]) || f[i].len() > limit { return [] }
+    }
+    let begin = as_num(f[3])
+    let deadline = as_num(f[4])
+    let sample = as_num(f[5])
+    if as_num(f[1]) == 0 || begin == 0 || begin > now || deadline != begin+604800 ||
+        sample > now || (sample != 0 && (sample < begin || sample >= deadline)) ||
+        as_num(f[9]) > as_num(f[8]) || (f[0] == "expired" && deadline > now) { return [] }
+    // An early stop has no recorded stop time. Never include later events.
+    if f[0] == "ended" {
+        if sample == 0 { return [] }
+        return [begin,sample+1,1]
+    }
+    [begin,std.num.min(now+1,deadline)]
+}
+
+fn transition_summary(raw: str) -> str {
+    let unavailable = "Power logs unavailable; access or format unknown. No elevation requested.\n"
+    if raw == "timeout" || raw == "limit" || raw == "partial" {
+        return "Incomplete power log ($raw); counts unknown. Limits: 40 seconds, 256 MiB, 65535 bytes per line.\n"
+    }
+    if !raw.starts_with("v2 ") { return unavailable }
+    let f = raw[3..raw.len()].clone().split(" ")
+    if f.len() != 13 { return unavailable }
+    for field in f {
+        if !power_digits(field) || field.len() > 10 { return unavailable }
+    }
+    if as_num(f[0]) > as_num(f[1]) { return unavailable }
+    if as_num(f[0]) == 0 { return "No dated pmset rows in window. Retention, access and event counts unknown. Rejected rows in scan: ${f[12]}.\n" }
+    let out = "Dated pmset rows in window: ${f[0]} of ${f[1]} scanned; rejected rows across scan: ${f[12]}. Log access and retention may be limited.\n"
+    out.push("System sleep entries ${f[2]} (clamshell ${f[5]}) · full wakes ${f[3]} · dark wakes ${f[4]}\n")
+    out.push("Sleep/wake source mentions: AC ${f[6]} · battery ${f[7]}. Plug/unplug times unknown.\n")
+    out.push("Display notifications: on ${f[8]} · off ${f[9]}. Explicit screen lock ${f[10]} · unlock ${f[11]}.\n")
+    out.push("Zero means no recognized entry. Lock state, gaps and coverage remain unknown; logs cannot establish parity.\n")
+    move out
+}
+
+fn power_transitions(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if platform() != "darwin" { return "Power log evidence requires macOS.\n" }
+    let home = home_dir()
+    if !home.starts_with("/") || home == "/" { return "Comparison directory unavailable.\n" }
+    let state = home.clone()
+    for part in [".local","share","workstation","service","power"] {
+        state.push("/$part")
+        if !directory(state) { return "Comparison directory unavailable. Logs not queried.\n" }
+    }
+    let window = transition_window(state,millis_now()/1000)
+    if window.is_empty() { return "No reliable comparison week window (missing, invalid or future dates). Logs not queried.\n" }
+    let begin = window[0]
+    let end = window[1]
+    let note = if window.len() == 3 { " Ended early; capped at last sample." } else { "" }
+    let header = "Comparison week.$note Owner activity unknown.\n"
+    let cmd = command("$root/.build/workspace-transitions",["$begin","$end"])
+    cmd.timeout_ns = 43000000000
+    let raw = ""
+    if (try std.sys.Process.run_status(cmd)) is .Ok(result) {
+        if result.timed_out { raw = "timeout" } else if result.status is .Code { code } && code == 0 { raw = result.stdout.trim() }
+    }
+    "$header${transition_summary(raw)}"
+}
+
+test "transition report never echoes unexpected adapter output" {
+    assert !transition_summary("PRIVATE").contains("PRIVATE")
+    assert transition_summary("v2 2 1 0 0 0 0 0 0 0 0 0 0 0").contains("unavailable")
+    assert transition_summary("1 2 0 0 0 0 0 0 0 0 0 0 0").contains("unavailable")
+}
