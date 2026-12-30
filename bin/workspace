@@ -1,19 +1,101 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # One entry point from any checkout. Never evaluate a setting as shell code.
 emulate -LR zsh
 setopt errexit nounset pipefail
+command_name="${1:-setup}"
+if (( $# )); then shift; fi
+# Darwin dataless intermediate directories can hydrate even on stat/getattrlist.
+# Dispatch storage commands BEFORE checkout resolution or any host Python/Git.
+# Only shell builtins and lexical HOME are used; a symlink launcher is not probed.
+darwin_storage() {
+  local area="$1" action=status profile=desktop json=no plan=no home="$HOME"
+  shift
+  if [[ "${1:-}" == (status|plan|gc) ]]; then action="$1"; shift; fi
+  while (( $# )); do
+    case "$1" in
+      --profile) shift; (( $# )) || return 2; profile="$1" ;;
+      --json) json=yes ;;
+      --plan) plan=yes ;;
+      *) print -u2 'Unsupported storage argument (no apply).'; return 2 ;;
+    esac
+    shift
+  done
+  [[ "$profile" == (desktop|headless|agent) ]] || return 2
+  if [[ "$action" == gc ]]; then
+    [[ "$area" == cache && "$plan" == yes ]] || return 2
+  else
+    [[ "$plan" == no && ( "$area" == storage || "$action" == status ) ]] || return 2
+  fi
+  # Restrict JSON interpolation to a nonempty, canonical *lexical* path.
+  # No stat, realpath, HOME lookup or symlink/parent resolution.
+  [[ "$home" == /* && "$home" != / && "$home" != */ &&
+     "$home" != *//* && "$home" != */./* && "$home" != */../* &&
+     "$home" != */. && "$home" != */.. && "$home" != *[[:cntrl:]]* &&
+     "$home" != *'"'* && "$home" != *'\'* ]] || {
+    print -u2 'Expected a safe absolute lexical HOME; no filesystem probe made.'; return 1
+  }
+  local install="$home/.local/opt/workstation"
+  local cache="$home/Library/Caches/org.jonkpub.workstation"
+  local cache_budget=1073741824 installed_budget=2147483648
+  if [[ "$profile" != desktop ]]; then
+    cache_budget=536870912 installed_budget=1610612736
+  fi
+  local held='{"exists":null,"complete":false,"allocated":null,"logical":null,"entries":null,"symlinks":null,"linked":null,"held":1,"reason":"Darwin dataless-file guard unverified; no filesystem scan"}'
+  if [[ "$json" == yes ]]; then
+    print -r -- "{
+  \"schema\":1, \"phase\":\"diagnostics-only\", \"profile\":\"$profile\",
+  \"paths\":{\"source\":null,\"home\":\"$home\",\"install\":\"$install\",
+    \"toolchains\":\"$install/toolchains\",\"generations\":\"$install/generations\",
+    \"active\":\"$install/active.json\",\"previous\":\"$install/previous.json\",
+    \"launcher\":\"$install/launcher\",\"command\":\"$home/.local/bin/workspace\",
+    \"cache\":\"$cache\",\"scratch\":\"$cache/scratch\",
+    \"state\":\"$home/.local/state/workstation\",
+    \"legacy_service_data\":\"$home/.local/share/workstation\",
+    \"legacy_sync_data\":\"$home/.local/share/dev-stack\"},
+  \"path_resolution\":\"lexical-only; no existence, identity or ownership claim\",
+  \"platform\":{\"os\":\"darwin\",\"arch\":null,\"abi\":\"darwin\",\"supported\":null,\"note\":\"No platform probe or filesystem scan; future native guard required.\"},
+  \"limits_bytes\":{\"cache\":$cache_budget,\"installed\":$installed_budget,\"scratch\":2147483648},
+  \"source\":{\"tracked\":{\"error\":\"held; source unknown without traversal\",\"target\":5242880},\"checkout_target_bytes\":20971520,
+    \"generated\":{\".build\":$held,\"core/.blood\":$held,\"dashboard/.blood\":$held,\"node_modules\":$held}},
+  \"managed\":{\"cache\":$held,\"scratch\":$held,\"installed\":$held},
+  \"over_budget\":{\"cache\":null,\"scratch\":null,\"installed\":null},
+  \"plan\":{\"cache_namespaces\":[\"downloads\",\"blood/pkg\",\"blood/db\",\"thorn\",\"cargo\",\"npm\",\"bpack\",\"scratch\"],
+    \"note\":\"Lexical plan only; no stat, open, traversal, Git, installation or cleanup.\",
+    \"legacy\":\"Hold legacy trees and active installations.\",
+    \"protected\":\"Private data, user-managed tools and unknown entries held.\",
+    \"gc\":\"No candidates; Darwin no-materialization guard unverified.\",\"candidates\":[]}
+}"
+  else
+    print -r -- 'Workstation storage — Darwin lexical plan only (no filesystem scan)'
+    print -r -- "Source: unknown (checkout or launcher not resolved)"
+    print -r -- "Proposed installed runtime: $install"
+    print -r -- "Proposed managed cache: $cache"
+    print -r -- "Protected existing data: $home/.local/share/workstation, $home/.local/share/dev-stack"
+    print -r -- "Targets (bytes): cache $cache_budget, installed $installed_budget, scratch 2147483648"
+    print -r -- 'Usage and over-budget: HELD/unknown; dataless-file guard unverified. No deletion candidates.'
+  fi
+}
+if [[ "$command_name" == (storage|cache) && "$OSTYPE" == darwin* ]]; then
+  darwin_storage "$command_name" "$@"
+  exit $?
+fi
+
 root="${0:A:h:h}"
 bin="$root/bin"
 export DOTFILES_SOURCE_DIR="$root"
+# Linux diagnostics use original host Python, not checkout build binaries.
+if [[ "$command_name" == (storage|cache) ]]; then
+  exec python3 -I -B "$root/lib/workspace_storage.py" "$command_name" "$@"
+fi
 export PATH="$root/.build/runtime/node/bin:$root/.build/runtime/thorn:$root/.build/runtime/blood:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-command_name="${1:-setup}"
-if (( $# )); then shift; fi
 usage() {
   cat <<'USAGE'
 workspace setup [--apply] [--daily] [--host] [--no-sync]
 workspace integrations | updates [--detail] | dashboard [--tab config] | sync
 workspace configs | edit NAME
 workspace branches OWNER/REPO [--base BRANCH] [--apply] [--expect SHA]
+workspace storage [status|plan] [--profile desktop|headless|agent] [--json]
+workspace cache status | cache gc --plan [--profile desktop|headless|agent] [--json]
 workspace apps [--apply] [--only TOOL]
 workspace apps [--apply] --only transfuse [--accept-license]
 workspace apps [--apply] --only bleed [--backend native|docker] [--cli-only]
