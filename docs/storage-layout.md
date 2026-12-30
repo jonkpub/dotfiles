@@ -14,17 +14,40 @@ workspace cache gc --plan --json
 ```
 
 The last command deliberately has no apply mode. It reports usage and holds;
-it does not approve deleting anything. Preview reports the proposed roots,
-actual allocated and logical bytes for named existing managed/legacy trees,
-estimated tracked source and Git object bytes, and the proposed profile
-budgets. It does not create paths, read private file contents, discover
-unrelated projects, inspect user-managed language stores, or contact a
-remote. Untrusted ownership, directory ACLs, symlinks, hardlinks, special files,
-different filesystems, changing entries and bounded scan limits are held.
-Regular-file ACLs are not checked for deletion in this metadata-only stage;
-there are no deletion candidates. A partial inventory never claims free
-capacity or reclaimable bytes. APFS
-snapshots/clones and compression can affect actual disk reclamation.
+it does not approve deleting anything.
+
+**macOS:** until a dedicated native worker has proven the no-materialization
+policy, these commands are lexical-only shell reports. The launcher dispatches
+before resolving its own symlink, importing Python, probing HOME or calling
+Git or filesystem tools. Paths are intended strings, not verified identities;
+the source checkout is unknown, every inventory and over-budget value is
+held/unknown, and candidates remain empty. Apple [TN3150](https://developer.apple.com/documentation/technotes/tn3150-getting-ready-for-data-less-files)
+warns that even metadata calls on intermediate dataless directories can
+materialize data. Do not substitute du, bdu, stat, or a traversal. A future
+dedicated native process must set and read back the public
+`IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES` /
+`IOPOL_MATERIALIZE_DATALESS_FILES_OFF` process policy (see the public XNU [resource.h](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/sys/resource.h)
+and [stat.h](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/sys/stat.h) headers)
+and validate dataless handling in an explicit, separately authorized fixture before enabling scan.
+
+**Linux:** reports actual allocated and logical bytes for named managed and
+legacy trees using descriptor-relative no-follow metadata only (regular files
+use O_PATH). A shared five-second deadline, 200,000-entry limit and depth
+limit apply to the complete diagnostic. Unknown filesystem types and nested
+mount IDs, including same-device bind mounts, are held; entries known as
+mountpoints from kernel metadata are skipped before probing. Identity changes,
+untrusted ownership, symlinks, hardlinks, special files and incomplete scans
+are held. Mount metadata is a snapshot, not a filesystem-level guarantee
+against concurrent same-user mount/path changes. Partial totals are lower
+bounds, not reclaimable bytes, and blocked root totals are unknown. No
+machine-private file contents, unrelated projects, user-managed language
+stores, or network lookup. Git size is admitted only for an exact ordinary
+local .git directory; linked/alternate/promisor/include arrangements are
+held. Only local config key names are requested from Git, with includes
+disabled; no config values are read into the diagnostic. Lazy fetch, redirects through Git configuration, prompts,
+protocols and replacements are disabled. No parent-repo fallback. APFS
+snapshots/clones, compression, sparse files and cross-tree hardlinks make
+aggregate footprint totals unsuitable as reclaim estimates.
 
 ## Future path contract
 
@@ -67,8 +90,13 @@ For an owned fallback, installed Rustup toolchains are separate from
 rebuildable Cargo registries/downloads, and per-project target directories
 use managed scratch or cache with a distinct build-input key.
 
-Use Blood's supported `BLOOD_CACHE_DIR` and explicit `--db` outside checkout;
-cache package objects separately from input-keyed compiler databases.
+Use Blood's supported `BLOOD_CACHE_DIR` for the shared public package cache
+and an explicit mutable `--db` (BLOOD_DB) per workspace outside its checkout.
+Never share a mutable compiler database across independent workspaces or
+concurrent builds; key isolated stores by canonical workspace identity and
+build input/toolchain identity, not merely compiler version. Package objects
+can be shared when verified. Cache package objects separately from compiler
+databases.
 The managed namespace plan includes downloads, blood/pkg, blood/db,
 thorn, cargo, npm, bpack and scratch. Confirm actual supported Thorn/Casket
 cache configuration before relocating it; do not invent environment
@@ -88,9 +116,10 @@ relative output paths, SHA-256, sizes and modes. No private path, key,
 credential or log contents belong in a receipt. The generation identifier
 is SHA-256 of ASCII, sorted, compact JSON of all fields except `generation`
 (`json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True)`).
-The Python validator also checks exact fields, unique paths/tool identities,
-component restrictions, and the identifier. A valid receipt is **not** proof
-that files or a third-party executable were authenticated: later setup must
+The Python validator also checks exact fields, case-fold aliases and
+ancestor/descendant collisions within each input or output namespace, unique
+tool identities, component restrictions, and the identifier. Source commit/tree hashes are syntax checks only. A valid receipt is **not**
+proof that files or a third-party executable were authenticated: later setup must
 verify actual bytes, permissions, platform and expected source before
 publication. Machine-local external path resolution and leases will use
 separate private receipts.
@@ -156,5 +185,7 @@ Future ARM64 Linux support requires its own reviewed release and tests.
 Test hostile paths/ACLs, concurrent reservations, stale leases, corrupt
 archives, interrupted publication, missing dependencies, rollback, unchanged
 private state and absence of repo-generated output. This stage's fixtures
-exercise only the read-only contract and schema, not actual installs, runtime
-relocation, service restart or quota enforcement.
+exercise the read-only contract, Linux metadata bounds and local Git
+admission, a fake Darwin lexical dispatch with no external tools, and the
+schema; no actual provider fixture, install, runtime relocation, service
+restart or quota enforcement is exercised.

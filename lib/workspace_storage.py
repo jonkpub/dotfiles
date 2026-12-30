@@ -11,13 +11,22 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import private_files as private
+# Never resolve this module or import the path-walking backend on Darwin.
+# The public shell entrypoint provides a builtin-only lexical report there.
+private = None
+if sys.platform.startswith("linux"):
+    sys.path.insert(0, os.path.dirname(__file__))
+    import private_files as private
 
 MIB = 1024**2
 GIB = 1024**3
 MAX_ENTRIES = 200_000
+SCAN_SECONDS = 5
+MAX_DEPTH = 64
+LOCAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "ramfs",
+            "overlay", "zfs", "f2fs", "bcachefs"}
 SOURCE_LIMIT = 5 * MIB
 CHECKOUT_TARGET = 20 * MIB
 CAPS = {
@@ -38,11 +47,20 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def canonical(path, *, existing=False):
-    p = Path(path)
-    require(p.is_absolute() and str(p) != "/" and str(p) == str(path),
-            "expected a canonical absolute path")
-    require(p.resolve(strict=existing) == p, "redirected or noncanonical path")
+def canonical(path, *, existing=False, anchor=None, mounts=None):
+    # POSIX lexical validation plus no-follow traversal of admitted Linux
+    # directories. Do not resolve a symlink even to discover its destination.
+    raw = os.fspath(path)
+    private.parts(raw)
+    p = Path(raw)
+    require(str(p) == raw, "expected a canonical absolute path")
+    root_mount = admitted_mount(p, anchor or p, mounts if mounts is not None else mount_table())
+    try:
+        with private.directory(raw, missing=not existing) as fd:
+            if fd is not None:
+                require(mount_id(fd) == root_mount, "directory mount changed")
+    except OSError:
+        raise ValueError("unsafe or inaccessible directory held") from None
     return p
 
 
@@ -72,20 +90,19 @@ class Layout:
 
 
 def resolve(source, home, system, xdg_cache=None):
-    source = canonical(source, existing=True)
-    home = canonical(home, existing=True)
-    install = canonical(home / ".local/opt/workstation")
-    if system == "Darwin":
-        cache = canonical(home / "Library/Caches/org.jonkpub.workstation")
-    elif system == "Linux":
-        parent = canonical(xdg_cache or home / ".cache")
-        require(under(parent, home), "managed Linux cache must be below HOME")
-        cache = canonical(parent / "workstation")
-    else:
-        raise ValueError("storage layout currently supports Linux and macOS")
-    state = canonical(home / ".local/state/workstation")
-    data = canonical(home / ".local/share/workstation")
-    sync = canonical(home / ".local/share/dev-stack")
+    require(system == "Linux" and private is not None,
+            "non-Linux filesystem scan held; use lexical Darwin workspace plan")
+    mounts = mount_table()
+    source = canonical(source, existing=True, mounts=mounts)
+    home = canonical(home, existing=True, mounts=mounts)
+    def proposed(path):
+        return canonical(path, anchor=home, mounts=mounts)
+    install = proposed(home / ".local/opt/workstation")
+    parent = proposed(xdg_cache or home / ".cache")
+    cache = proposed(parent / "workstation")
+    state = proposed(home / ".local/state/workstation")
+    data = proposed(home / ".local/share/workstation")
+    sync = proposed(home / ".local/share/dev-stack")
     roots = (source, install, cache, state, data, sync)
     for index, left in enumerate(roots):
         for right in roots[index + 1:]:
@@ -143,6 +160,12 @@ def relative(value):
     return value
 
 
+def independent_paths(paths):
+    normalized = sorted(relative(p).casefold().split("/") for p in paths)
+    for left, right in zip(normalized, normalized[1:]):
+        require(right[:len(left)] != left, "receipt path alias or ancestor collision")
+
+
 def manifest_id(receipt):
     """Generation identity ignores only its own ID, not build or lock inputs."""
     payload = {k: v for k, v in receipt.items() if k != "generation"}
@@ -169,15 +192,15 @@ def validate_receipt(receipt):
             "unsupported receipt platform")
     inputs = receipt["inputs"]
     require(type(inputs) is dict and 1 <= len(inputs) <= 128, "invalid input pins")
-    for path, h in inputs.items():
-        relative(path)
+    independent_paths(inputs)
+    for h in inputs.values():
         digest(h)
     tools = receipt["toolchains"]
     require(type(tools) is list and len(tools) <= 64, "invalid toolchain references")
     seen = set()
     for tool in tools:
         exact_fields(tool, ("name", "version", "kind", "sha256"), "toolchain")
-        key = (component(tool["name"]), component(tool["version"]))
+        key = (component(tool["name"]).casefold(), component(tool["version"]).casefold())
         require(key not in seen, "duplicate toolchain reference")
         seen.add(key)
         require(tool["kind"] in ("managed-archive", "external-executable"),
@@ -196,13 +219,14 @@ def validate_receipt(receipt):
                 "invalid output size")
         require(type(output["mode"]) is int and output["mode"] in (0o600, 0o644, 0o700, 0o755),
                 "invalid output mode")
+    independent_paths(output["path"] for output in outputs)
     require(receipt["generation"] == manifest_id(receipt), "generation digest mismatch")
     return receipt
 
 
 @dataclass
 class Inventory:
-    exists: bool = False
+    exists: object = None
     complete: bool = True
     allocated: int = 0
     logical: int = 0
@@ -213,14 +237,78 @@ class Inventory:
     reason: str = ""
 
 
-def inventory(path, *, skip=(), max_entries=MAX_ENTRIES):
-    """Descriptor-relative size inventory; no files opened, no link followed.
+class Budget:
+    def __init__(self, entries=MAX_ENTRIES, seconds=SCAN_SECONDS):
+        self.remaining = entries
+        self.deadline = time.monotonic() + seconds
 
-    Count unique inode allocation, not a claim of reclaimable APFS bytes.
-    Any unsafe/changed/incomplete subtree is held, not traversed or approved.
+    def check(self):
+        require(time.monotonic() < self.deadline, "global scan deadline reached")
+        require(self.remaining > 0, "global scan entry limit reached")
+
+    def take(self):
+        self.check()
+        self.remaining -= 1
+
+    def timeout(self):
+        self.check()
+        return max(0.001, self.deadline - time.monotonic())
+
+
+def mount_table():
+    """Read only Linux kernel mount metadata, never cloud/provider content."""
+    require(sys.platform.startswith("linux"), "mount identity unavailable")
+    with open("/proc/self/mountinfo", "r", encoding="ascii", errors="strict") as file:
+        data = file.read(1024 * 1024 + 1)
+    require(len(data) <= 1024 * 1024, "mount table limit reached")
+    rows = []
+    for line in data.splitlines():
+        left, right = line.split(" - ", 1)
+        fields, fs = left.split(), right.split()[0]
+        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        rows.append((Path(path), int(fields[0]), fs))
+    return rows
+
+
+def admitted_mount(path, anchor, mounts):
+    require(under(path, anchor), "inventory outside admitted root")
+    def lookup(p):
+        matches = [(m, ident, fs) for m, ident, fs in mounts if under(p, m)]
+        require(bool(matches), "mount identity unavailable")
+        depth = max(len(m.parts) for m, _, _ in matches)
+        best = [(ident, fs) for m, ident, fs in matches if len(m.parts) == depth]
+        require(len(best) == 1 and best[0][1] in LOCAL_FS, "unknown or provider mount held")
+        return best[0][0]
+    require(all(fs in LOCAL_FS for point, _, fs in mounts if under(path, point)),
+            "unknown or provider mount ancestor held")
+    root_mount = lookup(anchor)
+    require(lookup(path) == root_mount, "nested mount held")
+    return root_mount
+
+
+def mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", "r", encoding="ascii") as file:
+        for line in file:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise ValueError("descriptor mount identity unavailable")
+
+
+def signature(st):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_nlink,
+            st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def inventory(path, *, anchor=None, skip=(), max_entries=MAX_ENTRIES,
+              budget=None, mounts=None):
+    """Bounded descriptor metadata scan; never follow links or read file contents.
+
+    Count unique inode allocation for this one tree; no claim of reclaimable
+    bytes or aggregation across hardlinked/shared-block trees.
     """
     result = Inventory()
     seen = set()
+    budget = budget or Budget(max_entries)
 
     def hold(reason):
         result.complete = False
@@ -235,101 +323,234 @@ def inventory(path, *, skip=(), max_entries=MAX_ENTRIES):
             result.allocated += st.st_blocks * 512
             result.logical += st.st_size
 
-    def walk(fd, root_device, top=False, depth=0):
-        if depth > 64:
+    def walk(fd, root_device, root_mount, lexical, mounted, top=False, depth=0):
+        if depth > MAX_DEPTH:
             hold("directory depth limit reached")
             return
-        add(os.fstat(fd))
-        for name in os.listdir(fd):
-            if top and name in skip:
-                continue
-            if result.entries >= max_entries:
-                hold("entry limit reached")
-                return
-            result.entries += 1
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if st.st_dev != root_device:
-                    hold("different filesystem held")
-                elif stat.S_ISLNK(st.st_mode):
-                    result.symlinks += 1
-                    hold("symlink held")
-                elif st.st_uid != private.UID or st.st_mode & 0o022:
-                    hold("unexpected owner or writable entry held")
-                elif stat.S_ISDIR(st.st_mode):
-                    child = os.open(name, private.DIR, dir_fd=fd)
-                    try:
-                        if private.identity(os.fstat(child)) != private.identity(st):
-                            hold("directory changed")
-                            continue
-                        private.verify_dir(child, destination=True)
-                        walk(child, root_device, depth=depth + 1)
-                    finally:
-                        os.close(child)
-                elif stat.S_ISREG(st.st_mode):
-                    add(st)
-                    if st.st_nlink > 1:
-                        result.linked += 1
-                        hold("hardlink held")
-                else:
-                    hold("special file held")
-            except (OSError, ValueError):
-                hold("unsafe or changing entry held")
+        before = os.fstat(fd)
+        add(before)
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                try:
+                    budget.take()
+                except ValueError as exc:
+                    hold(str(exc))
+                    return
+                name = entry.name
+                if top and name in skip:
+                    continue
+                result.entries += 1
+                child_path = lexical / name
+                if child_path in mounted:
+                    hold("nested mount held before metadata probe")
+                    continue
+                try:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if st.st_dev != root_device:
+                        hold("different filesystem held")
+                    elif stat.S_ISLNK(st.st_mode):
+                        result.symlinks += 1
+                        hold("symlink held")
+                    elif st.st_uid != private.UID or st.st_mode & 0o022:
+                        hold("unexpected owner or writable entry held")
+                    elif stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode):
+                        is_dir = stat.S_ISDIR(st.st_mode)
+                        # Linux O_PATH obtains an inode descriptor without opening
+                        # file contents or accidentally opening a swapped device.
+                        flags = private.DIR if is_dir else (os.O_PATH | os.O_NOFOLLOW)
+                        child = os.open(name, flags, dir_fd=fd)
+                        try:
+                            opened = os.fstat(child)
+                            if signature(opened) != signature(st):
+                                hold("entry changed before opening")
+                                continue
+                            if mount_id(child) != root_mount:
+                                hold("nested mount held")
+                                continue
+                            if is_dir:
+                                private.verify_dir(child, destination=True)
+                                walk(child, root_device, root_mount, child_path, mounted,
+                                     depth=depth + 1)
+                            else:
+                                add(opened)
+                                if opened.st_nlink > 1:
+                                    result.linked += 1
+                                    hold("hardlink held")
+                            if (signature(os.fstat(child)) != signature(opened)
+                                    or signature(os.stat(name, dir_fd=fd, follow_symlinks=False))
+                                    != signature(opened)):
+                                hold("entry changed during scan")
+                        finally:
+                            os.close(child)
+                    else:
+                        hold("special file held")
+                except (OSError, ValueError):
+                    hold("unsafe or changing entry held")
+        if signature(os.fstat(fd)) != signature(before):
+            hold("directory changed during scan")
 
     try:
+        require(private is not None and sys.platform.startswith("linux"),
+                "non-Linux filesystem scan held")
+        budget.check()
+        path = Path(path)
+        mounts = mounts if mounts is not None else mount_table()
+        root_mount = admitted_mount(path, anchor or path.parent, mounts)
+        mounted = {point for point, ident, _ in mounts if ident != root_mount and under(point, path)}
         with private.directory(str(path), missing=True) as fd:
-            if fd is not None:
+            if fd is None:
+                result.exists = False
+            else:
                 result.exists = True
-                walk(fd, os.fstat(fd).st_dev, top=True)
-    except (OSError, ValueError):
-        hold("unsafe or inaccessible root held")
+                require(mount_id(fd) == root_mount, "root mount changed")
+                before = os.fstat(fd)
+                walk(fd, before.st_dev, root_mount, path, mounted, top=True)
+                if signature(os.fstat(fd)) != signature(before):
+                    hold("root changed during scan")
+                budget.check()
+                with private.directory(str(path)) as current:
+                    if (signature(os.fstat(current)) != signature(before)
+                            or mount_id(current) != root_mount):
+                        hold("root identity changed during scan")
+    except (OSError, ValueError) as exc:
+        # Never include filesystem errors that can contain private entry names.
+        hold(str(exc) if isinstance(exc, ValueError) else "unsafe or inaccessible root held")
+    if result.exists is None:
+        result.allocated = result.logical = result.entries = None
+        result.symlinks = result.linked = None
     return asdict(result)
 
 
-def tracked_size(source):
-    """Inspect tracked HEAD tree metadata only, not untracked files or contents."""
+def local_git(source, budget, mounts):
+    """Admit only ordinary, fully local .git directories; hold linked/partial stores."""
+    gitdir = source / ".git"
+    scan = inventory(gitdir, anchor=source, budget=budget, mounts=mounts)
+    require(scan["exists"] is True and scan["complete"],
+            "Git directory absent, linked, unsafe or incomplete")
+    with private.directory(str(gitdir)) as fd:
+        for name in ("commondir", "gitdir", "config.worktree"):
+            require(not private.exists(fd, name), "linked Git metadata held")
+        require(private.exists(fd, "HEAD"), "exact Git checkout required")
+        with private.regular(fd, "HEAD"):
+            pass
+        with private.regular(fd, "config") as config:
+            require(os.fstat(config).st_size <= 65536, "Git config limit reached")
+    with private.directory(str(gitdir / "objects")):
+        pass
+    with private.directory(str(gitdir / "objects/info"), missing=True) as fd:
+        if fd is not None:
+            for name in ("alternates", "http-alternates"):
+                require(not private.exists(fd, name), "Git alternate objects held")
+    with private.directory(str(gitdir / "objects/pack"), missing=True) as fd:
+        if fd is not None:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    budget.take()
+                    require(not entry.name.endswith(".promisor"), "Git promisor pack held")
+    return gitdir
+
+
+def git_identity(gitdir):
+    values = []
+    for target in (gitdir, gitdir / "objects", gitdir / "objects/pack",
+                   gitdir / "objects/info"):
+        with private.directory(str(target), missing=True) as fd:
+            values.append(None if fd is None else (signature(os.fstat(fd)), mount_id(fd)))
+    with private.directory(str(gitdir)) as fd:
+        for name in ("HEAD", "config", "packed-refs"):
+            if private.exists(fd, name):
+                with private.regular(fd, name) as file:
+                    values.append(signature(os.fstat(file)))
+            else:
+                values.append(None)
+    return tuple(values)
+
+
+def tracked_size(source, *, budget=None, mounts=None):
+    """Use local-only exact Git tree metadata; never lazy-fetch or search parents."""
+    budget = budget or Budget()
     try:
-        # Ignore inherited GIT_DIR/worktree/index/config overrides. Diagnostics
-        # refer only to this source checkout, even in another project's shell.
+        require(private is not None and sys.platform.startswith("linux"),
+                "non-Linux Git scan held")
+        source = Path(source)
+        gitdir = local_git(source, budget, mounts if mounts is not None else mount_table())
         env = {"PATH": os.defpath, "LANG": "C", "GIT_OPTIONAL_LOCKS": "0",
-               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-        result = subprocess.run(["git", "-C", str(source), "ls-tree", "-r", "-l",
-                                 "HEAD"], capture_output=True, text=True, check=True,
-                                timeout=10, env=env)
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+               "GIT_ALLOW_PROTOCOL": "", "GIT_PROTOCOL_FROM_USER": "0",
+               "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CEILING_DIRECTORIES": str(source.parent),
+               "GIT_CONFIG_COUNT": "0"}
+        command = ["git", f"--git-dir={gitdir}", f"--work-tree={source}"]
+        identity = git_identity(gitdir)
+        # Git itself can return just local key names without interpreting
+        # includes. Never copy config values, which may contain credentials.
+        config = subprocess.run(command + ["config", "--local", "--no-includes",
+                                           "--null", "--name-only", "--list"],
+                                capture_output=True, check=True,
+                                timeout=budget.timeout(), env=env)
+        require(len(config.stdout) <= 65536, "Git config key limit reached")
+        keys = config.stdout.lower().split(b"\0")
+        require(not any(key.startswith((b"include.", b"includeif."))
+                        or key.endswith((b".promisor", b".partialclone",
+                                        b".partialclonefilter", b".worktreeconfig"))
+                        for key in keys), "Git include or partial clone held")
+        require(git_identity(gitdir) == identity, "Git identity changed")
+        def head():
+            return subprocess.run(command + ["rev-parse", "--verify", "HEAD"],
+                                  capture_output=True, check=True,
+                                  timeout=budget.timeout(), env=env).stdout.strip().decode("ascii")
+        commit = head()
+        digest(commit, GIT_HEX)
+        result = subprocess.run(command + ["ls-tree", "-r", "-l", "-z", commit],
+                                capture_output=True, check=True, timeout=budget.timeout(), env=env)
+        require(len(result.stdout) <= 4 * MIB, "Git tree metadata limit reached")
         count = total = 0
-        for line in result.stdout.splitlines():
-            meta = line.split("\t", 1)[0].split()
-            if len(meta) == 4 and meta[1] == "blob":
+        for line in result.stdout.split(b"\0"):
+            if not line:
+                continue
+            budget.take()
+            meta = line.split(b"\t", 1)[0].split()
+            if len(meta) == 4 and meta[1] == b"blob":
                 total += int(meta[3])
                 count += 1
-        objects = subprocess.run(["git", "-C", str(source), "count-objects", "-v"],
-                                 capture_output=True, text=True, check=True,
-                                 timeout=10, env=env)
+        objects = subprocess.run(command + ["count-objects", "-v"],
+                                 capture_output=True, check=True,
+                                 timeout=budget.timeout(), env=env)
         sizes = {}
         for line in objects.stdout.splitlines():
-            key, _, value = line.partition(": ")
-            if key in ("size", "size-pack"):
+            key, _, value = line.partition(b": ")
+            if key in (b"size", b"size-pack"):
                 sizes[key] = int(value) * 1024
         object_bytes = sum(sizes.values()) if len(sizes) == 2 else None
+        require(head() == commit and git_identity(gitdir) == identity,
+                "Git identity changed during scan")
         return {"files": count, "bytes": total, "target": SOURCE_LIMIT,
                 "within_target": total <= SOURCE_LIMIT,
                 "git_objects_estimated_bytes": object_bytes,
                 "source_plus_git_objects_estimated_bytes": None if object_bytes is None else total + object_bytes}
     except (OSError, ValueError, subprocess.SubprocessError):
-        return {"error": "tracked source size unavailable", "target": SOURCE_LIMIT}
+        return {"error": "tracked source size held; local exact Git metadata unavailable or incomplete",
+                "target": SOURCE_LIMIT}
 
 
 def describe(layout, profile):
     budgets = CAPS[profile]
-    cache = inventory(layout.cache, skip=("scratch",))
-    scratch = inventory(layout.scratch)
-    installed = inventory(layout.install)
-    known_legacy = {name: inventory(layout.source / name) for name in LEGACY}
+    budget = Budget()
+    try:
+        mounts = mount_table()
+    except (OSError, ValueError):
+        mounts = []
+    tracked = tracked_size(layout.source, budget=budget, mounts=mounts)
+    cache = inventory(layout.cache, anchor=layout.home, skip=("scratch",), budget=budget, mounts=mounts)
+    scratch = inventory(layout.scratch, anchor=layout.home, budget=budget, mounts=mounts)
+    installed = inventory(layout.install, anchor=layout.home, budget=budget, mounts=mounts)
+    known_legacy = {name: inventory(layout.source / name, anchor=layout.source,
+                                    budget=budget, mounts=mounts) for name in LEGACY}
     return {
         "schema": 1, "phase": "diagnostics-only", "profile": profile,
-        "paths": layout.json(), "platform": platform_info(),
+        "paths": layout.json(), "path_resolution": "canonical Linux metadata only", "platform": platform_info(),
         "limits_bytes": budgets,
-        "source": {"tracked": tracked_size(layout.source),
+        "source": {"tracked": tracked,
                    "checkout_target_bytes": CHECKOUT_TARGET,
                    "generated": known_legacy},
         "managed": {"cache": cache, "scratch": scratch, "installed": installed},
@@ -364,8 +585,10 @@ def main():
     if args.area == "cache" and args.action == "plan":
         parser.error("use cache gc --plan")
     try:
+        if platform.system() != "Linux" or private is None:
+            raise ValueError("filesystem scan held; use workspace storage plan for Darwin lexical report")
         layout = resolve(Path(__file__).resolve().parents[1], Path.home(),
-                         platform.system(), os.getenv("XDG_CACHE_HOME"))
+                         "Linux", os.getenv("XDG_CACHE_HOME"))
         report = describe(layout, args.profile)
         if args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
@@ -381,7 +604,9 @@ def main():
             print("Usage (allocated / logical / target bytes; incomplete inventories held):")
             for name, data in report["managed"].items():
                 state = "complete" if data["complete"] else "HELD: " + data["reason"]
-                print(f"  {name}: {data['allocated']} / {data['logical']} / {report['limits_bytes'][name]} ({state})")
+                allocated = "unknown" if data["allocated"] is None else data["allocated"]
+                logical = "unknown" if data["logical"] is None else data["logical"]
+                print(f"  {name}: {allocated} / {logical} / {report['limits_bytes'][name]} ({state})")
             for name, data in report["source"]["generated"].items():
                 print(f"  legacy {name}: {data['allocated']} allocated ({'reported only' if data['complete'] else 'held'})")
             print(report["plan"]["note"])
