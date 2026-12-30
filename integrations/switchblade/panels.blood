@@ -5,11 +5,15 @@ namespace dotfiles
 priv fn card(s: State, value: str, detail: str, loading: bool) -> plugin.View {
     let failed = !s.error.is_empty() || (!loading && value.is_empty())
     let error = if failed { "Check service" } else { "" }
+    // Switchblade hides trailing text in narrow slots. Always show the
+    // warning ahead of the count when the last sync is stale.
+    let stale = s.page == "summary" && detail.ends_with("Check sync")
     let icon = if failed || value == "Unavailable" { "exclamationmark.triangle.fill" }
+        else if loading { "clock" }
         else if value == "Paused" { "pause.fill" }
         else if s.page == "card-files" { "folder.fill" }
         else if s.page == "card-power" { if value == "No hold" { "moon.zzz.fill" } else { "bolt.fill" } }
-        else if detail.ends_with("Check sync") { "arrow.triangle.2.circlepath" }
+        else if stale { "arrow.triangle.2.circlepath" }
         else if value == "0 open" { "checkmark.circle.fill" }
         else { "tray.full" }
     let (title, command) = match s.page {
@@ -17,8 +21,12 @@ priv fn card(s: State, value: str, detail: str, loading: bool) -> plugin.View {
         "card-power" => ("Power","power")
         _ => ("Dotfiles","status")
     }
-    plugin.widget(title, value: if failed || loading { "" } else { value.clone() },
-        detail: if failed || loading { "" } else { detail.clone() }, icon: icon.clone(),
+    let trail = if failed || loading || detail == title { "" }
+        else if stale { value.clone() }
+        else if s.page == "summary" && detail.ends_with(" · Current") { "Current" }
+        else { detail.clone() }
+    plugin.widget(title, value: if failed || loading { "" } else if stale { "Check sync" } else { value.clone() },
+        detail: trail.clone(), icon: icon.clone(),
         command: command.clone(), loading: loading, error: error.clone())
 }
 
@@ -103,7 +111,7 @@ priv fn panel_key(page: str) -> str {
 
 priv fn row_symbol(panel: str, id: str, badge: str, kind: str) -> (str,str) {
     if id == "disabled" || badge == "Paused" { return ("pause.fill","gray") }
-    if id == "empty" { return ("checkmark.circle","green") }
+    if id == "empty" { return ("info.circle","gray") }
     if badge == "Missing" || badge == "Unavailable" || badge == "Check" { return ("exclamationmark.triangle.fill","amber") }
     if badge == "Active" || badge == "Held" || badge == "Pinned" { return ("checkmark.circle.fill","green") }
     if id.starts_with("filetrash-") || id.starts_with("filedesktoptrash-") { return ("trash","red") }
@@ -150,7 +158,7 @@ priv fn caption(panel: str, title: str, detail: str) -> str {
         "upstreams" => "Upstreams · Revisions and reviews"
         "config" => "Configuration · Links and files"
         "integrations" => "Integrations · Apps and services"
-        "power" => "Power · Sessions and triggers"
+        "power" => if title == "Power" { "Power · Sessions and triggers" } else { "$title · $detail" }
         _ => if detail.is_empty() { title.clone() } else { "$title · $detail" }
     }
 }

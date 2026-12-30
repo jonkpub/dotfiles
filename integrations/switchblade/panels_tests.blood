@@ -10,6 +10,8 @@ test "cards open panels, show stale service failures and never offer writes" {
     }
     let .Widget(off) = draw(State { widget: true, page: "card-power", data: "No hold\t1 session" }) else { assert false; return }
     assert off.icon == "moon.zzz.fill" && off.value == "No hold"
+    let .Widget(paused) = draw(State { widget: true, page: "card-power", data: "Paused\tPower" }) else { assert false; return }
+    assert paused.value == "Paused" && paused.detail.is_empty()
     let old = "1 file\t1 location"
     let .Widget(failed) = draw(State { widget: true, page: "card-files", data: old.clone(), error: "private" }) else { assert false; return }
     assert failed.error == "Check service" && failed.value.is_empty() && failed.detail.is_empty()
@@ -21,6 +23,9 @@ test "an empty queue is not an all-clear when a sync is overdue" {
     let header = "0 open\tLinux · Check sync"
     let .Widget(summary) = draw(State { widget: true, page: "summary", data: header.clone() }) else { assert false; return }
     assert summary.icon != "checkmark.circle.fill"
+    assert summary.value == "Check sync" && summary.detail == "0 open"
+    let .Widget(current) = draw(State { widget: true, page: "summary", data: "3 open\tmacOS · Current" }) else { assert false; return }
+    assert current.value == "3 open" && current.detail == "Current"
     let rows = "$header\nreview\tReview\tFindings\t0 open\t\tgo\nupstreams\tUpstreams\tRevisions\t0 pending\t\tgo"
     let .Grid(grid) = draw(State { page: "status", data: rows }) else { assert false; return }
     assert grid.items[0].tint != "green" && grid.items[1].subtitle == "Check sync"
@@ -53,4 +58,8 @@ test "detail panes retain typed search, contextual actions and confirmations" {
     assert list.actions[1].id == "jump-shots" && list.actions[2].id == "home"
     let .List(power) = draw(State { page: "power-3135", data: "Power\tMinutes" }) else { assert false; return }
     assert power.filter is .Plugin && power.actions[1].id == "jump-health"
+    let report = "Power\tMinutes\npower-6f776e657273\tWho is blocking sleep?\tOS assertions\t\t\tgo"
+    let .List(sessions) = draw(State { page: "power", data: report }) else { assert false; return }
+    let owners = sessions.sections[0].items[0]
+    assert owners.actions[0].id == "go" && owners.metadata.len() == 4 && owners.detail_md.contains("timed session")
 }

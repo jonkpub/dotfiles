@@ -170,6 +170,7 @@ pub fn draw(s: State) -> plugin.View {
         }
         let (icon,tint) = row_symbol(panel,f[0],f[3],f[5])
         let location = s.page == "files" && f[3] == "Folder" && f[1] == f[2] && f[5] == "go"
+        let report = s.page == "power" && f[5] == "go"
         let info = facts(panel,f[2],f[3],f[5])
         if location {
             info.push(plugin.meta_sep())
@@ -177,9 +178,17 @@ pub fn draw(s: State) -> plugin.View {
             info.push(plugin.meta("Tags","tag: label",icon: "bookmark.fill"))
             info.push(plugin.meta("Opt-in text","text: phrase",icon: "doc.text.magnifyingglass"))
         }
+        if report {
+            info.push(plugin.meta("Report","Read only",icon: "eye"))
+            info.push(plugin.meta_sep())
+            info.push(plugin.meta("30 minutes","30",icon: "timer"))
+            info.push(plugin.meta("End at 18:15","until 18:15",icon: "clock"))
+        }
         items.push(plugin.item(f[0],f[1],subtitle: if location { "~/${f[2]}" } else { f[2].clone() }, accessory: f[3].clone(),
             icon: icon.clone(), tint: tint.clone(),
-            detail: if location { "Open this folder to browse. Typing here searches all approved locations." } else { f[4].clone() },
+            detail: if location { "Open this folder to browse. Typing here searches all approved locations." }
+                else if report && f[4].is_empty() { "Open the report to see which apps may be keeping the computer awake. To start a timed session, type one of the examples below and review the request." }
+                else { f[4].clone() },
             metadata: info, actions: actions(f[5],f[1],f[2])))
     }
     let files = s.page == "files" || s.page.starts_with("find-")
