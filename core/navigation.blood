@@ -1,0 +1,83 @@
+namespace workstation
+
+// Carry the other location in navigation links only. No shared history or
+// per-client state, and no change to the file control wire format.
+struct FolderView { kind: str, page: u64 }
+
+fn folder_view(mode: str) -> FolderView fails { std.sys.IoError } {
+    let kind = ""
+    for flag in ["s","t","r","d","k"] {
+        if mode.starts_with(flag) { kind = flag.clone(); break }
+    }
+    let n = mode[kind.len()..mode.len()]
+    let page = as_num(n)
+    if n != "$page" || page > 100000 { fail problem("Invalid page") }
+    FolderView { kind, page }
+}
+
+fn tab_links(root: str,mut out: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let current = "${parts[1]}-${parts[2]}"
+    if parts.len()==3 {
+        if 24+parts[2].len()+2*"Downloads".len()>1024 { return "" }
+        row(mut out,"browse-home-0-$current","Open second tab","Choose another location","","Keep this page open","go")
+        return ""
+    }
+    let other = "${parts[3]}-${parts[4]}"
+    let label = "Locations"
+    if other != "home-0" {
+        let mode = folder_view(parts[3])?
+        label = unwire(parts[4])?
+        let path = browse_path(root,label)?
+        if mode.kind=="r" && !regular(path) { fail problem("Expected a file") }
+        if mode.kind=="d" && (!label.contains("/") || !directory(path)) { fail problem("Expected a subfolder") }
+    }
+    let single = if current=="home-0" { "files" } else { "browse-$current" }
+    row(mut out,"browse-$other-$current","Switch tabs",label,"Other tab","Keep this page open","go")
+    row(mut out,single,"Close other tab",label,"","Continue here","go")
+    "-$other"
+}
+
+fn location_list(root: str,parts: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let out = "Files\tBrowse locations or type a filename"
+    let tab = if parts.is_empty() { "" } else { tab_links(root,mut out,parts)? }
+    for base in ["Projects","dotfiles","Documents","Downloads","Desktop","Pictures"] {
+        if directory(browse_root(root,base)?) { file_row(mut out,base,true,tab) }
+    }
+    if tab.is_empty() { file_history(root,mut out)? }
+    out
+}
+
+// Reserve space for both sort/page fields at their maximum width:
+// browse-s100000-<hex>-s100000-<hex> has 24 bytes outside the paths.
+fn fits_tabs(rel: str,tab: str) -> bool {
+    if tab.is_empty() || tab=="-home-0" { return true }
+    let fields = tab.split("-")
+    24+2*rel.len()+fields[2].len()<=1024
+}
+
+fn can_mark(rel: str) -> bool {
+    rel.len()<=218 && local_folder(rel)
+}
+
+fn selection_toolbar(mut out: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = file_state(false)?
+    let files = file_selection(dir)?
+    let count = files.lines().len()
+    row(mut out,"info","$count of 16 selected","Choose files to add or remove","Selection","Selections span folders and tabs","")
+    if !files.is_empty() {
+        selection_link(dir,mut out)?
+        let stamp = selection_stamp(files,"")
+        row(mut out,"fileclear-all-$stamp","Clear selection","Files stay in place","","","control")
+    }
+    files
+}
+
+fn selection_item(mut out: str,child: str,st: std.sys.Stat,files: str) {
+    let names = child.split("/")
+    let leaf = names[names.len()-1].clone()
+    let selected = files.contains("\t$child\n")
+    let stamp = file_version(st)
+    let badge = if !selected { "Available" } else if files.contains("$stamp\t$child\n") { "Selected" } else { "Changed" }
+    let title = if selected { "Deselect $leaf" } else { "Select $leaf" }
+    row(mut out,"filemark-${wire(child)}-v$stamp",title,child,badge,"Toggle selection without opening the file","control")
+}

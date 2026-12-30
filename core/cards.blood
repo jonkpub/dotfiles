@@ -1,0 +1,47 @@
+namespace workstation
+
+// Home-screen cards may outlive their panel. Only counts and fixed labels
+// leave the service. Never open a file, enumerate folders or start a scan.
+fn file_card() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if feature_off("files") { return "Paused\tFiles" }
+    if feature_off("search") { return "Paused\tSearch" }
+    let .Ok(path) = (try search_store(false)) else { return "Unavailable\tCheck Health" }
+    if !exists(path) { return "No catalog\tAdd a location" }
+    let query = "SELECT (SELECT count(*) FROM catalog),(SELECT count(*) FROM scopes);"
+    let counts = ((try sql(path,query,false)).ok() ?? "").split("|")
+    if counts.len() != 2 || !power_digits(counts[0]) || !power_digits(counts[1]) { return "Unavailable\tCheck Health" }
+    let files = if counts[0] == "1" { "1 file" } else { "${counts[0]} files" }
+    let scopes = if counts[1] == "1" { "1 location" } else { "${counts[1]} locations" }
+    "$files\t$scopes"
+}
+
+fn power_card_text(raw: str) -> str {
+    let f = health_words(raw)
+    if f.len() != 6 || !power_digits(f[1]) { return "Unavailable\tCheck Health" }
+    let hold = match f[0] {
+        "off" => "No hold"
+        "awake" => "System awake"
+        "display" => "Display on"
+        "awakedisk" => "System + disk"
+        "displaydisk" => "Display + disk"
+        _ => return "Unavailable\tCheck Health"
+    }
+    let sessions = if f[1] == "1" { "1 session" } else { "${f[1]} sessions" }
+    "$hold\t$sessions"
+}
+
+fn power_card(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if feature_off("power") { return "Paused\tPower" }
+    // The bridge clears stale holds after owner loss. A comparison can
+    // have sessions while it holds no assertion of its own.
+    power_card_text(health_run("$root/bin/workspace-host",["power-stats"]))
+}
+
+test "power card distinguishes comparisons, holds and missing observations" {
+    assert power_card_text("off 1 45 2 1 1730000000") == "No hold\t1 session"
+    assert power_card_text("awake 2 0 0 0 0\n") == "System awake\t2 sessions"
+    assert power_card_text("displaydisk 1 0 0 0 0") == "Display + disk\t1 session"
+    assert power_card_text("device 1 0 0 0 0") == "Unavailable\tCheck Health"
+    assert power_card_text("awake private 0 0 0 0") == "Unavailable\tCheck Health"
+    assert power_card_text("") == "Unavailable\tCheck Health"
+}

@@ -1,0 +1,91 @@
+namespace workstation
+
+fn upstreams() -> Vec<str> { ["blood","rune","psychoscript","anomaly-rune-ui","thorn","casket","homebrew-tap"] }
+fn branch(name: str) -> str {
+    if name == "anomaly-rune-ui" { "main" } else if name == "homebrew-tap" { "master" } else { "dev" }
+}
+
+fn visible(r: Map<str, std.json.Value>, now: u64) -> bool {
+    !flag(r,"absent") && (val(r,"state") == "open" || (val(r,"state") == "deferred" && amount(r,"until") <= now))
+}
+
+@derive(std.Json)
+struct Report {
+    version: u64 = 1
+    stale: bool = false
+    sources: Vec<Map<str, std.json.Value>> = []
+    projects: Vec<Map<str, std.json.Value>> = []
+    findings: Vec<Map<str, std.json.Value>> = []
+}
+
+fn report(db: Monitor, now: u64) -> Report {
+    let out = Report {}
+    for name in upstreams() {
+        let s = db.sources.get_cloned(name) ?? Map.new()
+        let active = db.active.get_cloned(name) ?? Map.new()
+        let last = (try std.time.parse_rfc3339(val(s,"synced"))).ok() ?? std.time.Timestamp { ns: 0 }
+        let tick = if last.ns>0 { (last.ns / 1000000).to_u64() } else { 0u64 }
+        let stale = !val(s,"error").is_empty() || tick == 0 || tick > now || now-tick > 172800000
+        let pending = field(s,"skills").len() > 0 && val(s,"skillHash") != val(active,"skillHash")
+        put(mut s,"name",name)
+        put(mut s,"branch",branch(name))
+        put(mut s,"active",val(active,"sha"))
+        s.insert("pending",json_of(pending))
+        s.insert("stale",json_of(stale))
+        if stale { out.stale = true }
+        out.sources.push(move s)
+    }
+    for p in db.projects {
+        let row = Map.new<str,std.json.Value>()
+        for k in ["id","name","error"] { if p.contains(k) { row.insert(k.clone(),field(p,k)) } }
+        number(mut row,"references",amount(p,"count"))
+        if !val(p,"error").is_empty() { out.stale = true }
+        out.projects.push(move row)
+    }
+    for f in db.findings {
+        if visible(f,now) {
+            let row = f.clone()
+            put(mut row,"state","open")
+            out.findings.push(move row)
+        }
+    }
+    move out
+}
+
+fn persist(db: Monitor) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    commit_state(db)?
+    let r = report(db,millis_now())
+    let count: u64 = 0
+    for s in r.sources { if flag(s,"pending") { count += 1 } }
+    let state = if r.stale { "stale" } else { "current" }
+    save_file("${dbdir()}/summary","${r.projects.len()} ${r.findings.len()} $count $state ${timestamp()}\n")?
+}
+
+fn decide(mut db: Monitor, op: str, id: str, days: u64, strict: bool, now: u64) -> str fails { std.sys.IoError } {
+    for i in 0..db.findings.len() {
+        if val(db.findings[i],"id") != id { continue }
+        if strict && !visible(db.findings[i],now) { fail problem("Finding is no longer open") }
+        let state = if op == "resolve" { "resolved" } else if op == "dismiss" { "dismissed" }
+            else if op == "defer" { "deferred" } else if op == "reopen" { "open" } else { fail problem("Unknown action") }
+        if op == "defer" {
+            if days == 0 || days > 999 { fail problem("Expected 1 to 999 days") }
+            number(mut db.findings[i],"until",now + days * 86400000)
+        } else { let _ = db.findings[i].remove("until") }
+        put(mut db.findings[i],"state",state)
+        return std.json.encode(db.findings[i])
+    }
+    fail problem("Unknown finding")
+}
+
+test "expired deferrals may be acted on, closed findings cannot be overwritten" {
+    let db = Monitor {}
+    let f = Map.new<str,std.json.Value>()
+    put(mut f,"id","test")
+    put(mut f,"state","open")
+    db.findings.push(move f)
+    let _ = decide(mut db,"defer","test",1,true,0)?
+    assert report(db,10).findings.is_empty()
+    assert report(db,86400000).findings.len() == 1
+    let _ = decide(mut db,"resolve","test",1,true,86400000)?
+    assert (try decide(mut db,"dismiss","test",1,true,86400001)).is_err()
+}

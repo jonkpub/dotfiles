@@ -1,0 +1,52 @@
+#!/bin/zsh
+# No implicit home crawl. Each location must be approved separately.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root=${0:A:h:h}
+ws=${WS:-$root/.build/workstation}
+case ${1:-status} in
+  add|add-text|add-code|add-docs|add-scans|tags-on|tags-off|tags-status|remove) [[ $# == 2 ]] || exit 2 ;;
+  refresh) [[ $# -le 2 ]] || exit 2 ;;
+  budget)
+    # Called only for expensive watcher reconciliations. Keep headless
+    # machines without a battery eligible. A manual refresh overrides this.
+    export LC_ALL=C
+    if [[ $OSTYPE == darwin* ]]; then
+      battery=$(/usr/bin/pmset -g batt)
+      [[ "$battery" != *'Battery Power'* ]] || exit 1
+      cpus=$(/usr/sbin/sysctl -n hw.activecpu)
+      read -r _ load _ <<< "$(/usr/sbin/sysctl -n vm.loadavg)"
+    else
+      for source in /sys/class/power_supply/*(N); do
+        if [[ -r $source/status && $(<"$source/status") == Discharging ]]; then exit 1; fi
+      done
+      cpus=$(getconf _NPROCESSORS_ONLN)
+      read -r load _ < /proc/loadavg
+    fi
+    [[ "$cpus" == <1-> && "$load" == <->.<-> ]] || exit 1
+    (( load < 1.5 * cpus )) || exit 1
+    exit 0 ;;
+  save|tag|untag)
+    [[ $# == 3 && -n "$2" && "$2" != *$'\t'* ]] || exit 2
+    exec "$ws" search-index "$root" "$1" "$2"$'\t'"$3" ;;
+  forget) [[ $# == 2 ]] || exit 2 ;;
+  clear|repair|saved|status) [[ $# -le 1 ]] || exit 2 ;;
+  watch)
+    [[ $# == 2 ]] || exit 2
+    folder=$("$ws" search-index "$root" watch-path "$2")
+    [[ -d $folder && ${folder:A} == $folder ]] || exit 1
+    [[ -x $root/.build/search-watch ]] || { print -u2 'Run bin/build-search-watch first'; exit 1; }
+    exec "$root/.build/search-watch" "$folder" "${ws:A}" "$root" "$2" "$HOME/.local/share/dev-stack/search.db" ;;
+  *)
+    print 'workspace-search add|add-text|add-code|add-docs|add-scans|remove|watch LOCATION | refresh [LOCATION] | status | repair | clear'
+    print 'workspace-search tags-on|tags-off|tags-status LOCATION. Read Finder or Linux user.xdg.tags directly during tag: searches for an approved folder. Run bin/build-search-tags first.'
+    print 'workspace-search tag|untag RELATIVE_FILE LABEL. Find with tag:LABEL in Files. Tags expire on file changes.'
+    print 'workspace-search save NAME QUERY | saved | forget NAME. Find with saved:NAME in Files.'
+    print 'add indexes filenames. add-text also stores small txt, md, blood and rs files locally in SQLite. Choose trusted local folders only.'
+    print 'add-code adds small C/C++, Go, Java, JavaScript, Python, Swift and TypeScript source files to add-text.'
+    print 'add-scans also uses first-page OCR for image-only PDFs. Linux needs pdftotext, pdftoppm and Tesseract.'
+    print 'add-docs also stores PDF and image text. Run bin/build-search-extract to prepare local extraction.'
+    exit 2 ;;
+esac
+exec "$ws" search-index "$root" "${1:-status}" "${2:-}"

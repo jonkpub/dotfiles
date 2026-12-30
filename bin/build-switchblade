@@ -1,0 +1,117 @@
+#!/bin/zsh
+# Build a portable template once. Pair the local copy once at install time.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+cd "${0:A:h:h}"
+mkdir -p .build
+stage="$(mktemp -d "$PWD/.build/switchblade.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+if ! command -v wasm-ld >/dev/null; then
+  for linker in "$PWD"/.build/runtime/rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld(N); do
+    export PATH="${linker:h}:$PATH"
+    break
+  done
+fi
+command -v wasm-ld >/dev/null || { print -u2 'Switchblade needs wasm-ld (LLVM LLD) to build.'; exit 1; }
+source bin/switchblade-release.zsh
+mode="${1:---plugin}"
+[[ $# -le 1 && "$mode" == (--plugin|--linux-arm64) ]] || exit 2
+if [[ "$mode" == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64) ]]; then
+  print -u2 'Build the Linux ARM64 launcher inside ARM64 Linux.'
+  exit 1
+fi
+tag="$(switchblade_latest "$stage/release.json")"
+# Keep release discovery credentials out of the upstream build.
+unset GH_TOKEN GITHUB_TOKEN
+print "Building Switchblade $tag ($mode)"
+url=https://github.com/anomalyco/switchblade.git
+sdk="$stage/sdk"
+git clone -q --depth 1 --branch "$tag" "${SWITCHBLADE_SDK:-$url}" "$sdk"
+revision="$(git -C "$sdk" rev-parse HEAD)"
+expected="$(git ls-remote --exit-code "$url" "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }')"
+[[ "$revision" == "$expected" ]] || { print -u2 'Switchblade release revision mismatch.'; exit 1; }
+unset SWITCHBLADE_BLOOD BLOOD_STD_STORE
+bash "$sdk/scripts/install-toolchain.sh"
+if [[ "$mode" == --linux-arm64 ]]; then
+  # Follow the SDK's graphics ABI. Stop if the upstream workflow changes.
+  gpu="$(perl -ne 'if (m{gfx-rs/wgpu-native/releases/download/(v[0-9.]+)/wgpu-linux-x86_64-release[.]zip}) {print $1; exit}' "$sdk/.github/workflows/release.yml")"
+  [[ -n "$gpu" ]] || { print -u2 'Check the upstream Linux wgpu dependency.'; exit 1; }
+  switchblade_metadata gfx-rs/wgpu-native "tags/$gpu" > "$stage/gpu.json"
+  switchblade_download gfx-rs/wgpu-native "$gpu" wgpu-linux-aarch64-release.zip "$stage/gpu.json" "$stage/wgpu.zip"
+  unzip -qo "$stage/wgpu.zip" -d "$stage/wgpu"
+  # Keep the simulated manifests, signed payloads and expected target in sync.
+  switchblade_arm_target "$sdk" || { print -u2 'Check the upstream Linux target generator and updater fixtures.'; exit 1; }
+  # The clipboard failure tests require an unavailable desktop clipboard.
+  unset WAYLAND_DISPLAY DISPLAY
+  if [[ "${SWITCHBLADE_RUN_TESTS:-}" == (1|batch) || "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ]]; then
+    # Liberation Sans gives W identical advances at both weights. The SDK
+    # uses W to test that switching to bold changes the measured width.
+    export FONTCONFIG_FILE="$stage/test-fonts.conf"
+    cat > "$FONTCONFIG_FILE" <<'XML'
+<fontconfig>
+  <include>/etc/fonts/fonts.conf</include>
+  <match target="pattern">
+    <test name="family"><string>Inter</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Noto Sans</string></edit>
+  </match>
+</fontconfig>
+XML
+  fi
+  WGPU_NATIVE_PREFIX="$stage/wgpu" SWITCHBLADE_VERSION="${tag#v}" SWITCHBLADE_BUILD_CHANNEL=local bash "$sdk/scripts/build-linux.sh" --release
+  grep -q 'SWITCHBLADE_LINUX_TARGET.*"linux-arm64"' "$sdk/src/build_info.blood"
+  [[ "$("$sdk/.build/switchblade" --version)" == "switchblade ${tag#v} (local)" ]] ||
+    { print -u2 'The built ARM64 launcher does not match the selected stable release.'; exit 1; }
+  if [[ "${SWITCHBLADE_RUN_TESTS:-}" == batch ]]; then
+    # A live ISO stores both the object cache and the compiler database in
+    # RAM. Discard each batch's private copies without touching user caches.
+    (cd "$sdk" && bash -eu <<'BASH'
+ROOT=$PWD
+source scripts/toolchain.sh
+ensure_std_store
+mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
+tests+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
+for ((i=0; i<${#tests[@]}; i+=4)); do
+  (
+    batch=$(mktemp -d "${TMPDIR:-/tmp}/switchblade-tests.XXXXXXXX")
+    trap 'rm -rf -- "$batch"' EXIT
+    printf 'SDK tests: starting at file %d of %d\n' "$((i+1))" "${#tests[@]}"
+    BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_CACHE_DIR="$batch/cache" \
+      "$BLOOD" --db "$batch/store" test "${tests[@]:i:4}"
+  )
+done
+bash scripts/test-linux-host.sh
+BASH
+    )
+  fi
+fi
+mkdir "$stage/guest"
+cp integrations/switchblade/*.blood "$stage/guest/"
+printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
+# Exercise the actual SDK view types with the same compiler and standard
+# library as the WASM build. Keep the project compiler and stores separate.
+mkdir -p "$stage/check/libs"
+cp -R "$sdk/libs/plugin" "$stage/check/libs/"
+cp -R "$stage/guest" "$stage/check/"
+rm "$stage/guest/"*_tests.blood
+(cd "$stage/check" && bash -eu -s "$sdk" <<'BASH'
+ROOT=$1
+source "$ROOT/scripts/toolchain.sh"
+ensure_std_store
+printf 'Workspace {\n    members: ["libs/plugin", "guest"]\n}\n' >workspace.blood
+"$BLOOD" --db .blood/store test guest/panels_tests.blood
+BASH
+)
+bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
+# Match the installed launcher to this build (including future stable tags).
+# A failed build must never bless a different or stale template.
+digest=$(switchblade_sha256 "$stage/guest/plugin.wasm")
+[[ ${#digest} == 64 ]]
+printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"
+[[ ! -d .build/switchblade-template.wasm && ! -d .build/switchblade-sdk ]]
+mv "$stage/guest/plugin.wasm" .build/switchblade-template.wasm
+mv "$stage/sdk-version" .build/switchblade-sdk
+if [[ "$mode" == --linux-arm64 ]]; then
+  mv "$sdk/.build/switchblade" .build/switchblade-linux-arm64
+  print "Built .build/switchblade-linux-arm64 from $tag ($revision)"
+fi

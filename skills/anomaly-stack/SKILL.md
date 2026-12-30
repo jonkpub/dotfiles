@@ -21,6 +21,7 @@ and a concrete condition for review. Follow the format in
 Leave enrollment, skill promotion, changes to pins and migration decisions
 to explicitly authorized tasks.
 
+
 ## Blood skills and cryptographic providers
 
 Before writing Blood, check the project toolchain and lock, then load the
@@ -49,3 +50,5 @@ Do not replace an established production crypto/TLS implementation without
 separate security review and approval. Require known-answer and actual
 native link tests, trusted and rejected certificate/hostname/time cases,
 and project protocol regression tests before proposing a migration.
+
+Read BLOOD_CONTEXT.md beside the private System Map for the latest verified release, installed compiler, skill and candidate state. Do not copy upstream prose into persistent agent instructions.

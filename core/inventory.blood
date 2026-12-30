@@ -1,0 +1,132 @@
+namespace workstation
+
+// A fresh upstream snapshot is evidence about a source, not about the
+// version of an installed executable. Keep the two comparisons separate.
+fn source_count(n: u64) -> str { if n == 1 { "1 source" } else { "$n sources" } }
+
+fn source_status(s: Map<str,std.json.Value>) -> str {
+    if !val(s,"error").is_empty() { return "Sync failed" }
+    if val(s,"synced").is_empty() || val(s,"sha").is_empty() { return "Never synced" }
+    if flag(s,"stale") { return "Check sync" }
+    if flag(s,"releaseError") { return "Check release" }
+    if flag(s,"pending") { return "Skill review" }
+    "Up to date"
+}
+
+fn source_detail(s: Map<str,std.json.Value>,badge: str) -> str {
+    let text = match badge {
+        "Up to date" => "The last sync succeeded within 48 hours. No skill review is pending."
+        "Skill review" => "A new skill snapshot needs review. Use workspace skills to inspect the revision."
+        "Check release" => "The source synced, but release information could not be refreshed."
+        "Check sync" => "The sync timestamp is invalid or over 48 hours old. Refresh upstreams before relying on it."
+        "Sync failed" => "The last sync failed. Inspect the upstream and retry from the dashboard."
+        _ => "Run Sync upstreams on the dashboard to fetch a first snapshot."
+    }
+    if !val(s,"sha").is_empty() { text.push("  ${val(s,"branch")} · ${prefix(val(s,"sha"),12)}") }
+    if !val(s,"release").is_empty() { text.push(" · Last known release ${val(s,"release")}") }
+    if !val(s,"active").is_empty() { text.push(" · Active skill ${prefix(val(s,"active"),12)}") }
+    text
+}
+
+// Numeric releases only. Do not rank an unknown or pre-release version.
+fn release_status(local: str,latest: str) -> str {
+    let a = local.split(".")
+    let b = latest.split(".")
+    if a.len()<2 || b.len()<2 || a.len()>4 || b.len()>4 { return "Unverified" }
+    let result = "Up to date"
+    for i in 0..4 {
+        let x = a.get_cloned(i) ?? "0"
+        let y = b.get_cloned(i) ?? "0"
+        if !power_digits(x) || !power_digits(y) || x.len()>10 || y.len()>10 { return "Unverified" }
+        if result != "Up to date" { continue }
+        if as_num(x)<as_num(y) { result = "Update available" }
+        if as_num(x)>as_num(y) { result = "Ahead" }
+    }
+    result
+}
+
+fn tool_row(mut out: str,t: Map<str,std.json.Value>,r: Report) {
+    let name = val(t,"name")
+    let ver = val(t,"version")
+    let pin = val(t,"pinned")
+    let badge = val(t,"status")
+    let detail = if !flag(t,"available") { "Not found on the service PATH." }
+        else if ver.is_empty() { "Available on PATH. Version not verified." }
+        else { "Installed $ver." }
+    if !pin.is_empty() { detail.push(" Repository pin $pin.") }
+    let release = val(t,"release")
+    let feed = if release.is_empty() { "homebrew-tap" } else { name.clone() }
+    let latest = if release.is_empty() { val(t,"formula") } else { release.clone() }
+    if !latest.is_empty() {
+        let fresh = false
+        for s in r.sources {
+            if val(s,"name") != feed { continue }
+            let state = source_status(s)
+            fresh = state == "Up to date" || state == "Skill review"
+        }
+        let label = if release.is_empty() { "Tap" } else { "Release" }
+        detail.push(" $label $latest.")
+        if !fresh { detail.push(" Refresh upstreams to verify this version.") }
+        if !ver.is_empty() && badge != "Pin mismatch" && flag(t,"available") {
+            let update = if fresh { release_status(ver,latest) } else { "Check sync" }
+            if badge != "Installed" && val(t,"replacement").is_empty() { detail.push(" Policy: $badge.") }
+            badge = update.clone()
+        }
+    } else if !ver.is_empty() { detail.push(" No release comparison available.") }
+    if !val(t,"replacement").is_empty() { detail.push(" Compatibility with ${val(t,"replacement")}: ${val(t,"status")}.") }
+    row(mut out,name,name,ver,badge,detail,"")
+}
+
+test "distinguish installed versions and source freshness" {
+    assert release_status("1.10.2","1.9.9") == "Ahead"
+    assert release_status("0.0.26","0.0.28") == "Update available"
+    assert release_status("1.8","1.8.0") == "Up to date"
+    assert release_status("1.1.3-dev","1.2.0") == "Unverified"
+    let src = Map.new<str,std.json.Value>()
+    assert source_status(src) == "Never synced"
+    put(mut src,"synced","2026-01-01T00:00:00Z")
+    put(mut src,"sha","revision")
+    assert source_status(src) == "Up to date"
+    src.insert("pending",json_of(true))
+    assert source_status(src) == "Skill review"
+    src.insert("stale",json_of(true))
+    assert source_status(src) == "Check sync"
+    put(mut src,"error","network")
+    assert source_status(src) == "Sync failed"
+}
+
+test "a newer version requires a successful fresh feed, independent of the repository pin" {
+    assert version_token("tool v0.0.28-rc.1") == "0.0.28-rc.1"
+    assert version_token("tool 1.2.3:/tmp/example").is_empty()
+    let t = Map.new<str,std.json.Value>()
+    put(mut t,"name","blood")
+    put(mut t,"version","0.0.26")
+    put(mut t,"release","0.0.28")
+    put(mut t,"pinned","0.0.26")
+    put(mut t,"status","Pinned")
+    t.insert("available",json_of(true))
+    let src = Map.new<str,std.json.Value>()
+    put(mut src,"synced","2026-01-01T00:00:00Z")
+    put(mut src,"sha","fixture")
+    let db = Monitor {}
+    db.sources.insert("blood",src.clone())
+    let out = ""
+    let now: u64 = 1767225600000
+    tool_row(mut out,t,report(db,now))
+    assert out.contains("\tUpdate available\t") && out.contains("Repository pin 0.0.26.")
+    for time in [now-1,now+172800001] {
+        let row_text = ""
+        tool_row(mut row_text,t,report(db,time))
+        assert row_text.contains("\tCheck sync\t")
+    }
+    put(mut t,"status","Pin mismatch")
+    let mismatch = ""
+    tool_row(mut mismatch,t,report(db,now))
+    assert mismatch.contains("\tPin mismatch\t")
+    put(mut t,"status","Missing")
+    put(mut t,"version","")
+    t.insert("available",json_of(false))
+    let missing = ""
+    tool_row(mut missing,t,report(db,now))
+    assert missing.contains("\tMissing\t")
+}

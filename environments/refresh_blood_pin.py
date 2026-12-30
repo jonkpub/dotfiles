@@ -2,7 +2,7 @@
 """Refresh release metadata in an isolated checkout; never install or publish.
 
 Fetch the stable release only, verify release digests and exact tag commit,
-then update the compiler consumers and resolve/migrate the dashboard in CI.
+then update the workstation compiler consumers. Switchblade owns its SDK compiler.
 """
 import json
 import re
@@ -12,7 +12,12 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'https://github.com/anomalyco/blood'
-FILES = ('README.md', 'bin/build-blood-tools', 'bin/build-core', 'bin/stage-dashboard', 'bin/with-blood', 'bootstrap.sh', 'build/blood.js', 'core/map.blood', 'docs/dev-stack.md', 'environments/README.md', 'environments/setup.sh', 'environments/verify.sh', 'lib/toolchain.mjs', 'tests/toolchain.test.mjs')
+FILES = (
+    'README.md', 'bin/build-blood-tools', 'bin/build-core', 'bin/dev-stack',
+    'bin/with-blood', 'bootstrap.sh', 'build/blood.js', 'core/desktop.blood',
+    'core/map.blood', 'docs/dev-stack.md', 'docs/omarchy-mac.md',
+    'environments/README.md', 'environments/setup.sh', 'environments/verify.sh',
+)
 PLATFORMS = ('linux-x86_64', 'linux-arm64', 'macos-arm64')
 
 def version(text):
@@ -62,6 +67,18 @@ def main():
     result = release_metadata(release,current,old_hashes,refs,sums)
     if result is None: return
     new, hashes, commit = result
+    # Preserve the exact predecessor digest for already-installed profiles.
+    history = ROOT/'core/BLOOD_HISTORY_SHA256SUMS'
+    old_row = f"{old_hashes['linux-x86_64']}  blood-{current}-linux-x86_64.tar.gz"
+    if history.exists():
+        lines = history.read_text().splitlines()
+        same = [row for row in lines if row.split()[-1] == old_row.split()[-1]]
+        if same and same != [old_row]:
+            raise ValueError("conflicting historical digest")
+        if not same:
+            history.write_text(history.read_text().rstrip()+"\n"+old_row+"\n")
+    else:
+        raise ValueError("missing tracked release history")
     oldrev = re.search(r'^rev=([0-9a-f]{40})$',(ROOT/'bin/build-blood-tools').read_text(),re.M)[1]
     for filename in (*FILES, 'core/SHA256SUMS'):
         p=ROOT/filename; text=p.read_text().replace(current,new).replace(oldrev,commit)

@@ -1,0 +1,59 @@
+namespace workstation
+
+priv fn app_selection(value: str) -> bool {
+    value.len()==128 && std.enc.is_lower_hex(value)
+}
+
+priv fn app_adapter(root: str,operation: str,value: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if feature_off("search") { fail problem("Search disabled") }
+    let program = "$root/.build/workspace-appsearch"
+    if !regular(program) { fail problem("Application search unavailable") }
+    let cmd = command(program,[operation.clone(),value.clone()])
+    cmd.timeout_ns = 5000000000
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code } && code==0) { fail problem("Application unavailable or changed. Search again.") }
+    result.stdout
+}
+
+fn appsearch_page(root: str,term: str,list: bool = false) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if feature_off("search") { return feature_disabled("search") }
+    let name = term.trim()
+    if name.is_empty() != list || name.len()>96 || name.contains("/") || name.contains("\\") || name!=cell(name) || name=="." || name==".." {
+        fail problem("Enter an application name")
+    }
+    let out = "Applications\tInstalled system applications"
+    let matches = app_adapter(root,if list { "list" } else { "search" },name)?
+    if matches.is_empty() {
+        row(mut out,"info","No matching applications","Try another name","","","")
+        return out
+    }
+    let lines = matches.lines()
+    for line in lines {
+        let f = line.split("\t")
+        if f.len()!=3 || !app_selection(f[0]) || f[1].is_empty() || f[2].is_empty() || cell(f[1])!=f[1] || cell(f[2])!=f[2] {
+            fail problem("Invalid application response")
+        }
+    }
+    lines.sort_by(|a: str,b: str| -> std.Ordering {
+        std.Ord.cmp(std.text.lower(a[129..a.len()]),std.text.lower(b[129..b.len()]))
+    })
+    for line in lines {
+        let f = line.split("\t")
+        row(mut out,"launchapp-${f[0]}","Launch ${f[1]}",f[2],"Application","Launch without files or arguments","control")
+    }
+    out
+}
+
+fn appsearch_launch(root: str,value: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if !app_selection(value) { fail problem("Invalid application selection") }
+    if app_adapter(root,"launch",value)? != "launched\n" { fail problem("Launch failed") }
+    "Launch requested"
+}
+
+test "application selection requires complete lowercase digests" {
+    let token = "${sha("application")}${sha("snapshot")}"
+    assert app_selection(token)
+    assert !app_selection(token[1..128])
+    assert !app_selection("A${token[1..128]}")
+    assert !app_selection("$token-")
+}

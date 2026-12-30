@@ -1,9 +1,9 @@
 name: Headless environment profiles
 on:
   push:
-    paths: ['environments/**', '.agent', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
+    paths: ['environments/**', '.agent', 'bin/**', 'core/**', '.github/workflows/environment-profiles.yml']
   pull_request:
-    paths: ['environments/**', '.agent', 'bin/**', 'core/**', 'package*.json', '.github/workflows/environment-profiles.yml']
+    paths: ['environments/**', '.agent', 'bin/**', 'core/**', '.github/workflows/environment-profiles.yml']
 permissions:
   contents: read
 jobs:
@@ -24,6 +24,6 @@ jobs:
       - name: Install and verify clean home
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
+          sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git sqlite3 ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
           expected=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
           bash environments/test-clean-home.sh "$expected"

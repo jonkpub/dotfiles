@@ -1,0 +1,210 @@
+namespace dotfiles
+
+// Keep the empty Root strip a glanceable summary. Each card opens the
+// associated command; it never runs a control or asks for a selection.
+priv fn card(s: State, value: str, detail: str, loading: bool) -> plugin.View {
+    let failed = !s.error.is_empty() || (!loading && value.is_empty())
+    let error = if failed { "Check service" } else { "" }
+    let stale = s.page == "summary" && detail.ends_with("Check sync")
+    let icon = if failed || value == "Unavailable" { "exclamationmark.triangle.fill" }
+        else if loading { "clock" }
+        else if value == "Paused" { "pause.fill" }
+        else if s.page == "card-files" { "folder.fill" }
+        else if s.page == "card-power" { if value == "No hold" { "moon.zzz.fill" } else { "bolt.fill" } }
+        else if stale { "arrow.triangle.2.circlepath" }
+        else { "gearshape.fill" }
+    let (title, command) = match s.page {
+        "card-files" => ("File index","files")
+        "card-power" => ("Power","power")
+        _ => ("System","status")
+    }
+    let system = s.page == "summary" && (stale || detail.ends_with(" · Current"))
+    let trail = if failed || loading || detail == title { "" }
+        else if system { detail.split(" · ")[0].clone() }
+        else { detail.clone() }
+    plugin.widget(title, value: if failed || loading { "" } else if stale { "Check sync" } else if system { "Synced" } else { value.clone() },
+        detail: trail.clone(), icon: icon.clone(),
+        command: command.clone(), loading: loading, error: error.clone())
+}
+
+priv fn symbol(page: str) -> (str,str) {
+    match page {
+        "review" => ("tray.full","amber")
+        "apps" => ("square.grid.2x2.fill","blue")
+        "todos" => ("checkmark.circle","purple")
+        "current" => ("checkmark.seal.fill","green")
+        "attention" => ("arrow.triangle.2.circlepath","amber")
+        "projects" => ("square.stack.3d.up.fill","blue")
+        "upstreams" => ("arrow.triangle.branch","purple")
+        "sync" => ("arrow.triangle.2.circlepath","teal")
+        "files" => ("folder.fill","blue")
+        "screenshots" => ("camera.viewfinder","purple")
+        "reveal" => ("magnifyingglass","blue")
+        "workspaces" => ("macwindow.on.rectangle","teal")
+        "dictation" => ("waveform","amber")
+        "power" => ("bolt.fill","amber")
+        "processes" => ("cpu.fill","purple")
+        "health" => ("heart","green")
+        "startup" => ("power","blue")
+        "toolchain" => ("wrench.and.screwdriver","blue")
+        "config" => ("slider.horizontal.3","teal")
+        "integrations" => ("puzzlepiece.extension.fill","purple")
+        "maintenance" => ("internaldrive.fill","teal")
+        _ => ("square.grid.2x2.fill","teal")
+    }
+}
+
+priv fn dashboard(s: State,lines: Vec<str>,loading: bool) -> plugin.View {
+    let tiles: Vec<plugin.GridItem> = []
+    let q = s.dashboard_query
+    let (open,done) = task_counts(s.tasks)
+    let stale = !lines.is_empty() && lines[0].ends_with("Check sync")
+    for line in lines {
+        let f = line.split("\t")
+        if f.len() != 6 || (f[5] != "go" && f[5] != "sync") { continue }
+        let (icon,tint) = symbol(f[0])
+        let clear = f[0] == "review" && f[3] == "0 open" && !stale && open == 0 && !s.task_blocked ||
+            f[0] == "attention" && f[3] == "0 sources"
+        let check = stale && f[0] == "upstreams" || f[0] == "health" && f[3].ends_with(" paused")
+        let paused = f[3] == "Paused" || f[3] == "Unavailable" || f[0] == "current" && f[3] == "0 sources"
+        let sub = if f[0] == "todos" {
+            if s.task_blocked { "Check storage" } else if open+done == 0 { "Add a task" } else { "$open open · $done done" }
+        } else if f[0] == "review" && s.task_blocked { "Check storage" }
+        else if f[0] == "review" && open>0 {
+            let findings = (try std.num.parse_u64(f[3].split(" ")[0])).ok() ?? 0
+            "${open+std.num.min(findings,1000000000)} open"
+        } else if stale && f[0] == "review" && f[3] == "0 open" { "Check sync" }
+        else if check && f[3] == "0 pending" { "Check sync" }
+        else if f[0] == "sync" && f[3] == "Ready" {
+            if f[2] == "Never synced" { "Never synced" } else { "Last ${f[2].split("T")[0]}" }
+        } else { f[3].clone() }
+        // An exact title must win over earlier keyword hits. For example,
+        // "Power" is also in the description of System Health.
+        let exact = !q.is_empty() && std.text.lower(f[1]) == q
+        if exact { tiles.clear() }
+        else if !q.is_empty() && !std.text.lower(f[1]).contains(q) &&
+            !std.text.lower(sub).contains(q) && !std.text.lower(f[2]).contains(q) && !f[0].contains(q) { continue }
+        tiles.push(plugin.grid_item(f[0], title: f[1].clone(), subtitle: sub,
+            keywords: [f[2].clone(), f[0].clone()],
+            icon: if clear { "checkmark.circle.fill" } else { icon.clone() },
+            tint: if paused { "gray" } else if check { "amber" } else if clear { "green" } else { tint.clone() },
+            actions: actions(f[5],f[1],f[2])))
+        if exact { break }
+    }
+    plugin.grid(items: tiles, columns: 5, filter: .Plugin, placeholder: "System · Find a panel…",
+        loading: loading, error: s.error.clone(),
+        empty: .Some(plugin.empty("No matching panels",message: "Try Files, Power or Health.",icon: "square.grid.2x2")),
+        actions: [plugin.action("refresh","Refresh dashboard",icon: "arrow.clockwise"),
+            plugin.action("jump-apps","Apps",icon: "square.grid.2x2.fill",shortcut: "primary+1"),
+            plugin.action("jump-review","Review",icon: "tray.full",shortcut: "primary+2")])
+}
+
+priv fn empty_review(detail: str) -> plugin.ListItem {
+    let stale = detail.ends_with("Check sync")
+    let next = if stale { "Upstreams" } else { "Projects" }
+    plugin.item(if stale { "upstreams" } else { "projects" }, "No open findings",
+        subtitle: if stale { "Check sync" } else { "Up to date" },
+        icon: if stale { "arrow.triangle.2.circlepath" } else { "checkmark.circle.fill" },
+        tint: if stale { "amber" } else { "green" },
+        detail: if stale { "Check the last sync before relying on this list. Open Upstreams to see which sources need attention." }
+            else { "New findings from enrolled projects will appear here after a sync." },
+        metadata: [plugin.meta("Status",detail,icon: "clock")],
+        actions: [plugin.action("go","Open $next",icon: "arrow.right")])
+}
+
+priv fn empty_projects() -> plugin.ListItem {
+    plugin.item("empty","No projects enrolled",subtitle: "Preview enrollment in Terminal",
+        icon: "square.stack.3d.up.fill",tint: "blue",
+        detail: "From the dotfiles checkout, preview the files to monitor:\n\n`bin/dev-stack enroll /path/to/repo`\n\nReview the preview before adding `--apply`. Then refresh this panel.",
+        metadata: [plugin.meta("Scope","One repository at a time",icon: "folder.fill")])
+}
+
+priv fn panel_key(page: str) -> str {
+    if page.starts_with("browse-") || page.starts_with("find-") { return "files" }
+    if power_page(page) { return "power" }
+    if shots_page(page) { return "screenshots" }
+    if page.starts_with("review-") { return "review" }
+    if page.starts_with("health-") { return "health" }
+    if apps_page(page) { return "apps" }
+    if page == "toolchain-refresh" { return "toolchain" }
+    page.clone()
+}
+
+priv fn row_symbol(panel: str, id: str, badge: str, kind: str) -> (str,str) {
+    if id == "disabled" || badge == "Paused" { return ("pause.fill","gray") }
+    if id == "empty" { return ("info.circle","gray") }
+    if badge == "Sync failed" || badge == "Pin mismatch" { return ("exclamationmark.triangle.fill","red") }
+    if badge == "Update available" { return ("arrow.down.circle.fill","amber") }
+    if badge == "Missing" || badge == "Unavailable" || badge == "Check" || badge == "Never synced" ||
+        badge == "Check sync" || badge == "Skill review" || badge == "Check release" || badge == "Unlinked" {
+        return ("exclamationmark.triangle.fill","amber")
+    }
+    if badge == "Up to date" || badge == "Linked" { return ("checkmark.seal.fill","green") }
+    if badge == "Unverified" { return ("questionmark.bubble","gray") }
+    if badge == "Active" || badge == "Held" || badge == "Pinned" { return ("checkmark.circle.fill","green") }
+    if id.starts_with("filetrash-") || id.starts_with("filedesktoptrash-") { return ("trash","red") }
+    if id.starts_with("fileundo-") { return ("arrow.counterclockwise","teal") }
+    if id.starts_with("filepin-") { return ("pin","amber") }
+    if id.starts_with("filerename-") || kind == "edit" { return ("pencil","teal") }
+    if id.starts_with("open-") || badge == "File" { return ("doc.text","blue") }
+    if id.starts_with("browse-") { return ("folder.fill","blue") }
+    if id == "stop" || id.starts_with("stop-") { return ("stop.circle","red") }
+    if id.starts_with("gate-") { return ("checkmark.shield.fill","teal") }
+    if id == "health-rollback" { return ("arrow.counterclockwise.circle","amber") }
+    if id == "health-dependencies" { return ("server.rack","blue") }
+    if id == "compare" || badge == "Trial" { return ("chart.line.uptrend.xyaxis","purple") }
+    if id.starts_with("display-") { return ("display","blue") }
+    if kind == "go" && !id.contains("-") { return symbol(id) }
+    symbol(panel)
+}
+
+priv fn facts(panel: str, sub: str, badge: str, kind: str) -> Vec<plugin.MetaRow> {
+    let rows: Vec<plugin.MetaRow> = []
+    let label = match panel {
+        "review" => "Source"
+        "toolchain" => "Status"
+        "projects" => "Scope"
+        "upstreams" | "attention" | "current" => "Sync"
+        "power" => "Session"
+        "files" => "Type"
+        _ => "Status"
+    }
+    if panel == "toolchain" && !sub.is_empty() { rows.push(plugin.meta("Version",sub,icon: "terminal")) }
+    if panel == "upstreams" || panel == "attention" || panel == "current" {
+        rows.push(plugin.meta("Last sync",sub,icon: "clock"))
+    }
+    if !badge.is_empty() { rows.push(plugin.meta_tags(label,[badge.clone()])) }
+    if kind == "review" { rows.push(plugin.meta("Defer","7 days",icon: "calendar")) }
+    if kind == "control" || kind == "install" || kind == "edit" {
+        rows.push(plugin.meta("Action","Confirm first",icon: "hand.raised.fill"))
+    }
+    move rows
+}
+
+priv fn caption(panel: str, title: str, detail: str) -> str {
+    match panel {
+        "review" => "Review · $title"
+        "toolchain" => "Toolbelt · Installed versions and pins"
+        "projects" => "Projects · Enrolled repositories"
+        "upstreams" => "Upstreams · Revisions and reviews"
+        "current" => "Up to date · Recently synced sources"
+        "attention" => "Out of sync · Sources to check"
+        "config" => "Configuration · Links and files"
+        "integrations" => "Integrations · Apps and services"
+        "power" => if title == "Power" { "Power · Sessions and triggers" } else { "$title · $detail" }
+        _ => if detail.is_empty() { title.clone() } else { "$title · $detail" }
+    }
+}
+
+priv fn panel_actions(panel: str) -> Vec<plugin.Action> {
+    let menu: Vec<plugin.Action> = [plugin.action("refresh","Refresh",icon: "arrow.clockwise")]
+    if panel == "files" { menu.push(plugin.action("jump-shots","Search screenshots",icon: "camera.viewfinder")) }
+    if panel == "screenshots" { menu.push(plugin.action("jump-files","Browse files",icon: "folder.fill")) }
+    if panel == "power" || panel == "processes" || panel == "startup" || panel == "maintenance" {
+        menu.push(plugin.action("jump-health","System Health",icon: "heart"))
+    }
+    menu.push(plugin.action("home","System",icon: "gearshape.fill",shortcut: "primary+3"))
+    if panel != "apps" { menu.push(plugin.action("jump-apps","Apps",icon: "square.grid.2x2.fill",shortcut: "primary+1")) }
+    if panel != "review" { menu.push(plugin.action("jump-review","Review",icon: "tray.full",shortcut: "primary+2")) }
+    move menu
+}

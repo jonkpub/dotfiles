@@ -1,0 +1,37 @@
+namespace workstation
+
+// Per-user opt-outs. This never edits OS services, other applications or an index.
+fn feature_off(name: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    exists("${home_dir()}/.local/share/workstation/features/$name.off")
+}
+
+fn feature_command(name: str,mode: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if name != "files" && name != "power" && name != "search" { fail problem("Unknown feature") }
+    if mode != "status" && mode != "on" && mode != "off" { fail problem("Expected on, off or status") }
+    if mode != "status" {
+        let dir = home_dir()
+        if !dir.starts_with("/") || dir == "/" { fail problem("Missing home") }
+        for part in [".local","share","workstation","features"] {
+            dir.push("/$part")
+            real_dir(dir)?
+        }
+        let flag = "$dir/$name.off"
+        if exists(flag) && !regular(flag) { fail problem("Invalid flag") }
+        if mode == "off" { save_file(flag,"disabled\n")? }
+        else if exists(flag) { std.sys.Fs.remove(flag)? }
+    }
+    if feature_off(name) { return "$name off" }
+    "$name on"
+}
+
+fn feature_disabled(name: str) -> str {
+    "Disabled\t$name\ndisabled\tEnable with workspace feature $name on\tOnly the Blood integration is paused\t\t\t"
+}
+
+test "action tokens are never truncated to a different file" {
+    let out = ""
+    let key = "filetrash-"
+    for _i in 0..300 { key.push("ff") }
+    row(mut out,key,"Trash","Example","","","control")
+    assert out.contains(key)
+}

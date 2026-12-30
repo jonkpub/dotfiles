@@ -1,0 +1,128 @@
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+cd "${0:A:h:h}"
+mode="${1:---preview}"
+[[ ( $# -le 1 && "$mode" == (--preview|--apply|--refresh|--start|--show) ) || ( "$mode" == --open && $# == 2 ) ]] || exit 2
+if [[ $mode == --refresh ]]; then exec bin/workspace-query status; fi
+if [[ $mode != --preview ]] && ! command -v python3 >/dev/null; then
+  print -u2 'Missing python3 for Switchblade.'
+  exit 1
+fi
+for value in "$HOME" "${SWITCHBLADE_HOME:-$HOME}"; do
+  [[ $value == /* && $value != / && $value == ${value:A} && $value != *\\* &&
+     $value != [[:space:]]* && $value != *[[:space:]] && $value != *[[:cntrl:]]* ]] ||
+    { print -u2 'Use a canonical absolute launcher home.'; exit 1; }
+done
+if [[ -n ${SWITCHBLADE_HOME:-} ]]; then
+  [[ $SWITCHBLADE_HOME == "$HOME/"* && $SWITCHBLADE_HOME != "$HOME/.local/share/switchblade" ]] ||
+    { print -u2 'Use a dedicated Switchblade store below HOME.'; exit 1; }
+fi
+[[ -z ${SWITCHBLADE_CONTROL_SOCK:-} ]] || { print -u2 'Custom control sockets are unsupported.'; exit 1; }
+host="${commands[switchblade]:-}"
+for app in "$HOME/Applications/Switchblade.app" /Applications/Switchblade.app; do
+  if [[ -z "$host" && -x "$app/Contents/MacOS/switchblade" ]]; then host="$app/Contents/MacOS/switchblade"; fi
+done
+config="$HOME/.config/switchblade"
+if [[ -n "${SWITCHBLADE_HOME:-}" ]]; then config="$SWITCHBLADE_HOME/config"; fi
+dest="$config/extensions/dotfiles"
+if [[ "$mode" == (--open|--start|--show) ]]; then
+  [[ -x "$host" && -f "$dest/plugin.wasm" ]] || { print -u2 'Run workspace switchblade --apply first.'; exit 1; }
+  exec python3 -I lib/workspace-launcher.py "$host" "$mode" "${2:-}"
+fi
+[[ ! -L .build && ! -L .build/switchblade ]] || exit 1
+state="$HOME/.local/share/workstation/service"
+for item in "$PWD/.build/switchblade-template.wasm" "$PWD/.build/switchblade-sdk" "$PWD/integrations/switchblade/switchblade.toml" "$config" "$config/extensions" "$state"; do
+  [[ $item == /* && ${item:A} == "$item" && ! -L $item ]] || { print -u2 "Unsafe path: $item"; exit 1; }
+done
+if [[ $mode == --apply ]]; then
+  [[ -f .build/workstation && -x .build/workstation && ! -L .build/workstation ]] ||
+    { print -u2 'Build the Blood core first.'; exit 1; }
+  if [[ -e $dest || -L $dest || -e $state/plugin.sha256 || -L $state/plugin.sha256 ]]; then
+    [[ -f $state/key && -d $dest && ! -L $dest ]] ||
+      { print -u2 'Existing plugin, key and receipt disagree. Recover the paired installation first.'; exit 1; }
+  fi
+fi
+mkdir -p .build
+for input in integrations/switchblade/*.blood bin/build-switchblade bin/switchblade-release.zsh; do
+  if [[ ! -f .build/switchblade-sdk || ! -f .build/switchblade-template.wasm || "$input" -nt .build/switchblade-template.wasm ]]; then
+    bin/build-switchblade
+    break
+  fi
+done
+stage="$(mktemp -d "$PWD/.build/plugin.XXXXXXXX")"
+signature=''
+downloaded=no
+stage_signature() {
+  perl -MDigest::SHA -e '
+    for (@ARGV) {
+      my @s = lstat;
+      die unless @s && -f _ && $s[3] == 1;
+      open my $f, "<", $_ or die;
+      print "$s[0]:$s[1]:", Digest::SHA->new(256)->addfile($f)->hexdigest;
+    }
+  ' "$stage/pack/"{plugin.wasm,switchblade.toml}
+}
+cleanup_stage() {
+  if [[ ${stage:A} != "$stage" || -L $stage/pack || -z ${signature:-} ||
+        $(stage_signature) != "$signature" ]]; then
+    print -u2 "Inspect incomplete or changed staging files: $stage"
+    return
+  fi
+  rm -- "$stage/pack/"{plugin.wasm,switchblade.toml}
+  rmdir "$stage/pack" 2>/dev/null || true
+  if [[ $mode == --preview && ! -L $stage/service ]]; then
+    rm -- "$stage/service/key"
+    rmdir "$stage/service" 2>/dev/null || true
+  fi
+  if [[ $downloaded == yes ]]; then
+    rm -- "$stage/release.json"
+    [[ ! -f $stage/archive || -L $stage/archive ]] || rm -- "$stage/archive"
+    rmdir "$stage/unpacked" 2>/dev/null || true
+  fi
+  rmdir "$stage" 2>/dev/null || print -u2 "Inspect unexpected staging contents: $stage"
+}
+trap cleanup_stage EXIT
+mkdir "$stage/pack"
+cp integrations/switchblade/switchblade.toml "$stage/pack/"
+if [[ "$mode" == --preview ]]; then
+  bin/workspace-pair "$stage/pack" "$stage/service"
+  signature=$(stage_signature)
+  if [[ -x "$host" ]]; then "$host" ext validate "$stage/pack"; fi
+  print 'Preview only. Apply installs Switchblade if missing, pairs the plugin and enables the loopback service.'
+  print 'New pairings without saved widgets start with Apps, Review and System. Existing layouts stay intact.'
+  exit 0
+fi
+if [[ -z "$host" ]]; then
+  downloaded=yes
+  source bin/switchblade-release.zsh
+  tag="$(switchblade_latest "$stage/release.json")"
+  [[ $(<.build/switchblade-sdk) == "$tag "* ]] ||
+    { print -u2 'Switchblade changed. Run bin/build-switchblade and retry.'; exit 1; }
+  case "$(uname -sm)" in
+    'Darwin arm64')
+      asset=Switchblade-${tag#v}-macos-arm64.zip
+      target="$HOME/Applications/Switchblade.app" ;;
+    'Linux x86_64')
+      asset=switchblade-${tag#v}-linux-x64
+      target="$HOME/.local/bin/switchblade" ;;
+    *) print -u2 'For Linux ARM64, build and install the launcher first. See docs/omarchy-mac.md.'; exit 1 ;;
+  esac
+  [[ ! -e "$target" && ! -L "$target" && "${target:h:A}" == "${target:h}" ]] || exit 1
+  switchblade_download anomalyco/switchblade "$tag" "$asset" "$stage/release.json" "$stage/archive"
+  mkdir -p "${target:h}"
+  if [[ "$target" == *.app ]]; then
+    ditto -x -k "$stage/archive" "$stage/unpacked"
+    codesign --verify --deep --strict "$stage/unpacked/Switchblade.app"
+    mv -n "$stage/unpacked/Switchblade.app" "$target"
+    host="$target/Contents/MacOS/switchblade"
+  else
+    chmod 755 "$stage/archive"
+    mv -n "$stage/archive" "$target"
+    host="$target"
+  fi
+fi
+bin/workspace-pair "$stage/pack"
+signature=$(stage_signature)
+python3 -I lib/workspace-plugin.py "$host" "$stage/pack" "$dest" "$state"

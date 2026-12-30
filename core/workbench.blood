@@ -1,0 +1,167 @@
+namespace workstation
+
+fn panel(op: str) -> bool {
+    for page in ["health","health-rollback","health-dependencies","files","screenshots","processes","maintenance","startup","power","workspaces","dictation","apps"] {
+        if op == page { return true }
+    }
+    (op.starts_with("shots-") || op.starts_with("power-") || op.starts_with("browse-") || op.starts_with("find-") || op.starts_with("apps-")) && slug(op)
+}
+
+fn manager() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if platform() == "darwin" {
+        let dev = "${home_dir()}/Applications/SpacemanDev.app/Contents/MacOS/spaceman"
+        if regular(dev) && !health_run(dev,["ctl","status"]).is_empty() { return dev }
+        if available("spaceman") { return "spaceman" }
+        return ""
+    }
+    if available("hyprctl") && !health_run("hyprctl",["-j","activeworkspace"]).is_empty() { return "hyprctl" }
+    if available("niri") && !health_run("niri",["msg","--json","workspaces"]).is_empty() { return "niri" }
+    if available("swaymsg") && !health_run("swaymsg",["-t","get_workspaces","-r"]).is_empty() { return "swaymsg" }
+    if available("wmctrl") { return "wmctrl" }
+    ""
+}
+
+fn workspace_page() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let wm = manager()
+    let label = if wm.starts_with("/") { "Spaceman Blood" } else { wm.clone() }
+    let out = "Workspaces\t$label"
+    if wm.is_empty() {
+        row(mut out,"none","No compatible window manager","Spaceman · Hyprland · niri · Sway · wmctrl","","Check your graphical session and user service environment.","")
+        return out
+    }
+    let active: Vec<str> = []
+    if platform() == "darwin" {
+        let data = health_run(wm,["ctl","status"])
+        let state = (try std.json.decode<Map<str, std.json.Value>>(data)).ok() ?? Map.new()
+        let ids = (try std.json.decode<Vec<u64>>(field(state,"active_workspaces").encode())).ok() ?? []
+        for id in ids { active.push("$id") }
+        if ids.is_empty() { row(mut out,"inactive","Check Spaceman","Agent paused or unavailable","","","") }
+    } else if wm == "hyprctl" {
+        let state = (try std.json.decode<Map<str, std.json.Value>>(health_run(wm,["-j","activeworkspace"]))).ok() ?? Map.new()
+        active.push("${amount(state,"id")}")
+    } else if wm == "wmctrl" {
+        for line in health_run(wm,["-d"]).lines() {
+            let p = health_words(line)
+            if p.len() > 1 && p[1] == "*" { active.push("${as_num(p[0])+1}") }
+        }
+    } else {
+        let args: Vec<str> = if wm == "niri" { ["msg","--json","workspaces"] } else { ["-t","get_workspaces","-r"] }
+        let states = (try std.json.decode<Vec<Map<str, std.json.Value>>>(health_run(wm,args))).ok() ?? []
+        for state in states {
+            if flag(state,"is_active") || flag(state,"focused") { active.push("${amount(state,if wm == "niri" { "idx" } else { "num" })}") }
+        }
+    }
+    for i in 1..11 {
+        row(mut out,"desk-$i","Workspace $i","Switch desktop",if active.contains("$i") { "Active" } else { "" },label,"control")
+    }
+    if wm != "wmctrl" {
+        for dir in ["left","right","up","down"] { row(mut out,"focus-$dir","Focus $dir","Select neighboring window","",label,"control") }
+    }
+    out
+}
+
+fn switch_window(kind: str,arg: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let wm = manager()
+    let desk = kind == "desk"
+    if desk {
+        let n = as_num(arg)
+        if n < 1 || n > 10 || arg != "$n" { fail problem("Invalid workspace") }
+    } else if kind != "focus" || (arg != "left" && arg != "right" && arg != "up" && arg != "down") { fail problem("Invalid direction") }
+    let args: Vec<str> = []
+    if wm.is_empty() { fail problem("No desktop session") }
+    if platform() == "darwin" { args = ["ctl",if desk { "switch" } else { "focus" },arg.clone()] }
+    else if wm == "hyprctl" {
+        // Lua-configured Hyprland parses dispatch as hl.dispatch(...).
+        // Only interpolate the canonical number or direction validated above.
+        let field = if desk { "workspace" } else { "direction" }
+        let value = if desk { arg.clone() } else { prefix(arg,1) }
+        let lua = "hl.dsp.focus({ $field = \"$value\" })"
+        let result = std.sys.Process.run_status(command(wm,["dispatch",lua.clone()]))?
+        if result.status is .Code { code } && code == 0 && result.stdout.trim() == "ok" {
+            return "Window manager updated"
+        }
+        // Existing hyprlang configurations still use the named dispatchers.
+        args = ["dispatch",if desk { "workspace" } else { "movefocus" },value.clone()]
+    }
+    else if wm == "niri" {
+        let axis = if arg == "left" || arg == "right" { "column" } else { "window" }
+        args = if desk { ["msg","action","focus-workspace",arg.clone()] } else { ["msg","action","focus-$axis-$arg"] }
+    } else if wm == "swaymsg" { args = if desk { ["workspace","number",arg.clone()] } else { ["focus",arg.clone()] } }
+    else if desk { args = ["-s","${as_num(arg)-1}"] }
+    else { fail problem("Unsupported action") }
+    let response = process(wm,args)?
+    if wm == "hyprctl" && response.trim() != "ok" { fail problem("Compositor refused switch") }
+    "Window manager updated"
+}
+
+fn system_panel(root: str,op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if op == "apps" { return appsearch_page(root,"",true)? }
+    if op.starts_with("apps-") { return appsearch_page(root,unwire(op[5..op.len()])?)? }
+    if op == "power" || op.starts_with("power-") { return power_panel(root,op)? }
+    if op == "health-dependencies" { return dependencies_page(root) }
+    if op == "health" || op == "health-rollback" { return readiness_page(root,op == "health-rollback",false) }
+    if op == "workspaces" { return workspace_page()? }
+    if op == "dictation" {
+        let out = "Dictation\tHex"
+        if !available("hex") { row(mut out,"integrations","Set up Hex","Choose an integration","","","go") }
+        else {
+            row(mut out,"dictate-start","Start dictation","Use the configured Hex microphone and model","","Stop to transcribe or cancel to discard.","control")
+            row(mut out,"dictate-stop","Finish dictation","Transcribe the current recording","","","control")
+            row(mut out,"dictate-cancel","Cancel dictation","Discard the current recording","","","control")
+        }
+        return out
+    }
+    if op == "processes" || op == "maintenance" || op == "startup" { return health_page(root,op)? }
+    files_page(root,op)?
+}
+
+fn perform_control(root: str,action: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if (action.starts_with("file") || action.starts_with("copy-") || action.starts_with("open-")) && feature_off("files") { fail problem("Files disabled") }
+    if (action.starts_with("awake-") || action.starts_with("display-") || action.starts_with("extend-") || action.starts_with("pause-")) && feature_off("power") { fail problem("Power disabled") }
+    if action.starts_with("file") { return file_control(root,action)? }
+    let bridge = "$root/bin/workspace-host"
+    if action.starts_with("feature-") {
+        let fields = action.split("-")
+        if fields.len() != 3 || (fields[2] != "on" && fields[2] != "off") { fail problem("Invalid feature change") }
+        return feature_command(fields[1],fields[2])?
+    }
+    if action.starts_with("hideopencode-") {
+        let pid = action[13..action.len()]
+        if platform() != "darwin" || !power_digits(pid) || pid.len()>9 || as_num(pid)<2 { fail problem("Invalid app identity") }
+        if !job_success(power_sensor(root),["hide-opencode",pid.clone()]) { fail problem("OpenCode Dev unavailable, active or changed") }
+        return "OpenCode Dev hidden. Use Command-Tab to return."
+    }
+    if action == "refreshmap" {
+        let _ = process("$root/bin/refresh-system-map",["--apply"])?
+        return "System map refreshed"
+    }
+    if action == "stop" { return power_control(root,action)? }
+    let pair = action.split("-")
+    if pair.len() != 2 { fail problem("Invalid control") }
+    let op = pair[0].clone()
+    let value = pair[1].clone()
+    if op == "launchapp" { return appsearch_launch(root,value)? }
+    if op == "stoptags" { return search_manage(root,"tags-off",unwire(value)?)? }
+    if op == "readtags" {
+        if feature_off("search") { fail problem("Search disabled") }
+        let parts = search_consent(root,value)?
+        return search_reviewed(root,"tags-on",parts[0],parts[1])?
+    }
+    if op == "names" || op == "plaintext" || op == "codebase" || op == "scans" || op == "documents" || op == "reindex" || op == "unindex" {
+        return search_control(root,op,value)?
+    }
+    if op == "desk" || op == "focus" { return switch_window(op,value)? }
+    if op == "awake" || op == "display" || op == "extend" || op == "end" || op == "pause" { return power_control(root,action)? }
+    if op == "dictate" && (value == "start" || value == "stop" || value == "cancel") {
+        if value == "start" { let _ = process("hex",["start"])? }
+        let _ = process("hex",["dictation",value.clone()])?
+        return "Hex · $value"
+    }
+    if op == "open" || op == "copy" {
+        let path = browse_path(root,unwire(value)?)?
+        if op == "open" && !text_file(path) { fail problem("Unsupported file") }
+        let _ = process(bridge,[op.clone(),path.clone()])?
+        return if op == "copy" { "Path copied" } else { "Opened" }
+    }
+    fail problem("Unknown control")
+}

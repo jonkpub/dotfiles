@@ -1,0 +1,23 @@
+namespace workstation
+
+// Metadata only: the normal Files detail page can include text previews.
+fn window_row(rel: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if rel!="Projects" && rel!="Downloads" && !local_folder(rel) { fail problem("Unsupported location") }
+    let entry = reveal_entry("/",rel,"items")?
+    let kind = if directory(browse_path("/",rel)?) { "Folder" } else { "File" }
+    "$entry\t$kind\n"
+}
+
+fn window_rows(mode: str,input: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if feature_off("files") || !input.starts_with("/") { fail problem("Files unavailable") }
+    let rel = reveal_relative("/",input)?
+    let out = window_row(rel)?
+    if mode=="item" { return out }
+    if mode!="list" || !out.ends_with("\tFolder\n") { fail problem("Expected folder") }
+    let entries = std.sys.Fs.list(browse_path("/",rel)?)?
+    if entries.len()>4096 { fail problem("Folder too large") }
+    for e in entries {
+        if (try window_row("$rel/${e.name}")) is .Ok(line) { out.push(line) }
+    }
+    out
+}

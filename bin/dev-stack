@@ -1,111 +1,80 @@
-#!/usr/bin/env node
-import {execFileSync} from 'node:child_process'
-import {accessSync, constants} from 'node:fs'
-import {homedir} from 'node:os'
-import {delimiter, join} from 'node:path'
-import {fileURLToPath} from 'node:url'
-import {parseArgs} from 'node:util'
-import {monitor} from '../lib/monitor.mjs'
-import {inventory,provision} from '../lib/toolchain.mjs'
-import {configs,edit} from '../lib/configs.mjs'
-import {dashboard} from '../lib/dashboard.mjs'
-
-process.umask(0o077)
-const usage = `dev-stack <command> [--json]
-  doctor | status | skills | projects | opportunities
-  configs | edit NAME
-  provision [--apply] | toolchain
-  dashboard [--tab review|projects|upstreams|toolchain|config|integrations] [--focus ID] [--detail] [--text | --render FILE]
-  enroll PATH [--include FILE ...] [--apply]
-  history ID SOURCE COMMITS | unenroll ID [--apply]
-  sync [--project ID] | scan [--project ID]
-  approve SOURCE SHA | rollback SOURCE SHA
-  explain ID | resolve ID | dismiss ID | reopen ID | defer ID --days N`
-
-const planner = fileURLToPath(new URL('../.build/workstation', import.meta.url))
-const localTools = fileURLToPath(new URL('../.build/blood-bin', import.meta.url))
-const toolPath = process.env.BLOOD_SHIM_OFF==='1' ? process.env.PATH : localTools+delimiter+process.env.PATH
-const query = (...args) => execFileSync(planner, args, {encoding:'utf8'}).trimEnd()
-function tools() {
-  return query('tools').split(' ').map(name => ({
-    name,available:toolPath.split(delimiter).some(dir=>{
-      try { accessSync(join(dir,name), constants.X_OK); return true }
-      catch { return false }
-    })
-  }))
+#!/bin/zsh
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root=${0:A:h:h}
+ws=$root/.build/workstation
+[[ ${BLOOD_SHIM_OFF:-0} == 1 ]] || export PATH="$root/.build/blood-bin:$PATH"
+usage() {
+  print 'dev-stack doctor|status|skills|projects|opportunities|toolchain|configs [--json]
+  edit NAME | provision [--apply]
+  dashboard [--tab NAME] [--focus ID] [--detail] [--text]
+  enroll PATH [--include FILE ...] [--apply] | unenroll ID [--apply]
+  sync|scan [--project ID] | history ID SOURCE COMMITS
+  approve|rollback SOURCE SHA | explain|resolve|dismiss|reopen ID | defer ID --days N'
+  exit "$1"
 }
-async function doctor() {
-  const {audit} = await import('../core/policy.mjs')
-  const profiles = ['darwin','linux','omarchy'].map(name => {
-    const [, ...rows] = query('links', name).split('\n')
-    const links = rows.map(row => {
-      const [source, target] = row.split('|')
-      return {source, target}
-    })
-    return {name, links}
-  })
-  const report = {version:1,...await audit({profiles,tools:tools()})}
-  if (report.conflicts.length) process.exitCode = 1
-  return report
-}
-
-async function main() {
-  const {values,positionals:[cmd,...args]} = parseArgs({allowPositionals:true,options:{
-    detail:{type:'boolean'},tab:{type:'string'},focus:{type:'string'},include:{type:'string',multiple:true},render:{type:'string'},apply:{type:'boolean'}, json:{type:'boolean'}, text:{type:'boolean'},
-    project:{type:'string'}, days:{type:'string'}, help:{type:'boolean'}
-  }})
-  if (values.help) return console.log(usage)
-  const arity = {configs:0,edit:1,provision:0,toolchain:0,doctor:0,status:0,skills:0,projects:0,opportunities:0,dashboard:0,
-    history:3,enroll:1,unenroll:1,sync:0,scan:0,approve:2,rollback:2,explain:1,
-    resolve:1,dismiss:1,reopen:1,defer:1}
-  const flags = {detail:['dashboard'],tab:['dashboard'],focus:['dashboard'],include:['enroll'],render:['dashboard'],apply:['enroll','unenroll','provision'],days:['defer'],project:['sync','scan'],text:['dashboard']}
-  if (arity[cmd] !== args.length || Object.entries(flags).some(([key,allowed]) =>
-      key in values && !allowed.includes(cmd)) || (cmd==='defer'&&!values.days) ||
-      (cmd==='dashboard'&&(values.json || (values.render && values.text)))) {
-    console.error(usage)
-    process.exitCode = 2
-    return
-  }
-  if (cmd==='configs') return console.log(values.json ? JSON.stringify(configs()) :
-    configs().map(f=>f.title.padEnd(14)+f.badge.padEnd(12)+f.proof).join('\n'))
-  if (cmd==='edit') return edit(args[0])
-  if (cmd==='provision') {
-    const plan = provision(Boolean(values.apply))
-    return console.log(values.json ? JSON.stringify(plan) : (plan.applied?'Applied':'Preview')+' '+plan.command.join(' '))
-  }
-  if (values.apply) args.push('--apply')
-  if (values.include) args[2] = values.include
-  if (values.project) args.push(values.project)
-  if (values.days) args.push(values.days)
-  const result = cmd==='doctor' ? await doctor() : monitor(homedir(),cmd==='toolchain'?'status':cmd,args)
-  if (cmd==='dashboard' || cmd==='toolchain') {
-    const getTools = ()=>inventory(tools(),result.sources,toolPath)
-    if (cmd==='dashboard') return dashboard(result,getTools,values)
-    const rows=getTools()
-    if (values.json) return console.log(JSON.stringify({version:1,tools:rows}))
-    return console.table(rows.map(t=>({tool:t.name,installed:t.version,tap:t.formula,release:t.release,
-      pin:t.pinned,replaces:t.replacement,status:t.status,stale:t.stale})))
-  }
-  if (['sync','scan'].includes(cmd) && result.stale) process.exitCode = 1
-  const field = {projects:'projects',skills:'sources',opportunities:'findings'}[cmd]
-  const output = field ? {version:1,stale:result.stale,[field]:result[field]} : result
-  if (values.json) return console.log(JSON.stringify(output))
-  if (cmd==='doctor') {
-    console.log('Available:', result.available.join(', ') || 'none')
-    console.log('Missing:', result.missing.join(', ') || 'none')
-    console.log('Profile conflicts:', result.conflicts.join(', ') || 'none')
-  } else if ('stale' in output) {
-    if (output.stale) console.log('Snapshot incomplete or stale')
-    for (const s of output.sources || []) {
-      console.log(s.name, s.sha || 'no baseline', s.error || s.synced)
-      if (s.pending) console.log('  Review staged skills:',s.snapshot)
-    }
-    for (const p of output.projects || []) console.log(p.id,p.name,p.error || p.references+' references')
-    for (const f of output.findings || []) console.log(f.id,f.name,f.implementation,f.keyword,'\n ',f.evidence)
-    if (output.findings?.length===0) console.log('No open findings')
-  } else console.log(JSON.stringify(result,null,2))
-}
-main().catch(err=>{
-  console.error('dev-stack:',err.message)
-  process.exitCode = err.code?.startsWith?.('ERR_PARSE_ARGS') ? 2 : 1
-})
+op=${1:---help}
+case $op in
+  --help|-h) usage 0 ;;
+  doctor|status|skills|projects|opportunities|configs|provision|toolchain|dashboard|scan|sync) n=0 ;;
+  enroll|unenroll|edit|explain|resolve|dismiss|reopen|defer) n=1 ;;
+  approve|rollback) n=2 ;;
+  history) n=3 ;;
+  *) usage 2 ;;
+esac
+shift
+typeset -a args files
+json=no apply=no tab=review focus='' days='' project='' detail=no terminal=no
+while (( $# )); do
+  case "$op:$1" in
+    dashboard:--json) usage 2 ;;
+    *:--json) json=yes ;;
+    (enroll|unenroll|provision):--apply) apply=yes ;;
+    dashboard:--detail) detail=yes terminal=yes ;;
+    dashboard:--text) terminal=yes ;;
+    *:--*)
+      (( $# >= 2 )) && [[ -n $2 && $2 != --* ]] || usage 2
+      case "$op:$1" in
+        dashboard:--tab) tab=$2 ;;
+        dashboard:--focus) focus=$2 terminal=yes ;;
+        enroll:--include) files+=("$2") ;;
+        defer:--days) days=$2 ;;
+        (sync|scan):--project) project=$2 ;;
+        *) usage 2 ;;
+      esac
+      shift ;;
+    *) [[ -n $1 ]] || usage 2; args+=("$1") ;;
+  esac
+  shift
+done
+(( $#args == n )) || usage 2
+case $op in
+  defer) [[ $days == <1-999> ]] || usage 2; args+=("$days") ;;
+  enroll) args=("${args[1]:A}" "${files[@]}") ;;
+  sync|scan) if [[ -n $project ]]; then args+=("$project"); fi ;;
+  configs) if [[ $json == no ]]; then op=config; fi ;;
+  dashboard)
+    [[ $tab == (files|processes|workspaces|power|health|maintenance|startup|dictation|status|review|projects|upstreams|config|toolchain|integrations) ]] || usage 2
+    if [[ $terminal == no && ( $(uname) == Darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ) ]]; then
+      exec "$root/bin/workspace-switchblade" --open "$tab"
+    fi
+    op=$tab
+    if [[ $tab == review ]]; then
+      op=updates
+      args=("$focus")
+      if [[ $detail == yes ]]; then args+=(detail); fi
+    fi ;;
+  edit)
+    file=$("$ws" monitor "$root" config-file no no "$args[1]")
+    editor=${VISUAL:-${EDITOR:-vi}}
+    exec ${(@Q)${(z)editor}} "$file" ;;
+  provision)
+    cmd=(brew bundle install --no-upgrade --file "$root/profiles/darwin/Brewfile.anomaly")
+    if [[ $apply == yes ]]; then "$cmd[@]" >&2; fi
+    if [[ $json == yes ]]; then
+      perl -MJSON::PP -e 'print encode_json({tap=>"anomalyco/tap",applied=>shift eq "yes"?JSON::PP::true:JSON::PP::false,command=>\@ARGV,pins=>{blood=>"0.0.28",thorn=>"0.3.12"}}),"\n"' "$apply" "$cmd[@]"
+    else print -r -- "$apply $cmd"; fi
+    exit 0 ;;
+esac
+exec "$ws" monitor "$root" "$op" "$json" "$apply" "${args[@]}"

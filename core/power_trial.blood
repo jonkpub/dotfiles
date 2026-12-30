@@ -1,0 +1,59 @@
+namespace workstation
+
+// A restart may resume only the original fixed-duration comparison. Never
+// restore an inhibitor, paused trigger, lease, or arbitrary saved predicate.
+fn power_week(sessions: Vec<PowerSession>) -> Option<PowerSession> fails { std.sys.IoError } {
+    if sessions.len() > 16 { fail problem("Invalid power journal") }
+    let week: Option<PowerSession> = .None
+    let comparisons: u64 = 0
+    for item in sessions {
+        if item.mode == "compare" { comparisons += 1 }
+        if item.reason != "week" { continue }
+        if item.mode != "compare" || (item.scope != "awake" && item.scope != "display") ||
+            item.id == 0 || item.id > 9999999999999999 || item.paused || !item.active ||
+            item.started == 0 || item.started > 9999999999 || item.deadline != item.started + 604800 {
+            fail problem("Invalid comparison journal")
+        }
+        for other in sessions {
+            if other.reason != "week" && other.id == item.id { fail problem("Duplicate comparison identity") }
+        }
+        week = .Some(item.clone())
+    }
+    if week.is_some() && comparisons != 1 { fail problem("Ambiguous comparison journal") }
+    week
+}
+
+fn power_trial_row(mut out: str, report: str, now: u64) {
+    let fields = health_words(report)
+    let legacy = fields.len() == 12 && fields[11] == "legacy"
+    if fields.len() != 11 && !legacy { return }
+    let numeric: Vec<u64> = [1,3,4,5,6,7,8,9,10]
+    for i in numeric {
+        if !power_digits(fields[i]) { return }
+    }
+    let last = as_num(fields[5])
+    let deadline = as_num(fields[4])
+    let age = if last == 0 { "no timestamp" } else if last > now { "clock changed" } else { "${now-last}s ago" }
+    let remaining = if deadline > now && fields[0] != "ended" { " · ${(deadline-now+59)/60} min left" } else { "" }
+    let summary = "${fields[8]} checked · ${fields[9]} differences · ${fields[10]} unavailable"
+    let history = if legacy { " Legacy totals have no sample timestamps. The upgrade gap duration is unknown." } else { "" }
+    let duration = if legacy { "${fields[7]}s across timed gaps only" } else { "${fields[7]}s between affected samples" }
+    let detail = "Session ${fields[1]} · ${fields[2]} · Unix ${fields[3]} to $deadline. Last sample: $age. ${fields[6]} gaps · $duration. Restarts and clock changes count as gaps. Samples cannot prove continuous coverage.$history"
+    row(mut out,"week","Seven-day comparison · ${fields[0]}$remaining",summary,"${fields[6]} gaps",detail,"")
+}
+
+test "week recovery preserves identity and rejects changed deadlines and mixed comparisons" {
+    let weekly = PowerSession { id: 8, mode: "compare", scope: "display", reason: "week", started: 10, deadline: 604810 }
+    let hold = PowerSession { id: 9, scope: "awake", reason: "forever", started: 10, deadline: 0 }
+    assert (try power_week([hold.clone()])).ok().unwrap_or(.None).is_none()
+    let result = (try power_week([hold.clone(),weekly.clone()])).ok().unwrap_or(.None)
+    assert result.is_some()
+    assert (try power_week([weekly.clone(),weekly.clone()])).is_err()
+    hold.id = weekly.id
+    assert (try power_week([hold.clone(),weekly.clone()])).is_err()
+    weekly.paused = true
+    assert (try power_week([weekly.clone()])).is_err()
+    weekly.paused = false
+    weekly.deadline += 1
+    assert (try power_week([weekly.clone()])).is_err()
+}

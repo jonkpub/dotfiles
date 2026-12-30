@@ -1,0 +1,147 @@
+namespace workstation
+
+// One process snapshot per refresh, never full arguments or a resident sampler.
+// CPU is in tenths of one logical CPU, RSS in KiB (shared pages can repeat).
+@derive(Copy)
+struct ResourceGroup { count: u64 = 0, cpu: u64 = 0, rss: u64 = 0 }
+
+fn resource_group(name: str) -> str {
+    let parts = name.split("/")
+    let leaf = std.text.lower(parts[parts.len()-1])
+    if leaf == "workstation" || leaf == "workspace-assertion" || leaf == "workspace-file-io" ||
+        leaf == "search-watch" || leaf == "search-extract" || leaf == "search-tags" ||
+        leaf == "workspace-notes" || leaf == "workspace-reveal" || leaf == "workspace-display" ||
+        leaf == "workspace-window" || leaf == "workspace-appsearch" || leaf == "workspace-cloud-index" ||
+        leaf == "workspace-transitions" { return "Blood" }
+    if leaf == "switchblade" || leaf == "spaceman-agent" { return "Launcher and spaces" }
+    if cloud_service(leaf) { return leaf }
+    if leaf.starts_with("opencode-browser") || leaf == "opencode-browse" { return "OpenCode browser" }
+    if leaf == "opencode" || leaf.starts_with("opencode-") || leaf == "opencode dev" { return "OpenCode app and CLI" }
+    if leaf == "mds" || leaf == "mds_stores" || leaf.starts_with("mdworker") || leaf == "corespotlightd" || leaf == "spotlight" { return "Spotlight" }
+    if leaf == "amphetamine" || leaf == "finder" { return "Finder and Amphetamine" }
+    ""
+}
+
+fn add_resource(mut groups: Map<str,ResourceGroup>, key: str, cpu: u64, rss: u64) {
+    let r = groups.get_cloned(key) ?? ResourceGroup {}
+    groups.insert(key.clone(),ResourceGroup { count:r.count+1, cpu:r.cpu+cpu, rss:r.rss+rss })
+}
+
+fn resource_groups(input: str) -> Map<str,ResourceGroup> {
+    let groups = Map.new<str,ResourceGroup>()
+    for line in input.lines() {
+        let words = health_words(line)
+        if words.len() < 3 { continue }
+        let name = ""
+        for i in 2..words.len() { if i > 2 { name.push(" ") }; name.push(words[i]) }
+        let group = resource_group(name)
+        if group.is_empty() { continue }
+        let v = std.text.replace(words[0],",",".").split(".")
+        if v.is_empty() || v[0].len() > 6 || !power_digits(v[0]) || !power_digits(words[1]) || words[1].len() > 12 { continue }
+        let decimal = if v.len() == 2 && power_digits(v[1]) { as_num(v[1][0..1]) } else { 0 }
+        let cpu = as_num(v[0])*10+decimal
+        let rss = as_num(words[1])
+        add_resource(mut groups,group,cpu,rss)
+        if cloud_service(group) {
+            add_resource(mut groups,"Cloud providers",cpu,rss)
+        }
+    }
+    move groups
+}
+
+fn resource_snapshot() -> Map<str,ResourceGroup> needs { std.sys.Process } {
+    resource_groups(health_run("ps",["-A","-o","pcpu=","-o","rss=","-o","comm="]))
+}
+
+fn resource_names() -> Vec<str> {
+    ["Blood","Launcher and spaces","Finder and Amphetamine","Spotlight","Cloud providers","OpenCode browser","OpenCode app and CLI"]
+}
+
+fn resource_sample(count: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if count < 1 || count > 120 { fail problem("Sample count must be 1 to 120") }
+    std.sys.Stdio.write_out("sample\tunix_ms\tgroup\tprocesses\tcpu_percent\trss_kib\n")?
+    for i in 0..count {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(1000)) }
+        let time = millis_now()
+        let groups = resource_snapshot()
+        for name in resource_names() {
+            if groups.get_cloned(name) is .Some(r) {
+                std.sys.Stdio.write_out("${i+1}\t$time\t$name\t${r.count}\t${r.cpu/10}.${r.cpu%10}\t${r.rss}\n")?
+            }
+        }
+    }
+}
+
+fn fallback_note(name: str) -> str {
+    if name == "power" { return "Check remaining timers and recreate required conditions in your usual power app. End Blood sessions separately." }
+    if name == "files" { return "Finish active transfers and undo pending moves before pausing. Use your system file manager." }
+    "Stop any foreground watcher first. Pausing preserves the local catalog. Use system search."
+}
+
+fn readiness_page(root: str, preview: bool, live: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let os = platform()
+    let out = if preview { "Rollback preview\tBlood features only" } else { "System Health\t$os" }
+    if preview {
+        row(mut out,"health","Back to System Health","No OS services or login items are changed","","Pause one feature at a time. Use the same control to resume.","go")
+        for name in ["power","files","search"] {
+            let paused = feature_off(name)
+            let action = if paused { "Resume" } else { "Pause" }
+            let mode = if paused { "on" } else { "off" }
+            let detail = if paused { "Re-enable Blood $name without changing system settings." } else { fallback_note(name) }
+            row(mut out,"feature-$name-$mode","$action Blood $name",detail,"Confirm","workspace feature $name $mode","control")
+        }
+        return out
+    }
+    let source = if live { "Authenticated service" } else { "Local CLI · service not probed" }
+    row(mut out,"checked",source,timestamp(),"Checked now","This page samples resources on request. The date records the current check only.","")
+    let catalog = (try search_manage(root,"status","")).ok() ?? "Catalog unavailable"
+    let stats = health_words(health_run("$root/bin/workspace-host",["power-stats"]))
+    let summary = if stats.len() == 6 && power_digits(stats[1]) && power_digits(stats[2]) && power_digits(stats[3]) && power_digits(stats[4]) {
+        "${stats[1]} sessions · ${stats[2]} comparisons · ${stats[3]} mismatches · ${stats[4]} unavailable"
+    } else { "Session data unavailable" }
+    for name in ["power","files","search"] {
+        let state = if feature_off(name) { "Paused" } else { "Enabled" }
+        let detail = if name == "power" { "Check physical sleep, wake, battery, lid and seven days of comparisons." }
+            else if name == "files" { "Verify system Trash, external Reveal, file providers, desktop and recovery." }
+            else { "Check application metadata clients, ranking, event recovery and access revocation." }
+        if name == "power" { row(mut out,"gate-power","Blood power",summary,state,"Keep fallback active. $detail","") }
+        else if name == "search" { row(mut out,"gate-search","Blood search",catalog,state,"Keep fallback active. $detail","") }
+        else { row(mut out,"gate-files","Blood files","System file manager still required",state,"Keep fallback active. $detail","") }
+    }
+    row(mut out,"health-rollback","Preview rollback","Review dependencies and pause or resume one feature","","No automatic cutover","go")
+    row(mut out,"health-dependencies","Desktop dependencies","Check system services and local helpers","","Run read-only availability checks","go")
+    let groups = resource_snapshot()
+    let i: u64 = 0
+    for name in resource_names() {
+        if groups.get_cloned(name) is .Some(r) {
+            let summary = "${r.count} processes · ${r.rss/1024} MiB RSS"
+            let detail = "Grouped by process name. ps reports CPU over a platform-specific interval. Shared memory can be counted twice."
+            if name == "Cloud providers" {
+                detail = "$summary. Other apps also use these services. Run workspace health --cloud-index for indexing counters on Mac."
+                summary = cloud_breakdown(groups)
+            }
+            if name == "OpenCode browser" {
+                let state = cpu_visibility(root)
+                detail = "OpenCode Dev: $state. No tab contents collected. Compare CPU time with workspace health --interval 60."
+            }
+            row(mut out,"resource-$i",name,summary,"${r.cpu/10}.${r.cpu%10}% CPU",detail,"")
+            i += 1
+        }
+    }
+    if i == 0 { row(mut out,"no-stats","Resource readings unavailable","No matching processes or ps unavailable","","","") }
+    if platform() == "darwin" && groups.contains("OpenCode browser") {
+        let pid = health_run(power_sensor(root),["opencode-window"]).trim()
+        if power_digits(pid) && pid.len() <= 9 {
+            row(mut out,"hideopencode-$pid","Hide inactive OpenCode Dev","Keep sessions running","Confirm","Background rendering may continue. Restore with Command-Tab or the Dock.","control")
+        }
+    }
+    health_links(mut out,"health")
+    out
+}
+
+test "resource summaries group browser helpers separately and omit unknown programs" {
+    let g = resource_groups("  2.5 1024 /bin/workstation\n3,7 2000 /app/opencode-browser-engine Helper (Renderer)\n0.3 21 opencode-cli\n5.0 88 bird\n2.1 10 cloudd\n0.5 2 private-name")
+    assert g.len() == 6
+    assert (g.get_cloned("Cloud providers") ?? ResourceGroup {}).cpu == 71
+    assert (g.get_cloned("OpenCode browser") ?? ResourceGroup {}).rss == 2000
+}

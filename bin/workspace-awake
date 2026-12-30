@@ -1,0 +1,64 @@
+#!/bin/zsh
+# Execute local argv only. The owner sees a scope and wrapper PID, never argv.
+emulate -LR zsh
+setopt nounset pipefail
+root=${0:A:h:h}
+host=$root/bin/workspace-host
+ws=$root/.build/workstation
+scope=awake
+usage() { print -u2 'Usage: workspace awake [--display] -- COMMAND [ARG...]'; }
+if [[ ${1:-} == --display ]]; then scope=display; shift; fi
+case ${1:-} in
+  --) shift ;;
+  --help|-h) usage; exit 0 ;;
+  -*) usage; exit 2 ;;
+esac
+[[ -n ${1:-} ]] || { usage; exit 2; }
+
+# Do not race concurrent leases by listing sessions to find our ID.
+lease=''
+child=''
+pending=''
+interrupted=0
+forward_signal() {
+  interrupted=$2
+  pending=$1
+  if [[ -n $child ]]; then kill -s "$1" "$child" 2>/dev/null || true; fi
+}
+release_lease() {
+  trap '' INT HUP TERM QUIT
+  if [[ -n $lease ]]; then
+    "$host" rpc "$ws" "end-$lease" </dev/null >/dev/null ||
+      print -u2 'Power session already ended or unavailable. Check workspace power --text.'
+  fi
+}
+trap release_lease EXIT
+trap 'forward_signal HUP 129' HUP
+trap 'forward_signal INT 130' INT
+trap 'forward_signal QUIT 131' QUIT
+trap 'forward_signal TERM 143' TERM
+if ! granted=$("$host" rpc-id "$ws" "$scope-ownerz$$" </dev/null) ||
+    [[ ${#granted} -gt 20 || $granted != <1-> ]]; then
+  print -u2 'Sleep prevention was not granted. Command not started.'
+  exit 125
+fi
+lease=$granted
+if [[ -n $pending ]]; then exit "$interrupted"; fi
+
+# Force stdin inheritance even with job control disabled. Reset async job
+# signal dispositions before exec so Ctrl-C works in terminal commands.
+(
+  trap - INT HUP TERM QUIT EXIT
+  exec -- "$@"
+) <&0 &
+child=$!
+if [[ -n $pending ]]; then forward_signal "$pending" "$interrupted"; fi
+while true; do
+  interrupted=0
+  wait "$child"
+  result=$?
+  # A signal can interrupt wait before the child finishes its own cleanup.
+  if (( interrupted )) && kill -0 "$child" 2>/dev/null; then continue; fi
+  child=''
+  exit "$result"
+done

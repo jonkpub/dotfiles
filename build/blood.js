@@ -1,15 +1,15 @@
-// Thorn 0.3.12. Use the public binary until the registry carries Blood 0.0.26.
+// Thorn 0.3.12. Use the public binary until the registry carries Blood 0.0.28.
 const mac = thorn.platform === "darwin-arm64"
 const sysroot = mac ? [] : [thorn.import("./clang.js")]
 export default thorn.build({
   name: "workstation-blood",
-  version: "0.0.26",
+  version: "0.0.28",
   requires: sysroot,
   source: {
-    url: "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-" +
+    url: "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-" +
       (mac ? "macos-arm64" : "linux-x86_64") + ".tar.gz",
-    sha256: mac ? "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
-                : "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6",
+    sha256: mac ? "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
+                : "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b",
     strip: 0,
   },
   script: `

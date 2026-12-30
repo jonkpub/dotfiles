@@ -11,6 +11,7 @@ git
 git-lfs
 gitui
 ripgrep
+sqlite3
 starship
 tmux
 yazi

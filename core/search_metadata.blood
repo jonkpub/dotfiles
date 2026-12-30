@@ -1,0 +1,182 @@
+namespace workstation
+
+// Store only consent. Native tags never enter the catalog or the local label
+// table. Bind consent to the same directory identity as the original approval.
+fn metadata_schema() -> str {
+    "CREATE TABLE IF NOT EXISTS metadata_grants(scope TEXT PRIMARY KEY,identity TEXT NOT NULL) WITHOUT ROWID; "
+}
+
+fn metadata_permission(root: str,file: str,enable: bool,scope: str,reviewed: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let key = search_literal(scope)
+    if !enable {
+        let _ = sql(file,"PRAGMA secure_delete=ON; BEGIN IMMEDIATE; ${metadata_schema()}DELETE FROM metadata_grants WHERE scope=$key; COMMIT;",true)?
+        return "Filesystem tags disabled"
+    }
+    let identity = search_scope_id(root,scope)
+    if identity.is_empty() || (!reviewed.is_empty() && reviewed!=identity) || !search_guarded(file)? ||
+        sql(file,"SELECT identity FROM approved JOIN scopes ON path=rel WHERE path=$key AND content IN (0,1,2,3,4);",false)? != identity {
+        fail problem("Approve this search location first")
+    }
+    if !search_access(root,[search_path(root,scope)?])?[0] { fail problem("Unavailable folder") }
+    if search_scope_id(root,scope) != identity { fail problem("Search location changed") }
+    let _ = sql(file,"BEGIN IMMEDIATE; ${metadata_schema()}INSERT OR REPLACE INTO metadata_grants VALUES($key,${search_literal(identity)}); COMMIT;",true)?
+    "Filesystem tags enabled for this folder. Use tag:LABEL in Files."
+}
+
+fn metadata_term(term: str) -> bool {
+    if term.is_empty() || term.len() > 116 || search_sensitive(term) { return false }
+    for i in 0..term.len() { if term.byte(i) < 32 || term.byte(i) == 127 { return false } }
+    true
+}
+
+fn metadata_run(adapter: str,args: Vec<str>,request: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command(adapter,args)
+    cmd.timeout_ns = 5000000000
+    let child = std.sys.spawn_stdin(cmd)?
+    if (try child.write_all(std.bytes.of_str(request))) is .Err(e) { child.abort(); fail e }
+    let result = child.close()?
+    if result.timed_out || !(result.status is .Code { code } && code == 0) { fail problem("File metadata unavailable") }
+    result.stdout
+}
+
+// Only request metadata for current, previously indexed files. The adapter
+// reopens each component without following links and verifies the snapshot
+// before and after fgetxattr. Neither terms nor filenames travel in argv.
+fn metadata_matches(root: str,file: str,term: str,mut out: str,mut shown: Set<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("$file.lock",.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock,.SharedNonBlocking)?
+    let grants = sql(file,"SELECT hex(scope),g.identity FROM metadata_grants g JOIN scopes ON scope=rel JOIN approved a ON scope=path AND g.identity=a.identity WHERE content IN (0,1,2,3,4) ORDER BY scope;",false)?
+    for grant in grants.lines() {
+        let pair = grant.split("|")
+        if pair.len() != 2 || pair[1].is_empty() { continue }
+        let scope = unwire(pair[0])?
+        if search_scope_id(root,scope) != pair[1] { continue }
+        let base = search_path(root,scope)?
+        if base.contains("\n") || base.contains("\0") || base.len() >= 4095 { continue }
+        let request = "$base\n${pair[1]}\n$term\n"
+        let files: Vec<str> = []
+        let signatures: Vec<str> = []
+        let rows = sql(file,"SELECT hex(rel),${search_file_sig()} FROM catalog WHERE scope=${search_literal(scope)} ORDER BY modified DESC,rel LIMIT 20000;",false)?
+        for row in rows.lines() {
+            let fields = row.split("|")
+            if fields.len() != 2 || fields[1].len() > 160 || fields[1].contains("\t") || fields[1].contains("\0") { continue }
+            let rel = unwire(fields[0])?
+            if !rel.starts_with("$scope/") || !search_allowed(rel) || shown.contains(rel) { continue }
+            request.push("${fields[1]}\t${rel[scope.len()+1..rel.len()]}\n")
+            files.push(rel.clone())
+            signatures.push(fields[1].clone())
+        }
+        if files.is_empty() { continue }
+        let adapter = "$root/.build/search-tags"
+        if !regular(adapter) { fail problem("Run bin/build-search-tags first") }
+        let matches = metadata_run(adapter,[],request)?
+        if search_scope_id(root,scope) != pair[1] { continue }
+        for line in matches.lines() {
+            let i = (try std.num.parse_u64(line)).ok() ?? continue
+            if i >= files.len() { continue }
+            let path = (try search_path(root,files[i])).ok() ?? continue
+            let st = (try std.sys.Fs.lstat(path)).ok() ?? continue
+            if !(st.kind is .File) || st.nlink != 1 || search_signature(st) != signatures[i] { continue }
+            if shown.insert(files[i].clone()) { file_row(mut out,files[i],false) }
+            if shown.len() >= 80 { return }
+        }
+    }
+}
+
+test "metadata tag terms cannot inject protocol lines" {
+    assert metadata_term("Project review")
+    assert !metadata_term("review\n0")
+    assert !metadata_term("review\tfile")
+    assert !metadata_term("password=fixture")
+}
+
+// A missing/malformed flags answer is never permission to open a file.
+fn search_resident(flags: str) -> bool {
+    let bits = (try std.num.parse_u64(flags)).ok() ?? return false
+    (bits & 1073741824) == 0
+}
+
+priv fn search_check_path(path: str) fails { std.sys.IoError } {
+    if path.contains("\n") || path.contains("\0") || path.len() >= 4095 { fail problem("Unsafe path") }
+}
+
+// The native walk checks ancestor ACLs and residency. A leaf-only stat
+// cannot substitute for it when a build is incomplete.
+fn search_access(root: str,paths: Vec<str>) -> Vec<bool> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let allowed: Vec<bool> = []
+    if paths.is_empty() { return allowed }
+    let adapter = "$root/.build/search-tags"
+    if root.is_empty() || !regular(adapter) { fail problem("Run bin/build-search-tags first") }
+    let request = ""
+    for path in paths {
+        search_check_path(path)?
+        request.push("$path\n")
+    }
+    for answer in metadata_run(adapter,["--check"],request)?.lines() {
+        if answer != "0" && answer != "1" { fail problem("Invalid access check") }
+        allowed.push(answer == "1")
+    }
+    if allowed.len() != paths.len() { fail problem("Incomplete metadata") }
+    allowed
+}
+
+// Fresh content checks share only a process, never a decision or directory fd.
+// Exactly one request is outstanding. Number replies to reject stale frames.
+priv fn search_check_reply(mut child: std.sys.PipeChild,path: str,ordinal: u64) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(std.bytes.of_str("$path\n"))?
+    let yes = "$ordinal:1\n"
+    let reply = std.bytes.Bytes.new()
+    while reply.len() < yes.len() {
+        if child.read_within(mut reply,5000000000)? == 0 { fail problem("Incomplete access check") }
+    }
+    let answer = (try reply.to_str()).ok() ?? ""
+    if answer == yes { return true }
+    if answer == "$ordinal:0\n" { return false }
+    fail problem("Invalid access check")
+}
+
+fn search_content_access(root: str,path: str,mut ordinal: u64,mut pending: Vec<std.sys.PipeChild>) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if pending.is_empty_linear() {
+        let adapter = "$root/.build/search-tags"
+        if root.is_empty() || !regular(adapter) { fail problem("Run bin/build-search-tags first") }
+        let cmd = command(adapter,["--check-stream"])
+        cmd.timeout_ns = 125000000000
+        pending.push_linear(std.sys.spawn_stdin(cmd)?)
+    }
+    search_check_path(path)?
+    let child = pending.pop_linear() catch { NotFound {} => fail problem("Missing access helper") }
+    let result = try search_check_reply(mut child,path,ordinal)
+    ordinal += 1
+    pending.push_linear(move child)
+    if result is .Err(e) { fail e.clone() }
+    result.ok() ?? false
+}
+
+fn search_check_finish(mut pending: Vec<std.sys.PipeChild>) needs { std.sys.Process } fails { std.sys.IoError } {
+    if pending.is_empty_linear() { return }
+    let child = pending.pop_linear() catch { NotFound {} => fail problem("Missing access helper") }
+    child.close_stdin()
+    let extra = std.bytes.Bytes.new()
+    if ((try child.read_within(mut extra,5000000000)).ok() ?? 1) != 0 {
+        child.abort()
+        fail problem("Unexpected access helper output")
+    }
+    let result = child.close()?
+    if result.timed_out || !result.stdout.is_empty() || !(result.status is .Code { code } && code == 0) {
+        fail problem("Access helper failed")
+    }
+}
+
+fn search_snapshot(path: str,sig: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    st.kind is .File && st.nlink == 1 && (st.mode & 292) != 0 && search_signature(st) == sig
+}
+
+test "evicted and unknown metadata are unavailable" {
+    assert !search_resident("1073741824")
+    assert !search_resident("1073741825")
+    assert !search_resident("")
+    assert !search_resident("unknown")
+    assert search_resident("0")
+}

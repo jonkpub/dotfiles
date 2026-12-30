@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ['.github/workflows/blood-release-pin.yml', '.github/workflows/environment-profiles.yml', 'environments/test-*.sh', 'environments/test_candidate_gate.py', 'bin/build-blood-tools', 'tools.js', 'build/blood.js', 'project.js', 'core/SHA256SUMS']
+    paths: ['.github/workflows/blood-release-pin.yml', 'environments/**', 'bin/**', 'core/**', 'skills/**', 'AGENTS.md', 'tools.js', 'build/blood.js', 'project.js']
 permissions:
   contents: read
 concurrency:
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.validate_only)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ (github.event_name == 'pull_request' || inputs.validate_only) && github.ref || 'refs/heads/dev' }}
           persist-credentials: false
       - name: Discover and pin stable release
         id: refresh
@@ -49,11 +50,7 @@ jobs:
           VALIDATE_ONLY: ${{ inputs.validate_only }}
       - name: Install test tools
         if: steps.refresh.outputs.check == 'true'
-        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        if: steps.refresh.outputs.check == 'true'
-        with:
-          node-version: 24
+        run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3 fd-find procps poppler-utils tesseract-ocr tesseract-ocr-eng fonts-liberation libglib2.0-dev libglib2.0-bin dbus-daemon
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
         run: |
@@ -64,30 +61,31 @@ jobs:
             blood --version
             [[ $(blood --version) == "blood $NEW_BLOOD "* ]]
             if [[ "$OLD_BLOOD" != "$NEW_BLOOD" ]]; then
-              for dir in core dashboard; do
-                (cd "$dir"; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
-              done
-              (cd dashboard; blood pkg update; blood check)
+              (cd core; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
             fi
             bin/build-core
             bin/build-blood-tools
-            stage=$(mktemp -d "$PWD/.build/dashboard.XXXXXXXX")
-            trap '\''rm -rf -- "$stage"'\'' EXIT
-            bin/stage-dashboard "$stage"
-            (cd "$stage"; blood check app; blood test app; blood build dashboard.main -o ../dashboard)
           '
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
+      - name: Build the Switchblade plugin with authenticated release discovery
+        if: steps.refresh.outputs.check == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/build-switchblade
+      - name: Check the local service and workstation setup
+        if: steps.refresh.outputs.check == 'true'
+        run: |
+          bin/workspace switchblade --preview
+          bin/dev-stack doctor --json
           python3 -m unittest discover -s environments -p 'test_*.py'
           export TMPDIR="${TMPDIR:-/tmp}"
-          for suite in tests/*.zsh; do zsh "$suite"; done
+          for suite in tests/*.zsh; do echo "Running $suite"; zsh "$suite"; done
           python3 - <<'PY'
           import sys, subprocess
           sys.path.insert(0,"environments")
           from refresh_blood_pin import FILES
-          allowed=set(FILES)|{"core/SHA256SUMS","dashboard/package.lock","dashboard/package.blood"}
+          allowed=set(FILES)|{"core/SHA256SUMS","core/BLOOD_HISTORY_SHA256SUMS"}
           changed=set(subprocess.check_output(["git","diff","--name-only"],text=True).splitlines())
-          allowed |= {p for p in subprocess.check_output(["git","ls-files","core","dashboard"],text=True).splitlines() if p.endswith(".blood")}
+          allowed |= {p for p in subprocess.check_output(["git","ls-files","core"],text=True).splitlines() if p.endswith(".blood")}
           assert changed <= allowed, changed-allowed
           PY
           git diff --check
@@ -117,7 +115,7 @@ jobs:
           EXPECTED: ${{ needs.validate.outputs.expected }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
+          sudo apt-get install -y --no-install-recommends clang lld zsh perl build-essential curl git sqlite3 ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
           bash environments/test-clean-home.sh "$EXPECTED" "$RUNNER_TEMP/blood-pin.patch"
   macos-stack:
     needs: validate
@@ -133,9 +131,6 @@ jobs:
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24
       - name: Build and test actual candidate using Thorn
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
@@ -153,6 +148,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -161,7 +157,7 @@ jobs:
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}
-      - name: Publish validated pin (no force push)
+      - name: Open validated candidate against dev (never push stable)
         run: |
           git apply --check "$RUNNER_TEMP/blood-pin.patch"
           git apply "$RUNNER_TEMP/blood-pin.patch"
@@ -170,8 +166,8 @@ jobs:
           import sys, subprocess
           sys.path.insert(0,"environments")
           from refresh_blood_pin import FILES
-          allowed=set(FILES)|{"core/SHA256SUMS","dashboard/package.lock","dashboard/package.blood"}
-          allowed |= {p for p in subprocess.check_output(["git","ls-files","core","dashboard"],text=True).splitlines() if p.endswith(".blood")}
+          allowed=set(FILES)|{"core/SHA256SUMS","core/BLOOD_HISTORY_SHA256SUMS"}
+          allowed |= {p for p in subprocess.check_output(["git","ls-files","core"],text=True).splitlines() if p.endswith(".blood")}
           changes=subprocess.check_output(["git","diff","--name-status"],text=True).splitlines()
           assert changes and all(line.startswith("M\t") and line[2:] in allowed for line in changes),changes
           assert not subprocess.check_output(["git","diff","--summary"],text=True)
@@ -182,4 +178,30 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -u
           git commit -m 'Refresh Blood stable release pin after compatibility checks'
-          git push origin HEAD:main
+          version=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base=$(git rev-parse HEAD^)
+          [[ "$(git ls-remote origin refs/heads/dev | cut -f1)" == "$base" ]] || {
+            echo 'dev advanced during validation; retry from the new base' >&2
+            exit 1
+          }
+          branch="automation/blood-v$version"
+          existing=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          if [[ -n "$existing" ]]; then
+            git fetch --no-tags origin "refs/heads/$branch"
+            [[ "$(git rev-parse FETCH_HEAD)" == "$existing" &&                "$(git rev-parse FETCH_HEAD^)" == "$base" &&                "$(git rev-parse FETCH_HEAD^{tree})" == "$(git rev-parse HEAD^{tree})" ]] || {
+              echo 'Existing candidate differs; review it without overwriting.' >&2
+              exit 1
+            }
+            if [[ "$(gh pr list --state open --base dev --head "$branch" --json number --jq length)" != 0 ]]; then
+              echo "Already has an open candidate PR."
+              exit 0
+            fi
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base dev --head "$branch" \
+            --title "Refresh Blood $version" \
+            --body "Exact candidate patch passed Linux, clean-home and macOS release gates. Review this dev candidate independently before squashing; no stable or deployment mutation."
+        env:
+          GH_TOKEN: ${{ github.token }}

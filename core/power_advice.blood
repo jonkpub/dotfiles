@@ -1,0 +1,75 @@
+namespace workstation
+
+priv fn power_sample_number(value: str, limit: u64) -> Option<u64> {
+    if value.len() > 5 || !power_digits(value) { return .None }
+    let n = as_num(value)
+    if n > limit { return .None }
+    .Some(n)
+}
+
+priv fn power_snapshot(fields: Vec<str>) -> str {
+    if fields.len() != 3 { return "Power supply unavailable" }
+    let title = match fields[0] {
+        "ac" => "External power"
+        "battery" => "On battery"
+        _ => "Power supply unavailable"
+    }
+    if power_sample_number(fields[1],100) is .Some(percent) {
+        title.push(" · $percent% charged")
+    } else {
+        title.push(" · Charge unavailable")
+    }
+    if fields[0] == "battery" {
+        if power_sample_number(fields[2],10080) is .Some(minutes) && minutes > 0 {
+            title.push(" · ~$minutes min to empty (OS estimate)")
+        }
+    }
+    title
+}
+
+priv fn power_guidance(fields: Vec<str>) -> str {
+    if fields.len() == 3 {
+        if fields[0] == "ac" { return "" }
+        if fields[0] == "battery" {
+            if power_sample_number(fields[1],100) is .Some(percent) && percent <= 20 {
+                return "Save work and plug in soon. "
+            }
+            return "Plug in for longer work. "
+        }
+    }
+    "Check the power connection. "
+}
+
+priv fn power_tip(display: bool, disk: bool, indefinite: bool) -> str {
+    if disk { return "End the disk request after transfers finish; use System for other work." }
+    if display { return "If the screen can sleep, start System for 15 minutes, then end the display request." }
+    if indefinite { return "For a fixed stop, start System for 15 minutes, then end the open-ended request." }
+    "End the session when work finishes to allow idle sleep."
+}
+
+fn power_advice(mut out: str, bridge: str, items: Vec<PowerSession>) needs { std.sys.Process } {
+    let active = false
+    let display = false
+    let disk = false
+    let indefinite = false
+    for item in items {
+        if !item.active || item.paused || item.mode == "compare" { continue }
+        active = true
+        display = display || item.scope == "display"
+        disk = disk || item.mode == "drive"
+        indefinite = indefinite || item.reason == "forever"
+    }
+    if !active { return }
+    let fields = health_words(health_run(bridge,["power-supply"]))
+    let tip = power_guidance(fields)
+    tip.push(power_tip(display,disk,indefinite))
+    row(mut out,"energy",power_snapshot(fields),tip,"Snapshot","Read only. Reopen Power for a fresh sample.","")
+}
+
+test "power snapshot bounds and suppresses untrusted fields" {
+    assert power_snapshot(health_words("battery 0 1")) == "On battery · 0% charged · ~1 min to empty (OS estimate)"
+    assert power_snapshot(health_words("ac 100 99")) == "External power · 100% charged"
+    assert power_snapshot(health_words("battery 101 999999999999999999999")) == "On battery · Charge unavailable"
+    assert power_snapshot(health_words("secret - -")) == "Power supply unavailable · Charge unavailable"
+    assert power_snapshot(health_words("")).contains("unavailable")
+}

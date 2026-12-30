@@ -1,0 +1,67 @@
+namespace workstation
+
+// Search results carry metadata, never document text. A selection is bound
+// to both the catalog snapshot and the approved folder's filesystem identity.
+priv fn preview_stamp(rel: str,scope: str,identity: str,sig: str) -> str {
+    sha("$rel\0$scope\0$identity\0$sig")
+}
+
+fn preview_row(mut out: str,rel: str,scope: str,identity: str,info: std.sys.Stat,indexed: bool) {
+    let parts = rel.split("/")
+    let name = parts[parts.len()-1].clone()
+    let stamp = preview_stamp(rel,scope,identity,search_signature(info))
+    let kind = if indexed { "indexed" }
+        else if text_file(std.text.lower(name)) && info.len <= 65536 { "ask" }
+        else { "metadata" }
+    let meta = "preview|$stamp|${info.len}|${std.time.format_rfc3339(info.modified)}|$kind"
+    row(mut out,"browse-0-${wire(rel)}",name,rel,"File",meta,"go")
+}
+
+fn preview_key(id: str) -> bool {
+    let f = id.split("-")
+    f.len() == 2 && f[0].len() == 64 && std.enc.is_lower_hex(f[0]) &&
+        f[1].len() >= 2 && f[1].len() <= 448 && f[1].len()%2 == 0 && std.enc.is_lower_hex(f[1])
+}
+
+fn preview_file(root: str,id: str,explicit: bool)
+    -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    if !preview_key(id) || feature_off("files") || feature_off("search") { fail problem("Preview unavailable") }
+    let f = id.split("-")
+    let rel = unwire(f[1])?
+    if !search_allowed(rel) { fail problem("Private file") }
+    let db = search_store(false)?
+    // GET can return only a prefix of text already in the index under the
+    // current grant. No extraction, OCR, or file content reads on selection.
+    let body = if explicit { "''" } else { "CASE WHEN ${search_body_granted()} THEN hex(substr(body,1,420)) ELSE '' END" }
+    let query = "SELECT hex(scope),approved.identity,${search_file_sig()},$body FROM catalog JOIN approved ON approved.path=scope JOIN scopes ON scopes.rel=scope WHERE catalog.rel=${search_literal(rel)} AND scopes.content IN (0,1,2,3,4) AND substr(catalog.rel,1,length(scope)+1)=scope||'/';"
+    let record = sql(db,query,false)?
+    let fields = record.split("|")
+    if fields.len() != 4 || fields[1].is_empty() { fail problem("No longer indexed") }
+    let scope = unwire(fields[0])?
+    let sig = fields[2].clone()
+    if f[0] != preview_stamp(rel,scope,fields[1],sig) || search_scope_id(root,scope) != fields[1] {
+        fail problem("Search again")
+    }
+    let path = search_path(root,rel)?
+    if explicit && !text_file(std.text.lower(rel)) { fail problem("Unsupported preview") }
+    let text = search_read_scoped(root,path,sig,explicit,"")?
+    // The access adapter and file read can race a scope removal, grant
+    // downgrade or watcher update. Recheck the exact record before display.
+    if sql(db,query,false)? != record || feature_off("files") || feature_off("search") ||
+        search_scope_id(root,scope) != fields[1] || !search_snapshot(path,sig) { fail problem("File changed") }
+    if !explicit {
+        if fields[3].is_empty() { return "Unavailable" }
+        text = unwire(fields[3])?
+    }
+    if text.trim().is_empty() || text.contains("\0") || search_sensitive(text) { return "Unavailable" }
+    "Preview\t${cell(prefix(text.trim(),420))}"
+}
+
+test "preview keys are bounded and bind a single snapshot" {
+    let stamp = preview_stamp("Projects/a","Projects","dev:1","v1")
+    assert preview_key("$stamp-6162")
+    assert !preview_key("$stamp-6") && !preview_key("$stamp-6162-00")
+    assert !preview_key("$stamp-zz") && !preview_key("1234-6162")
+    assert stamp != preview_stamp("Projects/a","Projects","dev:2","v1")
+    assert stamp != preview_stamp("Projects/a","Projects","dev:1","v2")
+}

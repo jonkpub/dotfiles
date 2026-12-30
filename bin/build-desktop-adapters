@@ -1,0 +1,34 @@
+#!/bin/zsh
+# Use staged outputs so a rebuild never truncates an active helper.
+emulate -LR zsh
+setopt errexit nounset pipefail
+cd "${0:A:h:h}"
+[[ ! -L .build ]] || exit 1
+mkdir -p .build
+stage=$(mktemp -d .build/adapters.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+file_flags=()
+if [[ $OSTYPE == darwin* ]]; then file_flags=(-x objective-c -framework Foundation); fi
+"${CC:-cc}" -O2 -Wall -Wextra "${file_flags[@]}" native/workspace-file-io.c -o "$stage/workspace-file-io"
+"${CC:-cc}" -O2 -Wall -Wextra native/workspace-notes.c -o "$stage/workspace-notes"
+if [[ $OSTYPE == darwin* ]]; then
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-cloud-index.c -o "$stage/workspace-cloud-index"
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-transitions.c -o "$stage/workspace-transitions"
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-drive.c -framework DiskArbitration \
+    -framework IOKit -framework CoreFoundation -o "$stage/workspace-drive"
+  "${CC:-cc}" -O2 -Wall -Wextra -x objective-c -fobjc-arc native/workspace-appsearch.c \
+    -framework AppKit -o "$stage/workspace-appsearch"
+  "${CC:-cc}" -O2 -Wall -Wextra -x objective-c native/workspace-assertion.c -o "$stage/workspace-assertion" \
+    -framework IOKit -framework CoreFoundation -framework CoreGraphics -framework CoreAudio -framework AppKit
+elif command -v pkg-config >/dev/null && pkg-config --exists gio-unix-2.0; then
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-display.c \
+    $(pkg-config --cflags --libs gio-unix-2.0) -o "$stage/workspace-display"
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-reveal.c \
+    $(pkg-config --cflags --libs gio-unix-2.0) -o "$stage/workspace-reveal"
+  "${CC:-cc}" -O2 -Wall -Wextra native/workspace-appsearch.c \
+    $(pkg-config --cflags --libs gio-2.0) -o "$stage/workspace-appsearch"
+fi
+bin/build-search-watch
+bin/build-search-extract
+bin/build-search-tags
+for helper in "$stage"/*; do mv "$helper" ".build/${helper:t}"; done

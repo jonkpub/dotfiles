@@ -1,0 +1,221 @@
+namespace workstation
+
+@derive(std.Json)
+struct Watch {
+    id: str
+    upstream: str
+    implementation: str
+    keywords: Vec<str>
+    reason: str
+    review_when: str = ""
+    symbol: str = ""
+    line: u64 = 0
+    automatic: bool = false
+}
+@derive(std.Json)
+struct Watches { version: u64, watch: Vec<Watch> }
+
+fn eligible(path: str) -> bool {
+    if !clean_path(path) { return false }
+    let p = std.text.lower(path)
+    if p.contains("credential") || p.contains("private.key") || p.contains(".generated.") { return false }
+    for part in p.split("/") {
+        if part.starts_with(".") { return false }
+        for skip in ["vendor","node_modules","target","dist","build","generated","secret","secrets"] {
+            if part == skip { return false }
+        }
+    }
+    true
+}
+fn language(path: str) -> str {
+    if path.ends_with(".blood") { return "blood" }
+    if path.ends_with(".rs") { return "rune" }
+    for ext in [".js",".mjs",".cjs",".ts",".mts",".cts",".tsx",".jsx"] {
+        if path.ends_with(ext) { return "psychoscript" }
+    }
+    ""
+}
+
+// Preserve v1 compatibility folding for explicit TOML phrases. The system
+// Unicode tables are only needed for non-ASCII batches. Keep evidence intact.
+fn fold_phrases(text: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    for i in 0..text.len() {
+        if text.byte(i) < 128 { continue }
+        let child = std.sys.spawn_stdin(command("perl",["-MUnicode::Normalize=NFKC","-CS","-0777","-ne","print lc NFKC($$_)"]))?
+        if (try child.write_all(std.bytes.of_str(text))) is .Err(e) {
+            child.abort()
+            fail e
+        }
+        let output = child.close()?
+        if !(output.status is .Code { code } && code == 0) { fail problem("Missing Unicode normalization") }
+        return output.stdout
+    }
+    std.text.lower(text)
+}
+
+fn watch_index(p: Map<str, std.json.Value>) -> Vec<Watch> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let root = val(p,"root")
+    let id = val(p,"id")
+    if root == "/" || prefix(sha(root),12) != id || git(root,["rev-parse","--show-toplevel"])?.trim() != root {
+        fail problem("Project moved")
+    }
+    let paths: Vec<str> = []
+    let tracked = Set.new<str>()
+    let ignored = Set.new<str>()
+    for path in git(root,["ls-files","--cached","--ignored","--exclude-standard","-z"])?.split("\0") {
+        ignored.insert(path.clone())
+    }
+    for path in git(root,["ls-files","--cached","-z"])?.split("\0") {
+        if !ignored.contains(path) && tracked.insert(path.clone()) { paths.push(path.clone()) }
+    }
+    let include = (try std.json.decode<Vec<str>>(field(p,"include").encode())).ok() ?? []
+    if !include.is_empty() {
+        let args: Vec<str> = ["ls-files","--others","--exclude-standard","-z","--"]
+        for path in include { args.push(path.clone()) }
+        let pending = git(root,args)?.split("\0")
+        for path in include {
+            if tracked.contains(path) { continue }
+            if !pending.contains(path) || !eligible(path) || language(path).is_empty() || !plain_file(root,path) {
+                fail problem("Invalid extra file")
+            }
+            paths.push(path.clone())
+        }
+    }
+    let watches: Vec<Watch> = []
+    let seen = Set.new<str>()
+    for base in [root.clone(),dbdir()] {
+        let file = if base == root { ".agents/upstream.toml" } else { "watches/$id.toml" }
+        let path = "$base/$file"
+        if !exists(path) { continue }
+        if (base == root && !tracked.contains(file)) || !plain_file(base,file) || std.sys.Fs.lstat(path)?.len > 131072 {
+            fail problem("Untracked or unsafe manifest")
+        }
+        let text = process("btoml",["--",path.clone()])?
+        let spec = (try std.json.decode<Watches>(text)).ok() ?? fail problem("Invalid manifest")
+        if spec.version != 1 { fail problem("Unsupported watch version") }
+        for row in spec.watch {
+            if row.id.is_empty() || !slug("x${row.id}") || !seen.insert(row.id.clone()) || !allowed_name(row.upstream) ||
+                !eligible(row.implementation) || (!tracked.contains(row.implementation) && !include.contains(row.implementation)) || !plain_file(root,row.implementation) ||
+                row.reason.trim().is_empty() || row.review_when.trim().is_empty() || row.keywords.is_empty() || row.keywords.len() > 16 {
+                fail problem("Unsafe watch")
+            }
+            let w = row.clone()
+            w.automatic = false
+            w.line = 0
+            for i in 0..w.keywords.len() {
+                let k = w.keywords[i].clone()
+                if k.trim().is_empty() || k.len() > 150 || k.contains("\n") || k.contains("\r") { fail problem("Invalid keyword") }
+                w.keywords[i] = fold_phrases(k)?
+            }
+            let target = "$root/${w.implementation}"
+            if !w.symbol.is_empty() && std.sys.Fs.lstat(target)?.len <= 524288 {
+                let n: u64 = 0
+                for line in read_file(target)?.lines() {
+                    n += 1
+                    if line.contains(w.symbol) { w.line = n; break }
+                }
+            }
+            watches.push(move w)
+        }
+    }
+    let size: u64 = 0
+    for path in paths {
+        let lang = language(path)
+        if lang.is_empty() || !eligible(path) || !plain_file(root,path) { continue }
+        let file = "$root/$path"
+        let bytes = std.sys.Fs.lstat(file)?.len
+        if bytes > 524288 { continue }
+        size += bytes
+        if size > 67108864 { fail problem("Source budget exceeded") }
+        let text = read_file(file)?
+        if lang == "psychoscript" && !text.contains("psychoscript") { continue }
+        for r in references(lang,text) {
+            let hash = sha("$path\0${r.symbol}")
+            watches.push(Watch { id: "ref-${prefix(hash,16)}", upstream: lang.clone(), implementation: path.clone(),
+                keywords: [r.symbol.clone()], symbol: r.symbol.clone(), line: r.line, automatic: true,
+                reason: "Qualified reference found in project source" })
+            if watches.len() > 5000 { fail problem("Too many references") }
+        }
+    }
+    move watches
+}
+
+fn changed_file(path: str) -> bool {
+    for part in path.split("/") {
+        if part == "vendor" || part == "generated" || part == "fixtures" || part == "target" { return false }
+    }
+    for ext in [".md",".blood",".rs",".ts",".tsx",".js",".mjs",".cjs",".rb",".toml",".zig",".c",".h"] {
+        if path.ends_with(ext) { return true }
+    }
+    false
+}
+
+fn hit_key(automatic: bool,key: str) -> str { if automatic { "exact:$key" } else { "manual:$key" } }
+
+struct Evidence { path: str, row: PatchLine }
+fn find_changes(name: str,before: str,rev: str,watches: Vec<Watch>) -> Map<str,Evidence> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let repo = "${dbdir()}/$name.git"
+    let hits = Map.new<str,Evidence>()
+    if before.is_empty() || before == rev { return move hits }
+    if before.len() != 40 || !std.enc.is_lower_hex(before) { fail problem("Invalid cursor") }
+    let _ = git(repo,["merge-base","--is-ancestor",before.clone(),rev.clone()])?
+    let symbols: Vec<str> = []
+    let manual = false
+    for w in watches {
+        if w.upstream == name {
+            if w.automatic { symbols.push(w.symbol.clone()) } else { manual = true }
+        }
+    }
+    if !manual && symbols.is_empty() { return move hits }
+    if manual { symbols = [] }
+    let opts: Vec<str> = ["diff","--no-ext-diff","--no-textconv","--no-renames","--no-color","--diff-filter=AMD"]
+    let listing = opts.clone()
+    for a in ["--name-only","-z",before.clone(),rev.clone()] { listing.push(a.clone()) }
+    let files: Vec<str> = []
+    for path in git(repo,listing)?.split("\0") { if changed_file(path) { files.push(path.clone()) } }
+    if files.len() > 8192 { fail problem("Diff file budget exceeded") }
+    let total: u64 = 0
+    let index: u64 = 0
+    while index < files.len() {
+        let args = opts.clone()
+        for arg in ["--raw","-z","-U0","--inter-hunk-context=0",before.clone(),rev.clone(),"--"] { args.push(arg.clone()) }
+        let start = index
+        let size: u64 = 0
+        while index < files.len() && index-start < 128 && size < 60000 {
+            size += files[index].len()+1
+            args.push(files[index].clone())
+            index += 1
+        }
+        let raw = git(repo,args)?
+        let pair = raw.split("\0\0")
+        if pair.len() != 2 { fail problem("Invalid diff boundary") }
+        let header = pair[0].split("\0")
+        total += pair[1].len()
+        if total > 268435456 || pair[1].len() > 12000000 { fail problem("Diff size budget exceeded") }
+        let result = (try std.json.decode<PatchResult>(parse_patch(pair[1],symbols))).ok() ?? fail problem("Patch parse failed")
+        if result.files != index-start || header.len() != 2*result.files { fail problem("Incomplete diff") }
+        let folded: Vec<str> = []
+        if manual && !result.changes.is_empty() {
+            for change in result.changes { folded.push(change.text.clone()) }
+            folded = fold_phrases(std.text.join(folded,"\n"))?.split("\n")
+            if folded.len() != result.changes.len() { fail problem("Incomplete normalization") }
+        }
+        let row_index: u64 = 0
+        for r in result.changes {
+            let text = if manual { folded[row_index].clone() } else { "" }
+            row_index += 1
+            for w in watches {
+                if w.upstream != name { continue }
+                for keyword in w.keywords {
+                    let key = if w.automatic { keyword.clone() } else { std.text.lower(keyword) }
+                    let label = hit_key(w.automatic,key)
+                    if hits.get_view(label) is .Some(old) && (!old.row.removed || r.removed) { continue }
+                    if (w.automatic && exact_symbol(r.text,key)) || (!w.automatic && text.contains(key)) {
+                        hits.insert(label.clone(),Evidence { path: header[2*r.file+1].clone(),row:r.clone() })
+                    }
+                }
+            }
+        }
+    }
+    move hits
+}

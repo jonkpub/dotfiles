@@ -1,0 +1,34 @@
+#!/bin/zsh
+# One explicit indexing job at a time. The lock remains owned until completion.
+emulate -LR zsh
+setopt errexit nounset pipefail noclobber
+umask 077
+[[ ( $# == 2 && $1 == (remove|refresh) || $# == 3 && $1 == (add|add-text|add-code|add-scans|add-docs) && $3 == <->:<-> ) && -n $2 ]] || exit 2
+root=${0:A:h:h}
+dir=$HOME/.local/share/workstation/search-job
+[[ ${dir:A} == "$dir" ]] || exit 1
+mkdir -p "$dir"
+[[ -O $dir && ! -L $dir/lock && ! -L $dir/status ]] || exit 1
+touch "$dir/lock"
+zmodload zsh/system
+ticket=$(mktemp "$dir/ticket.XXXXXXXX")
+trap 'rm -f -- "$ticket"' EXIT
+publish_state() {
+  local result
+  result=$(mktemp "$dir/result.XXXXXXXX")
+  print -r -- "$1" >| "$result"
+  mv "$result" "$dir/status"
+}
+(
+  trap - EXIT
+  zsystem flock -t 0 -f guard "$dir/lock" || exit 1
+  publish_state 'Running'
+  print ok >| "$ticket"
+  if "$root/.build/workstation" search-index "$root" "$@"; then publish_state 'Finished'
+  else publish_state 'Failed. Check permissions, overlapping locations and index limits.'; fi
+) </dev/null >/dev/null 2>&1 &!
+for i in {1..40}; do
+  if [[ -s $ticket ]]; then exit 0; fi
+  sleep 0.025
+done
+exit 1
