@@ -1,5 +1,0 @@
-Package {
-    name: "dotfiles"
-    caps: []
-    deps: [Dep { name: "plugin" }]
-}

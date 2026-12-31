@@ -1,24 +1,37 @@
-# Reusable environment targets
+# Environment targets
 
-OS profiles (`darwin`, `linux`, `omarchy`) still control workstation configuration.
-Install targets are independent of those profiles:
+The OS profile selects configuration. The environment target selects the
+installation scope. All commands below preview until `--apply` is supplied.
 
-| Target | Intended use | Installs |
-|---|---|---|
-| `desktop` | Personal macOS or Linux workstation | Existing bootstrap, profiles, Blood service and Switchblade plugin |
-| `headless` | Linux x86-64 CLI VM / dev container | System development packages, SQLite, Blood 0.0.28 + twenty-one utilities, Thorn 0.3.12, Casket 0.1.0, headless planner / monitor CLI |
-| `agent` | Cloud coding environment | Headless stack plus OpenCode 2.6.7, canonical AGENTS.md pointer and the anomaly-stack skill; fresh private System Map when installed at ~/dotfiles |
+| Target | Scope |
+| --- | --- |
+| `desktop` | Offline [configuration only](../README.md#install-configuration). |
+| `headless` | On glibc Linux x86-64, provisions the [pinned](../tools.lock) Blood toolchain, 21 utilities, Thorn, Casket and the workstation CLI. |
+| `agent` | Headless tools, OpenCode, missing shared context links, matching compiler skill, private local reports and an optional provider bridge. Requires `~/dotfiles`. |
 
 ```bash
-git clone https://github.com/jonkpub/dotfiles.git ~/dotfiles
 cd ~/dotfiles
-bash environments/setup.sh agent          # preview
-bash environments/setup.sh agent --apply  # apply (headless, noninteractive)
+bash environments/setup.sh agent
+bash environments/setup.sh agent --apply
 export PATH="$HOME/.local/bin:$PATH"
 bash environments/verify.sh agent
 ```
 
-Use `headless` in place of `agent` for only CLI tools. Use `desktop` for the existing interactive bootstrap. The new headless targets require glibc Linux x86-64, a provisioned compiler environment, or an apt-based system with root or noninteractive sudo (dnf/pacman package paths are supported but not yet CI-verified), and outbound access to artifact and package repositories. Use `--skip-packages` when prerequisites are already present. The CLI target deliberately does not require nested namespaces to build tools; Casket execution itself still requires its runtime capabilities. ARM64 is not claimed: Thorn 0.3.12 has no pinned Linux ARM64 binary. Project-specific dependency versions (Rust, Python environments, Rune, etc.) remain the project's responsibility. No desktop or provider auth, key, service, shell-profile change, MCP auto-enrollment, or source-repository enrollment occurs. Existing regular files or foreign links are preserved. If the agent harness does not include `~/.local/bin` on PATH, export it in its terminal or project environment, not just in the install process.
+The Linux profiles require Git, Bash, Python 3.11+ and network access. Tool
+checkouts go under `~/Projects/personal`. The toolchain may request packages
+through apt, dnf or pacman with root or approved noninteractive sudo. Pass
+`--skip-packages` when the prerequisites are available. ARM64 Linux uses
+the independent host installers; the full Thorn profile targets x86-64.
+These profiles leave the shell, desktop service, sync, project enrollment and
+provider authentication alone. Keep checkouts in place while commands point at
+them. Verify the exact commits with `bin/tools NAME --verify` before use.
+
+For rollback, inspect `readlink` on each user command or context link, and use
+the matching [workstation](https://github.com/jonkpub/workstation#install-the-cli)
+or [toolchain](https://github.com/jonkpub/blood-toolchain#provision-a-linux-build-environment)
+recovery instructions. Preserve local files, previous compiler generations and
+private reports. Rebuild disposable cloud environments from a reviewed earlier
+revision rather than editing a running environment.
 
 ## Adaptive provider setup
 
@@ -72,26 +85,9 @@ python3 environments/agentctl.py render shell      # copy the setup command
 If a consuming project's setup already exists, integrate the printed command
 rather than overwriting its existing fields or grants. For a cloud setup, use
 the platform's actual install field and confirm the active build succeeds. The
-script clones the public tool repository into a canonical `~/dotfiles` checkout,
+script clones the public configuration repository into a canonical `~/dotfiles` checkout,
 installs the agent profile, and verifies the tools. No credentials or service
 access is granted. `~/.local/bin` needs to be on the execution shell's PATH;
 install-time exports alone do not persist. See [Grok Build configuration](https://docs.grok.com/build/agents-window/cloud-agent/configuration-in-code), [Antigravity Remote Agents](https://antigravity.google/docs/remote-agents/), [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environment), and [OpenCode instructions](https://opencode.ai/docs/instructions/).
 
-Native binaries are built locally with verified pinned releases. Keep the checkout in place; links resolve to its cached tools. `dev-stack doctor --json` lists the installed tools; use the monitor's explicit enrollment command only for the project you want to watch. Run `workspace code` to launch OpenCode using the repo's CLI settings, and separately configure provider credentials. Direct `opencode` uses its normal configuration. Neither profile copies your personal machine map, secrets or private data.
-
-### Blood release updates
-
-The twice-daily release workflow discovers and verifies official stable Blood
-release metadata, tests a migration against current dev, and opens a candidate
-PR against dev only after Linux, clean-home, and macOS gates pass. A failed
-migration leaves pins untouched. A candidate PR may require approval of its
-own CI run; do not treat bot creation as a merge or stable promotion.
-The actual promotion remains reviewed and explicit. Re-run normal setup to
-adopt the promoted pin. On supported Linux/macOS, an exact known predecessor archive is verified
-before an atomic compiler/skill directory exchange; the old directory remains
-in a version-specific recovery slot rather than temporary staging. Unknown
-predecessors and conflicting skill links are preserved. Native rollback of the
-compiler bundle is separate from a full workstation/build rollback. Automatic live activation of a running workstation is held until the separate versioned whole-generation storage contract and recovery are validated; a release check never starts setup or interrupts a service.
-The scheduler refreshes the local Blood context; new project guidance points
-at the version-matched skill and native manifest. See docs/dev-stack.md.
-The updater never writes credentials or changes provider configuration.
+Native tools are built from the reviewed repositories. `dev-stack doctor --json` lists the installed tools; use the monitor's explicit enrollment command only for the project you want to watch. Run `workspace code` to launch OpenCode using the repo's CLI settings, and separately configure provider credentials. Direct `opencode` uses its normal configuration. Neither profile copies your personal machine map, secrets or private data.

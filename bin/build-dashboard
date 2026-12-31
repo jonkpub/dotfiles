@@ -1,3 +1,0 @@
-#!/bin/zsh
-# Compatibility entry point for existing build scripts.
-exec "${0:A:h}/build-switchblade" "$@"

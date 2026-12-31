@@ -24,13 +24,12 @@ if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
   command -v starship >/dev/null 2>&1 && eval "$(starship init bash)"
 fi
 
-# install-core links this fragment by absolute path, including on Omarchy.
-_workstation_fragment=${BASH_SOURCE[0]}
-if [[ -L "$_workstation_fragment" ]]; then
-  _workstation_fragment=$(readlink "$_workstation_fragment")
+# The optional toolchain publishes its interactive probes via ~/.local/bin.
+# No compiler or utilities are needed to start a shell.
+if [[ ${BLOOD_SHIM_OFF:-0} != 1 && -x "$HOME/.local/bin/blood-toolchain" ]]; then
+  if _blood_shell=$("$HOME/.local/bin/blood-toolchain" --shell) &&
+     [[ $_blood_shell == /* && -r "$_blood_shell/blood.sh" ]]; then
+    source "$_blood_shell/blood.sh" "$_blood_shell"
+  fi
+  unset _blood_shell
 fi
-_workstation_common=${_workstation_fragment%/*}/..
-if [[ -r "$_workstation_common/blood.sh" ]]; then
-  source "$_workstation_common/blood.sh" "$_workstation_common"
-fi
-unset _workstation_fragment _workstation_common

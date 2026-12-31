@@ -4,13 +4,10 @@
 # Tool/runtime state
 .zcompdump
 
-# Generated application and dependency output. Keep the source trees, but
-# never stage or mirror their locally rebuilt artifacts.
-/vendor/**/target/
-/vendor/**/.build/
-/apps/**/.build/
-/apps/**/DerivedData/
-**/node_modules/
+# Local build trees from pre-extraction checkouts
+.build/
+.blood/
+node_modules/
 
 # Python cache
 **/__pycache__/
@@ -31,7 +28,3 @@ id_ed25519*
 
 # Never make local extensions part of the public portability layer.
 /config/dotfiles/local/
-
-/core/.blood/
-/.build/
-/dashboard/.blood/

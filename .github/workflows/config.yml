@@ -1,0 +1,95 @@
+name: Configuration
+on:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: config-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  config:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y zsh ripgrep
+          else
+            command -v rg >/dev/null || brew install ripgrep
+          fi
+      - name: Offline configuration and conflict checks
+        run: |
+          # On macOS, bare mktemp can return an alias under /var even with TMPDIR set.
+          TMPDIR=$(cd "$RUNNER_TEMP" && pwd -P)
+          HOME=$(mktemp -d "$TMPDIR/dotfiles.XXXXXXXX")
+          export TMPDIR HOME
+          for f in bootstrap.sh bin/tools environments/*.sh profiles/common/bash/workflow.bash tests/*.bash; do bash -n "$f"; done
+          for f in bin/install-core profiles/common/zsh/.*profile profiles/common/zsh/.zsh*; do zsh -n "$f"; done
+          zsh tests/install-core-test.zsh
+          bash tests/tools-test.bash
+          python3 -m unittest discover -s environments
+          python3 -m json.tool .agent >/dev/null
+          bash bootstrap.sh --preview
+          bash bootstrap.sh --apply
+          test ! -e .build && test ! -e "$HOME/.local/bin" && test ! -e "$HOME/Projects"
+          git diff --exit-code
+  linux-profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check whether the optional Linux profiles are affected
+        id: scope
+        run: |
+          # Keep offline checks on both hosts. Provision on integration runs,
+          # unknown changes, or when the PR comparison is unavailable.
+          if [[ $GITHUB_EVENT_NAME != pull_request ]] ||
+             ! git diff --no-renames --name-only -z HEAD^1 HEAD >"$RUNNER_TEMP/paths" ||
+             [[ ! -s $RUNNER_TEMP/paths ]]; then exit 0; fi
+          while IFS= read -r -d '' path; do
+            case $path in
+              README.md|environments/README.md|profiles/*/README.md) ;;
+              config/atuin/config.toml|config/broot/*.hjson|config/starship.toml) ;;
+              profiles/common/bash/workflow.bash|profiles/common/git/.gitconfig) ;;
+              profiles/common/tmux/.tmux.conf|profiles/common/zsh/.z*|profiles/common/zsh/.profile) ;;
+              profiles/darwin/Brewfile) ;;
+              *) exit 0 ;;
+            esac
+          done <"$RUNNER_TEMP/paths"
+          echo "offline_only=true" >> "$GITHUB_OUTPUT"
+      - name: Verify tool revisions and provision a disposable home
+        if: steps.scope.outputs.offline_only != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld zsh perl build-essential curl git sqlite3 ca-certificates tar gzip unzip pkg-config python3 ripgrep jq
+          HOME=$(mktemp -d "$RUNNER_TEMP/profiles.XXXXXXXX")
+          export HOME
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          git clone --no-hardlinks . "$HOME/dotfiles"
+          cd "$HOME/dotfiles"
+          bin/tools workstation-switchblade --checkout-only --apply
+          bin/tools workstation-switchblade --verify
+          for p in headless agent; do
+            bash environments/setup.sh "$p" --skip-packages --provider unknown --apply
+            bash environments/verify.sh "$p"
+          done
+          test ! -e "$HOME/.gitconfig" && test ! -e "$HOME/.zshrc"
+          test ! -e .build && test ! -e "$HOME/.config/switchblade"
+          test ! -e "$HOME/.local/share/workstation/service"
+          git diff --exit-code

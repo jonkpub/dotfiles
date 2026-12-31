@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Optional networked bootstrap. The offline installer never calls this file.
+set -euo pipefail
+umask 077
+usage() { echo 'Usage: bin/tools workstation|workstation-switchblade|blood-toolchain [--checkout-only] [--apply] | bin/tools NAME --verify'; }
+die() { echo "tools: $*" >&2; exit 1; }
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  workstation|workstation-switchblade|blood-toolchain) name=$1; shift ;;
+  *) usage >&2; exit 2 ;;
+esac
+apply=no; checkout=no; verify=no
+for arg in "$@"; do
+  case "$arg" in
+    --apply) apply=yes ;;
+    --checkout-only) checkout=yes ;;
+    --verify) verify=yes ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+if [[ $verify == yes && ( $apply == yes || $checkout == yes ) ]]; then usage >&2; exit 2; fi
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+[[ -f "$root/tools.lock" && ! -L "$root/tools.lock" ]] || die 'missing regular tools.lock'
+pin=$(awk -v name="$name" '$1==name {if (NF!=2 || ++n>1) exit 1; print $2} END {if (n!=1) exit 1}' "$root/tools.lock") || die 'expected one revision'
+[[ $pin =~ ^[0-9a-f]{40}$ ]] || die 'expected a full lowercase commit ID'
+[[ $HOME == /* && $HOME != / && $(cd "$HOME" && pwd -P) == "$HOME" ]] || die 'expected a canonical HOME'
+url=https://github.com/jonkpub/$name.git
+dest=$HOME/Projects/personal/$name
+case $name in
+  workstation) action=(bin/workspace setup --host --apply) ;;
+  blood-toolchain) action=(bin/install --apply) ;;
+  workstation-switchblade) action=(bin/build-switchblade) ;;
+esac
+echo "$url @ $pin -> $dest"
+if [[ $checkout == no && $verify == no ]]; then printf 'Run: %s\n' "${action[*]}"; fi
+unset GIT_DIR GIT_COMMON_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+unset GIT_CONFIG GIT_TEMPLATE_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+repo() { git -C "$dest" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.fileMode=true "$@"; }
+for dir in "$HOME/Projects" "$HOME/Projects/personal" "$dest"; do
+  [[ ! -L $dir && ( ! -e $dir || -d $dir ) ]] || die "unsafe directory: $dir"
+done
+if [[ ! -d $dest ]]; then
+  [[ $verify == no ]] || die "checkout missing: $dest"
+  if [[ $apply == no ]]; then echo 'Preview only. Add --apply to fetch the reviewed commit.'; exit 0; fi
+  mkdir -p -- "$HOME/Projects/personal"
+  mkdir -- "$dest"
+  repo init -q --template=
+  repo remote add origin "$url"
+  repo -c fetch.fsckObjects=true fetch --no-tags --depth=1 origin "$pin"
+  [[ $(repo rev-parse 'FETCH_HEAD^{commit}') == "$pin" ]] || die 'fetched revision mismatch'
+  repo checkout -q --detach "$pin"
+fi
+[[ -d $dest/.git && ! -L $dest/.git && $(repo rev-parse --show-toplevel) == "$dest" ]] || die 'unexpected repository'
+[[ $(repo remote get-url origin) == "$url" && $(repo rev-parse HEAD) == "$pin" ]] ||
+  die "unexpected origin or revision; review $dest separately"
+changes=$(repo --no-optional-locks status --porcelain=v1 -uall)
+[[ -z $changes ]] || die "local changes preserved at $dest"
+# Inspect tracked bytes even if an index flag hides a local edit from status.
+# These public tools contain regular text files only. Never follow a source link.
+python3 -I -B - "$dest" "$pin" <<'PY'
+import os, stat, subprocess, sys
+from pathlib import Path
+root, commit = Path(sys.argv[1]), sys.argv[2]
+entries = subprocess.check_output(["git", "-C", root, "ls-tree", "-rz", commit]).split(b"\0")
+paths, expected = [], []
+for entry in entries[:-1]:
+    meta, raw = entry.split(b"\t", 1)
+    mode, kind, oid = meta.split()
+    path = root / os.fsdecode(raw)
+    if kind != b"blob" or mode not in (b"100644", b"100755") or path.resolve() != path:
+        sys.exit("tools: unsupported or redirected source")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or bool(info.st_mode & 0o111) != (mode == b"100755"):
+        sys.exit("tools: unexpected source type or mode")
+    paths.append(path)
+    expected.append(oid)
+if not paths or subprocess.check_output(["git", "hash-object", "--no-filters", "--", *paths], cwd=root).splitlines() != expected:
+    sys.exit("tools: checkout differs from the reviewed commit")
+PY
+if [[ $verify == yes ]]; then echo 'Verified checkout.'; exit 0; fi
+if [[ $apply == no ]]; then echo 'Preview only. Add --apply to continue.'; exit 0; fi
+if [[ $checkout == no ]]; then
+  cd "$dest"
+  exec "${action[@]}"
+fi
