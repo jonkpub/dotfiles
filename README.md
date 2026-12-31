@@ -37,11 +37,11 @@ Each tool has an independent repository, install guide and release history. This
 
 Add `--apply` only after review. Add `--checkout-only` to fetch without running an installer. `--verify` checks an existing checkout without network access. The destination is `~/Projects/personal/NAME`. Different origins, revisions and local edits are left for manual review. Use `export PATH="$HOME/.local/bin:$PATH"` in an existing terminal after linking commands.
 
-For launcher setup, install a matching host from the extension repository and follow [pairing and recovery](https://github.com/jonkpub/workstation-switchblade#launcher-and-pairing). For a private system map, preview `refresh-system-map --check` before `refresh-system-map --apply`. To use an alternate profile checkout, pass its canonical absolute path as `DOTFILES_SOURCE_DIR`.
+The managed resident service and extension are disabled. Use local workstation commands. The Switchblade build produces a static offline template for review only. For a private system map, preview `refresh-system-map --check` before `refresh-system-map --apply`. To use an alternate profile checkout, pass its canonical absolute path as `DOTFILES_SOURCE_DIR`.
 
 ## Moving from an embedded installation
 
-A checkout running the previous service may also supply shell and helper links. Do not switch that checkout in place. Retain the original revision, ignored build directories, user units and private state. Verify the independent tools in a separate home first. Inspect links individually and retire old services and schedules with their original commands only after reviewing the replacement and recovery plan. No migration script deletes installed software, moves user files or disables system tools.
+A checkout running the previous service may also supply shell and helper links. Do not switch that checkout in place. Retain the original revision, ignored build directories, user units and private state. Verify the independent tools in a separate home first. Inspect links individually. Before stopping an old service, quit its launcher and disable or privately quarantine the legacy Dotfiles extension. Review the rollback plan first. Retire credentials separately. No migration script deletes installed software, moves user files or disables system tools.
 
 ## Verification and providers
 
